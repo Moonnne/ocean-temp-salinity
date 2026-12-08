@@ -38,3 +38,9 @@ def connect_database(settings: Settings) -> Connection:
 def check_connection(settings: Settings) -> None:
     with connect_database(settings) as connection:
         connection.execute(text("SELECT 1")).scalar_one()
+
+
+def check_test_record(settings: Settings) -> str:
+    with connect_database(settings) as connection:
+        name = connection.execute(text("SELECT name FROM test_table WHERE id = 1")).scalar_one_or_none()
+    return name
