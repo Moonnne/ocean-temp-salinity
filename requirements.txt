@@ -1,0 +1,17 @@
+# HTTP API and multipart NetCDF uploads
+fastapi
+uvicorn
+python-multipart
+
+# YAML configuration and validation
+PyYAML
+pydantic>=2,<3
+
+# NetCDF I/O, data analysis, and CPU forecasts
+xarray
+netCDF4
+numpy
+
+# PostgreSQL access
+SQLAlchemy
+psycopg[binary]

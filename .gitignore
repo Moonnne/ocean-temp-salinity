@@ -1,0 +1,17 @@
+# Python virtual environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+/config.yaml
+
+# Imported datasets and generated forecasts
+/data/raw/
+/data/forecasts/
