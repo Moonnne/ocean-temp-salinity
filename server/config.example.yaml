@@ -1,0 +1,14 @@
+# On first startup this template is copied to config.yaml in the project root.
+server:
+  host: "127.0.0.1"
+  port: 8000
+
+database:
+  host: ""
+  port: 5432
+  name: ""
+  user: ""
+  password: ""
+
+assistant:
+  api_key: ""
