@@ -479,29 +479,31 @@ $$
 
 ### 10.1 核心接口
 
+客户端统一请求 `/api/v1/` 下的资源。当前已提供 `GET /api/v1/status`、`GET /api/v1/health` 和 `GET /api/v1/health/database`。下表为规划中的业务接口。
+
 | 方法 | 路径 | 功能 |
 | --- | --- | --- |
-| POST | `/api/datasets/import` | 上传 NetCDF，返回待确认的导入 ID、解析结果或字段错误 |
-| POST | `/api/datasets/import/{id}/confirm` | 确认变量及选层，登记可查询的数据集 |
-| GET | `/api/datasets` | 获取可用数据集及来源 |
-| GET | `/api/datasets/{id}/metadata` | 时间、深度、网格、变量、单位、掩膜信息 |
-| GET | `/api/field` | 查询时间、深度、变量对应的网格切片 |
-| GET | `/api/point` | 指定坐标的温盐值 |
-| GET | `/api/statistics` | 返回指定变量、时间、原生层的有效数、极值和面积加权均值 |
-| GET | `/api/timeseries` | 指定位置、深度的历史和预测时间序列 |
-| GET | `/api/forecast/runs` | 预测批次、来源、模型和起报时间 |
-| GET | `/api/forecast/runs/{id}` | 获取批次状态、输入及结果信息 |
-| POST | `/api/admin/forecast/run` | 管理员手动触发预测任务 |
+| POST | `/api/v1/datasets/import` | 上传 NetCDF，返回待确认的导入 ID、解析结果或字段错误 |
+| POST | `/api/v1/datasets/import/{id}/confirm` | 确认变量及选层，登记可查询的数据集 |
+| GET | `/api/v1/datasets` | 获取可用数据集及来源 |
+| GET | `/api/v1/datasets/{id}/metadata` | 时间、深度、网格、变量、单位、掩膜信息 |
+| GET | `/api/v1/field` | 查询时间、深度、变量对应的网格切片 |
+| GET | `/api/v1/point` | 指定坐标的温盐值 |
+| GET | `/api/v1/statistics` | 返回指定变量、时间、原生层的有效数、极值和面积加权均值 |
+| GET | `/api/v1/timeseries` | 指定位置、深度的历史和预测时间序列 |
+| GET | `/api/v1/forecast/runs` | 预测批次、来源、模型和起报时间 |
+| GET | `/api/v1/forecast/runs/{id}` | 获取批次状态、输入及结果信息 |
+| POST | `/api/v1/admin/forecast/run` | 管理员手动触发预测任务 |
 
 ### 10.2 网格查询示例
 
 ```http
-GET /api/field?run_id=example-run&variable=salinity&depth=100&time=2026-12-08
+GET /api/v1/field?run_id=example-run&variable=salinity&depth=100&time=2026-12-08
 ```
 
 输入场以 `dataset_id` 定位，预测场以 `run_id` 定位。只接受选定的原生层，层值不存在时返回可用深度列表。服务端返回 Float32 二进制切片，配套元数据给出单元中心、步长、行序和缺测编码。点值、统计和时间序列使用 JSON。
 
-示例元数据（以下为演示结构，深度和有效时间不代表真实预测数据）：
+业务接口的 JSON 响应遵循 [API 协作约定](../AGENT.md)，顶层固定包含 `code`、`message`、`data`。以下示例为元数据响应中的 `data`，深度和有效时间均为演示值。
 
 ```json
 {
@@ -538,7 +540,7 @@ GET /api/field?run_id=example-run&variable=salinity&depth=100&time=2026-12-08
 
 ### 11.1 参考目录结构
 
-提议沿用 `apps/server/` 和 `apps/web/`。后端的 `api/` 提供导入、查询和预测入口，`services/` 放解析、统计、持续性和趋势函数。前端的 `src/map/` 处理经纬度栅格，`src/components/` 放选择器、图例和曲线。
+根目录是后端启动目录。`server/api/` 注册 HTTP Controller，解析、统计和预测分别放在 `server/datasets/`、`server/analysis/` 和 `server/forecasting/`。前端团队在 `web/` 内组织地图、图表和侧栏。完整示范文件树见 [AI 协作约定](../AGENT.md)。
 
 本地数据只需 `data/raw/` 和 `data/forecasts/`，文件按数据集或批次 ID 命名，上传内容和数据库凭据不提交到 Git。
 
