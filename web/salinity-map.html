@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全球海洋盐度图</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.11.0/ol.css">
+<style>
+:root{font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:#16333a;background:#f4f6f3}
+*{box-sizing:border-box}body{margin:0}header,main,footer{max-width:1500px;margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;padding:22px 3vw}
+h1{font-size:clamp(22px,3vw,34px);margin:0;letter-spacing:.02em}header small{color:#526d70}
+main{display:grid;grid-template-columns:minmax(0,1fr) 278px;gap:16px;padding:0 3vw}
+.panel,aside{background:#fff;border:1px solid #ccd7d5;border-radius:12px;overflow:hidden}
+.bar{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:12px 16px;font-size:13px}
+.frame{position:relative;height:clamp(390px,64vh,760px);background:#dde5df}
+#map,#raster{position:absolute;inset:0;width:100%;height:100%}#raster{pointer-events:none}
+.ol-control{z-index:2}.ol-zoom{top:12px;left:12px}
+aside{padding:18px}h2{font-size:16px;margin:0 0 12px}label{display:block;font-size:13px;color:#425e60;margin:10px 0 4px}
+input,select,button{font:inherit}select,input[type=number]{width:100%;padding:6px;border:1px solid #bcccca;border-radius:5px;background:white}
+button{border:1px solid #a7bcba;border-radius:5px;padding:5px 10px;background:#fff;color:#164a4c;cursor:pointer}
+.pair{display:flex;gap:6px}.pair>div{flex:1;min-width:0}
+input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;border-top:1px solid #dbe3df}
+.legend{padding:10px 16px}.ramp{height:10px;border-radius:4px}.ticks{display:flex;justify-content:space-between;font:12px monospace}
+#probe{padding:10px 16px;min-height:48px;background:#edf2ef;font-size:13px;font-variant-numeric:tabular-nums}
+#message{color:#436265}footer{padding:10px 3vw 18px;color:#5d7171;font-size:12px}
+@media(max-width:820px){main{grid-template-columns:1fr}.frame{height:52vh}aside{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}aside h2,aside hr{grid-column:1/-1}header small{display:none}}
+</style>
+</head>
+<body>
+<header><h1>全球海洋盐度图</h1><small>Copernicus Marine · EPSG:4326</small></header>
+<main>
+<section class="panel" aria-label="盐度地图">
+  <div class="bar"><strong id="layer">实用盐度</strong><span id="message" role="status">正在读取全球网格…</span></div>
+  <div class="frame"><div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放"></div><canvas id="raster"></canvas></div>
+  <div class="legend"><div class="ramp" id="ramp"></div><div id="ticks" class="ticks"></div></div>
+  <div id="probe">移动鼠标查看格点，点击固定读数。</div>
+</section>
+<aside aria-label="参数设置">
+  <h2>图层参数</h2>
+  <div><label for="date">有效时间 · UTC</label><select id="date"></select></div>
+  <div><label for="depth">原生深度 · 米</label><select id="depth"></select></div>
+  <hr class="line">
+  <h2>盐度色标</h2>
+  <div><label for="palette">配色</label><select id="palette"><option value="haline">海洋蓝绿</option><option value="viridis">紫绿黄</option><option value="gray">灰阶</option></select></div>
+  <div class="pair"><div><label for="low">最小值</label><input id="low" type="number" step="any" value="30"></div><div><label for="high">最大值</label><input id="high" type="number" step="any" value="38"></div></div>
+  <div><label for="steps">颜色分级</label><select id="steps"><option value="256">连续</option><option>6</option><option>12</option><option>24</option></select></div>
+  <div><label for="opacity">图层透明度</label><input id="opacity" type="range" min="0" max="100" value="0"></div>
+  <div><label><input id="lines" type="checkbox" checked> 显示经纬网</label></div>
+  <hr class="line"><div><button id="reset" type="button">重置视野与参数</button></div>
+</aside>
+</main>
+<footer>实用盐度 · 源单位 1e-3　｜　缺测透明，超出色标范围的数值使用端点颜色。</footer>
+<script src="https://cdn.jsdelivr.net/npm/ol@10.11.0/dist/ol.js"></script>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const API = '/api/v1';
+const settingsKey = 'ots_salinity_map';
+const palettes = {
+  haline: ['#28114d','#393d89','#186893','#168482','#4da76a','#adcc63','#f5ed9a'],
+  viridis: ['#440154','#414487','#2a788e','#22a884','#7ad151','#fde725'],
+  gray: ['#181c22','#fafcfe']
+};
+let meta, map, view, active, generation = 0, frame = 0, pinned, hover;
+let samplingOrder = [], previousScale;
+let colorTable, minimum = 30, maximum = 38;
+const tiles = new Map();
+let cachedBytes = 0;
+const limit = 48 * 1024 * 1024;
+const canvas = el('raster'), ctx = canvas.getContext('2d');
+
+async function request(url, signal, binary=false) {
+  const res = await fetch(url,{signal});
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw Error(body.message || ('HTTP ' + res.status));
+  }
+  if (binary) {
+    if (!res.headers.get('content-type')?.includes('application/octet-stream')) throw Error('数值块媒体类型错误');
+    return res.arrayBuffer();
+  }
+  const body = await res.json();
+  if (body.code !== 0) throw Error(body.message);
+  return body.data;
+}
+function readPrefs() {
+  try {
+    const part = document.cookie.split('; ').find(x => x.startsWith(settingsKey+'='));
+    return part ? JSON.parse(decodeURIComponent(part.slice(settingsKey.length+1))) : {};
+  } catch {return {};}
+}
+function savePrefs() {
+  if (!view || !meta) return;
+  const prefs = {center:view.getCenter(), zoom:view.getZoom(), time:el('date').value,
+    depth:meta.depths_m[Number(el('depth').value)], palette:el('palette').value,
+    minimum, maximum, steps:el('steps').value, opacity:el('opacity').value, lines:el('lines').checked};
+  document.cookie = settingsKey+'='+encodeURIComponent(JSON.stringify(prefs))+'; Path=/; Max-Age=31536000; SameSite=Lax';
+}
+function mapExtent() { return view.calculateExtent(map.getSize()); }
+function fitWorld() {
+  view.fit([-180,-90,180,90],{size:map.getSize(), padding:[5,5,5,5]});
+}
+function setColors() {
+  const lo = el('low').valueAsNumber, hi = el('high').valueAsNumber;
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo>=hi) {
+    el('high').setCustomValidity('最大值必须大于最小值'); el('high').reportValidity(); return;
+  }
+  el('high').setCustomValidity('');
+  minimum=lo; maximum=hi;
+  const stops=palettes[el('palette').value], n=Number(el('steps').value);
+  const rgb=stops.map(s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)));
+  colorTable = new Uint8ClampedArray(256*4);
+  for(let i=0;i<256;i++) {
+    const t=Math.round(i/255*(n-1))/(n-1)*(rgb.length-1), a=Math.floor(t), b=Math.min(a+1,rgb.length-1);
+    for(let k=0;k<3;k++) colorTable[i*4+k]=rgb[a][k]*(1-t+a)+rgb[b][k]*(t-a);
+    colorTable[i*4+3]=Math.round(255*(1-Number(el('opacity').value)/100));
+  }
+  const legend = Array.from({length:n},(_,i)=>{
+    const j=Math.round(i/(n-1)*255)*4, c='rgb('+Array.from(colorTable.slice(j,j+3)).join(',')+')';
+    return n===256 ? c : c+' '+(i/n*100)+'% '+((i+1)/n*100)+'%';
+  });
+  el('ramp').style.background='linear-gradient(to right,'+legend.join(',')+')';
+  el('ticks').replaceChildren(...[lo,(lo+hi)/2,hi].map(x=>Object.assign(document.createElement('span'),{textContent:x.toFixed(2)})));
+  redraw();
+}
+// Locate the source cell from its true geographic edges, including partial polar cells.
+function cell(edges,value,ascending) {
+  if ((ascending && (value<edges[0] || value>=edges.at(-1))) ||
+      (!ascending && (value>edges[0] || value<=edges.at(-1)))) return -1;
+  let left=0, right=edges.length-1;
+  while(right-left>1) {
+    const mid=(left+right)>>1;
+    if (ascending ? value>=edges[mid] : value<=edges[mid]) left=mid; else right=mid;
+  }
+  return left;
+}
+function column(lon) {
+  if (lon < -180 || lon > 180) return -1;
+  const edges=meta.longitude_edges;
+  return cell(edges, lon>=edges.at(-1) ? lon-360 : lon, true);
+}
+function tileKey(factor,row,col) {return factor+'/'+row+'/'+col;}
+function coveringTile(nativeBlockRow,nativeBlockCol) {
+  for(const factor of samplingOrder) {
+    const tile=tiles.get(tileKey(factor,Math.floor(nativeBlockRow/factor),Math.floor(nativeBlockCol/factor)));
+    if(tile)return tile;
+  }
+}
+function sample(tile,col,row) {
+  const x=Math.floor((col-tile.source_col_start)/tile.factor);
+  const y=Math.floor((row-tile.source_row_start)/tile.factor);
+  return tile.values[y*tile.width+x];
+}
+function redraw() {
+  if (!frame && map) frame=requestAnimationFrame(()=>{frame=0;paint();});
+}
+function paint() {
+  const [w,h]=map.getSize(), [west,south,east,north]=mapExtent();
+  if (!w || !h) return;
+  if (canvas.width!==w || canvas.height!==h) {canvas.width=w;canvas.height=h;}
+  const image=ctx.createImageData(w,h), pixels=new Uint32Array(image.data.buffer);
+  const colors=new Uint32Array(colorTable.buffer), size=meta.block_size;
+  const columns=Int32Array.from({length:w},(_,x)=>column(west+(x+0.5)*(east-west)/w));
+  const blockCols=columns.map(col=>Math.floor(col/size));
+  for(let y=0;y<h;y++) {
+    const row=cell(meta.latitude_edges,north-(y+0.5)*(north-south)/h,false);
+    if(row<0) continue;
+    const blockRow=Math.floor(row/size);
+    let lastBlockCol=-1, tile;
+    for(let x=0;x<w;x++) {
+      const col=columns[x];
+      if(col<0) continue;
+      if(blockCols[x]!==lastBlockCol){
+        lastBlockCol=blockCols[x];
+        tile=coveringTile(blockRow,lastBlockCol);
+      }
+      if(!tile) continue;
+      const v=sample(tile,col,row);
+      if(Number.isFinite(v)) pixels[y*w+x]=colors[Math.max(0,Math.min(255,Math.round((v-minimum)/(maximum-minimum)*255)))];
+    }
+  }
+  ctx.putImageData(image,0,0);
+  if(el('lines').checked) {
+    const dx=(east-west)/w, dy=(north-south)/h;
+    const step=[0.1,0.5,1,5,10,30,60].find(s=>s/dx>=70) || 60;
+    ctx.strokeStyle='rgba(29,59,66,.20)';ctx.fillStyle='#254246';ctx.font='11px monospace';
+    ctx.beginPath();
+    for(let v=Math.ceil(Math.max(-180,west)/step)*step;v<=Math.min(180,east);v+=step){
+      const x=(v-west)/dx;ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.fillText(+v.toFixed(1)+'°',x+3,h-5);
+    }
+    for(let v=Math.ceil(Math.max(-90,south)/step)*step;v<=Math.min(90,north);v+=step){
+      const y=(north-v)/dy;ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.fillText(+v.toFixed(1)+'°',4,y-3);
+    }
+    ctx.stroke();
+  }
+  showProbe();
+}
+function showProbe() {
+  const p=pinned||hover;
+  if(!p) {el('probe').textContent='移动鼠标查看格点，点击固定读数。';return;}
+  const c=column(p[0]), r=cell(meta.latitude_edges,p[1],false);
+  if(c<0 || r<0){el('probe').textContent='当前位置超出数据范围';return;}
+  const tile=coveringTile(Math.floor(r/meta.block_size),Math.floor(c/meta.block_size));
+  if(!tile){el('probe').textContent='正在加载此处盐度…';return;}
+  const factor=tile.factor, x=c-c%factor, y=r-r%factor, lon=meta.longitude_edges, lat=meta.latitude_edges;
+  const value=sample(tile,c,r), kind=factor===1?'原生盐度':'面积加权盐度';
+  const showLon=v=>(((v+540)%360)-180).toFixed(3);
+  el('probe').textContent=(pinned?'已固定 · ':'')+factor+'×'+factor+' '+kind+' '+(Number.isFinite(value)?value.toFixed(4):'缺测')+
+    '　经度 '+showLon(lon[x])+'° 至 '+showLon(lon[Math.min(x+factor,meta.width)])+'°　纬度 '+
+    lat[Math.min(y+factor,meta.height)].toFixed(3)+'° 至 '+lat[y].toFixed(3)+'°';
+}
+function clearTiles() {
+  active?.abort(); generation++;tiles.clear();cachedBytes=0;pinned=null;
+  samplingOrder=[];previousScale=undefined;redraw();
+}
+async function loadView() {
+  active?.abort();
+  const controller = new AbortController();active=controller;
+  const seq=++generation, signal=controller.signal;
+  const [w,s,e,n]=mapExtent();
+  const bounds=[Math.max(-180,w),Math.max(-90,s),Math.min(180,e),Math.min(90,n)];
+  if(bounds[0]>=bounds[2] || bounds[1]>=bounds[3]) {el('message').textContent='视野内无数据';return;}
+  const scale=view.getResolution();
+  const params=new URLSearchParams({dataset_id:meta.dataset_id,version:meta.version,variable:meta.variable,
+    time:el('date').value,depth_index:el('depth').value,degrees_per_pixel:scale,bbox:bounds.join(',')});
+  if(previousScale!==undefined)params.set('previous_scale',previousScale);
+  el('layer').textContent='自动采样 · '+Number(meta.depths_m[+el('depth').value]).toFixed(3)+' m';
+  el('message').textContent='正在读取当前视野…';
+  try {
+    const {blocks,factor}=await request(API+'/field?'+params,signal);
+    if(seq!==generation)return;
+    if(factor!==samplingOrder[0])previousScale=scale;
+    const levels=meta.available_factors;
+    samplingOrder=[factor,...levels.filter(f=>f>factor),...levels.filter(f=>f<factor).reverse()];
+    el('layer').textContent+=' · 目标 '+factor+'×'+factor+' · '+scale.toPrecision(4)+'°/CSS px';
+    redraw();
+    const key=b=>tileKey(factor,b.block_row,b.block_col), visible=new Set(blocks.map(key));
+    const [cx,cy]=view.getCenter();
+    function distanceToViewCenter(block) {
+      const [west,south,east,north]=block.bbox;
+      return Math.hypot(Math.max(west-cx,0,cx-east),Math.max(south-cy,0,cy-north));
+    }
+    const missing=blocks.filter(b=>!tiles.has(key(b))).sort((a,b)=>distanceToViewCenter(a)-distanceToViewCenter(b));
+    let next=0, bytes=0;
+    let ready=blocks.length-missing.length;
+    const progress=()=>{el('message').textContent='目标精度已加载 '+ready+' / '+blocks.length+' 块';};
+    progress();
+    async function worker(){
+      while(next<missing.length) {
+        const b=missing[next++], buf=await request(b.url,signal,true);
+        if(seq!==generation)return;
+        if(buf.byteLength!==b.width*b.height*4)throw Error('数值块长度错误');
+        const values=new Float32Array(buf);
+        if(new Uint8Array(new Uint16Array([1]).buffer)[0]!==1){
+          const view=new DataView(buf);
+          for(let i=0;i<values.length;i++) values[i]=view.getFloat32(i*4,true);
+        }
+        tiles.set(key(b),{...b,factor,values}); cachedBytes+=buf.byteLength;bytes+=buf.byteLength;
+        ready++; progress(); redraw();
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(4,missing.length)},worker));
+    if(seq!==generation)return;
+    for(const [k,b] of tiles) {
+      if(cachedBytes<=limit)break;
+      if(!visible.has(k)){tiles.delete(k);cachedBytes-=b.values.byteLength;}
+    }
+    el('message').textContent=blocks.length?'已就绪 · '+blocks.length+' 块 · 本次 '+(bytes/1048576).toFixed(2)+' MiB':'视野内无数据';
+  } catch(error) {
+    if(seq===generation && !signal.aborted){controller.abort();el('message').textContent=error.message;}
+  }
+}
+function changeLayer(){clearTiles();savePrefs();loadView();}
+async function init(){
+  if(!window.ol)throw Error('OpenLayers 加载失败，请检查 CDN 连接并刷新。');
+  meta=await request(API+'/datasets/global-salinity/metadata');
+  const prefs=readPrefs()||{};
+  for(const t of meta.times) el('date').add(new Option(t.replace('T',' ').replace('Z',''),t));
+  el('date').value=meta.times.includes(prefs.time)?prefs.time:meta.times.at(-1);
+  meta.depths_m.forEach((z,i)=>el('depth').add(new Option(z.toFixed(3)+' m',i)));
+  el('depth').value=Math.max(0,meta.depths_m.indexOf(prefs.depth));
+  if(palettes[prefs.palette])el('palette').value=prefs.palette;
+  if(Number.isFinite(prefs.minimum)&&prefs.maximum>prefs.minimum){el('low').value=prefs.minimum;el('high').value=prefs.maximum;}
+  if(['256','6','12','24'].includes(prefs.steps))el('steps').value=prefs.steps;
+  el('opacity').value=prefs.opacity??0;el('lines').checked=prefs.lines??true;
+  view=new ol.View({projection:'EPSG:4326',center:[0,0],zoom:1, minZoom:0,maxZoom:15,
+    extent:[-180,-90,180,90],showFullExtent:true,enableRotation:false});
+  // Allow wheel zoom on hover while keeping the map keyboard-focusable.
+  const interactions=ol.interaction.defaults.defaults({onFocusOnly:false});
+  map=new ol.Map({target:'map',view,layers:[],interactions});
+  setColors();fitWorld();
+  if(Array.isArray(prefs.center)&&prefs.center.length===2&&prefs.center.every(Number.isFinite)&&Number.isFinite(prefs.zoom)){
+    view.setZoom(prefs.zoom);view.setCenter(prefs.center);
+  }
+  map.on('postrender',redraw);
+  map.on('moveend',()=>{savePrefs();loadView();});
+  map.on('change:size',()=>{if(map.getSize()?.every(n=>n>0))loadView();});
+  map.on('pointermove',e=>{hover=e.coordinate;showProbe();});
+  map.on('singleclick',e=>{pinned=pinned?null:e.coordinate;hover=e.coordinate;showProbe();});
+  for(const id of ['date','depth'])el(id).onchange=changeLayer;
+  for(const id of ['palette','low','high','steps','lines','opacity'])el(id).oninput=()=>{setColors();savePrefs();};
+  el('reset').onclick=()=>{
+    document.cookie=settingsKey+'=; Path=/; Max-Age=0; SameSite=Lax';
+    el('date').value=meta.times.at(-1);el('depth').value=0;el('palette').value='haline';
+    el('low').value=30;el('high').value=38;el('steps').value=256;el('opacity').value=0;el('lines').checked=true;
+    hover=null;clearTiles();fitWorld();setColors();loadView();
+  };
+  window.addEventListener('pagehide',clearTiles);
+  window.addEventListener('pageshow',e=>{if(e.persisted)loadView();});
+  await loadView();
+}
+init().catch(e=>{el('message').textContent=e.message;});
+</script>
+</body>
+</html>
