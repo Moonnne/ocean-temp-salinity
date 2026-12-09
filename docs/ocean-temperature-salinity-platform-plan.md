@@ -479,7 +479,7 @@ $$
 
 ### 10.1 核心接口
 
-客户端统一请求 `/api/v1/` 下的资源。当前已提供 `GET /api/v1/status`、`GET /api/v1/health` 和 `GET /api/v1/health/database`。下表为规划中的业务接口。
+客户端统一请求 `/api/v1/` 下的资源。`GET /api/v1/health` 检查 PostgreSQL 可用性。已实现的数据接口见 [API 文档](../API.md)。下表为规划中的业务接口。
 
 | 方法 | 路径 | 功能 |
 | --- | --- | --- |

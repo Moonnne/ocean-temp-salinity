@@ -30,7 +30,7 @@ ocean-temp-salinity/
 │   │   ├── dependencies.py
 │   │   ├── responses.py            # 统一 JSON 响应模型与成功响应
 │   │   ├── errors.py               # 异常到 HTTP 和业务错误的映射
-│   │   ├── health.py               # 状态与健康检查
+│   │   ├── health.py               # PostgreSQL 可用性检查
 │   │   ├── datasets.py             # 规划：上传、查询
 │   │   ├── analysis.py             # 规划：统计分析
 │   │   ├── forecasts.py            # 规划：预测批次
@@ -74,8 +74,8 @@ ocean-temp-salinity/
 
 ## API URI 约定
 
-- 所有 API 使用 `/api/v1/<资源路径>`。`server/api/router.py` 统一定义版本前缀，Controller 声明相对路径，例如 `/health/database`；前端以 `/api/v1` 为基址拼接资源路径。
-- 新增接口经总路由注册，在 `/docs` 核对实际请求路径，并同步更新文档里的调用示例。OpenAPI 描述文件位于 `/api/v1/openapi.json`。
+- 业务接口使用 `/api/v1/<资源路径>`。`server/api/router.py` 统一定义版本前缀，Controller 声明相对路径，例如 `/health`。地图页面入口为 `/api/gui`。
+- 新增接口经总路由注册，在 `/api/v1/openapi.json` 核对请求路径，并同步更新 [API 文档](API.md)里的调用示例。
 
 ## 后端必须分离 Controller 与 Service
 
