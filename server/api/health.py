@@ -3,28 +3,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from server.api.dependencies import AppSettings
 from server.api.responses import ApiResponse, success
-from server.config import ConfigError, get_settings
-from server.db import DatabaseConfigError, check_connection, check_test_record
+from server.db import DatabaseConfigError, check_connection
 
 router = APIRouter(tags=["Environment"])
 
 
-@router.get("/status")
-def status() -> ApiResponse[dict[str, str | None]]:
-    try:
-        database_ok = check_test_record(get_settings())
-    except (ConfigError, DatabaseConfigError, SQLAlchemyError):
-        database_ok = "Fail"
-    return success({"fastapi": "Success", "database": database_ok})
-
-
-@router.get("/health")
-def health() -> ApiResponse[dict[str, str]]:
-    return success({"status": "ok"})
-
-
-@router.get("/health/database", responses={503: {"model": ApiResponse[None]}})
-def database_health(settings: AppSettings) -> ApiResponse[dict[str, str]]:
+@router.get("/health", responses={503: {"model": ApiResponse[None]}})
+def health(settings: AppSettings) -> ApiResponse[dict[str, str]]:
+    """Check PostgreSQL availability with SELECT 1."""
     try:
         check_connection(settings)
     except DatabaseConfigError as exc:
