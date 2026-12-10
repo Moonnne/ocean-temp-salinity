@@ -1,6 +1,6 @@
 # 海洋温盐平台 HTTP API · v1
 
-当前服务提供数据库可用性检查和全球实用盐度数据读取，共 5 个业务接口。所有接口均使用 `GET`，无需请求体或认证头。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用本项目测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
+当前服务提供数据库检查、NetCDF 上传和全球温盐数据读取，共 7 个业务接口。上传使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
 
 ## 接口索引
 
@@ -8,15 +8,17 @@
 | --- | --- | --- |
 | GET | `/api/v1/health` | PostgreSQL 可用性检查结果 |
 | GET | `/api/v1/datasets` | 已发布的数据集列表 |
+| GET | `/api/v1/datasets/types` | 可上传的数据集 ID 及其 NC 变量名 |
+| POST | `/api/v1/datasets/uploads` | HTTP 202，已接收并排队的文件名 |
 | GET | `/api/v1/datasets/{dataset_id}/metadata` | 数据集版本、时间、层深、坐标和编码 |
 | GET | `/api/v1/field` | 视野对应的采样档位与数值块下载清单 |
 | GET | `/api/v1/field/block` | 一个块的小端 Float32 二进制数据 |
 
-服务另提供 `GET /api/gui`（盐度地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
+服务另提供 `GET /api/gui`（温盐地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
 
 ## 响应约定
 
-JSON 使用 `application/json`。成功时 HTTP 200，`code` 为整数 0，`message` 为 `"Success"`，`data` 的类型随接口而定。失败时通过 HTTP 状态和业务码判断原因，`data` 为 `null`。块下载成功直接返回 `application/octet-stream`，下载失败仍返回 JSON。
+JSON 使用 `application/json`。查询成功返回 HTTP 200，上传已接收返回 HTTP 202；业务成功码为 0，`message` 为 `"Success"`，`data` 的类型随接口而定。失败时通过 HTTP 状态和业务码判断原因，`data` 为 `null`。块下载成功直接返回 `application/octet-stream`，下载失败仍返回 JSON。
 
 | HTTP | 业务码 | 含义和处理 |
 | ---: | ---: | --- |
@@ -44,7 +46,35 @@ curl.exe -i "$api/health"
 
 ## 数据集与元数据
 
-**`GET /api/v1/datasets`** 无参数。指定全球 NC 文件存在时，返回下例；文件不存在时，成功返回空数组。列表仅表示源文件存在，首次读取元数据才会检查并准备概览。
+### 上传全球 NetCDF
+
+`POST /api/v1/datasets/uploads` 使用 `multipart/form-data` 请求体，以下三个字段均必填。
+
+| 字段 | 类型 | 取值 |
+| --- | --- | --- |
+| `dataset_id` | 文本 | `global-temperature` 或 `global-salinity` |
+| `filename` | 文本 | 所选文件的原名，以 `.nc` 结尾。前端从 `File.name` 读取并显式提交。 |
+| `file` | 文件 | 同一个 `File` 的二进制内容。浏览器使用 `FormData` 时会自行设置 multipart 边界。 |
+
+```powershell
+$api = 'http://127.0.0.1:7891/api/v1'
+$file = Get-Item -LiteralPath '.\temperature.nc'
+curl.exe -i -F "dataset_id=global-temperature" --form-string "filename=$($file.Name)" -F "file=@$($file.FullName)" "$api/datasets/uploads"
+```
+
+成功为 HTTP 202，例如 `{"code":0,"message":"Success","data":{"dataset_id":"global-temperature","original_filename":"temperature.nc","filename":"f39cbbcd8a44462c8562430254ff03ac.nc","status":"queued"}}`。响应中的 `original_filename` 回显前端提交的文件名，`filename` 是 raw 中的本地存储名。预处理成功后可通过元数据接口发现该日。缺少字段、覆盖范围、分辨率或变量不符返回 422，未知分类返回 404，媒体类型或扩展名错误返回 415，传输不完整返回 400，连续 60 秒未收到数据返回 408。
+
+**`GET /api/v1/datasets/types`** 无参数。即使尚未发布任何日期，也返回已注册类型。上传表单使用 `dataset_id` 指定分类，`variable` 是对应的 NC 数据变量名。显示名称和色标由前端决定，物理单位取自当天的元数据。
+
+```powershell
+curl.exe "$api/datasets/types"
+```
+
+```json
+{"code":0,"message":"Success","data":[{"dataset_id":"global-salinity","variable":"so"},{"dataset_id":"global-temperature","variable":"thetao"}]}
+```
+
+**`GET /api/v1/datasets`** 无参数。返回至少有一份通过校验的按日 NC 的分类。均为空时返回空数组。
 
 ```powershell
 curl.exe "$api/datasets"
@@ -52,18 +82,19 @@ curl.exe "$api/datasets/global-salinity/metadata"
 ```
 
 ```json
-{"code":0,"message":"Success","data":[{"dataset_id":"global-salinity","variable":"so"}]}
+{"code":0,"message":"Success","data":[{"dataset_id":"global-salinity","variable":"so"},{"dataset_id":"global-temperature","variable":"thetao"}]}
 ```
 
-**`GET /api/v1/datasets/{dataset_id}/metadata`** 只接受一个必填字符串路径参数 `dataset_id`，当前已知值为 `global-salinity`。未知 ID 返回 404。首次读取时可能需要为各切片准备 3×3 概览。下表列出成功响应 `data` 的全部字段。
+**`GET /api/v1/datasets/{dataset_id}/metadata`** 接受可选查询参数 `time`（`times` 中的 UTC 字符串），默认选择最新时次。例如 `GET /api/v1/datasets/global-temperature/metadata?time=2026-12-01T00:00:00Z`。未知 ID 返回 404，不存在的时间返回 422。客户端换日期时重新获取当日版本、深度和坐标，供后续清单与下载使用。
 
 | 字段 | JSON 类型 | 含义或当前样本值 |
 | --- | --- | --- |
-| `dataset_id`、`variable` | string | `global-salinity`、`so`（实用盐度） |
+| `dataset_id`、`variable` | string | `global-salinity` / `so`（实用盐度）或 `global-temperature` / `thetao`（位温） |
 | `version` | string | 不透明的源版本。后续请求原样回传，文件替换后可能变化。 |
-| `times` | string[] | UTC 有效时间，当前为 `["2026-12-09T00:00:00Z"]` |
-| `depths_m` | number[] | 向下为正的原生层深，约 0.494025、1.541375、2.645669 m；数组下标即 `depth_index` |
-| `units` | string | `1e-3`。保留源文件数值与单位，显示时无需再乘 0.001。 |
+| `times` | string[] | 该目录所有日文件的 UTC 有效时间，升序 |
+| `selected_time` | string | 本次元数据对应的时次 |
+| `depths_m` | number[] | 向下为正的原生层深，每个日期独立；当前盐度样本约 0.494025、1.541375、2.645669 m，温度样本只有表层；数组下标即 `depth_index` |
+| `units` | string | 盐度 `1e-3`，位温 `degrees_C`。保留源文件数值与单位，显示时无需再乘 0.001。 |
 | `width`、`height` | integer | 原生格列数 4320、行数 2041 |
 | `longitude_edges`、`latitude_edges` | number[] | 格的外沿。经度西→东递增，共 4321 项；纬度北→南递减，共 2042 项。全球经度接缝处的外沿可略小于 −180°。 |
 | `available_factors`、`block_size` | integer[]、integer | `[1,3]`；标准块边长为 256 个**输出格**，边缘块可更小 |
@@ -81,7 +112,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
 | 两者 | `version` | string，必填 | 当前元数据版本 |
 | 两者 | `time` | string，必填 | 与 `times` 中某项完全相同，例如 `2026-12-09T00:00:00Z` |
 | 两者 | `depth_index` | integer，必填 | 从 0 开始，小于 `depths_m` 长度。传索引，不传米数。 |
-| 两者 | `variable` | string，可选 | 默认且仅支持 `so` |
+| 两者 | `variable` | string，可选 | 默认取数据集变量，显式指定时须匹配 `so` 或 `thetao` |
 | `/field` | `bbox` | string，可选 | `west,south,east,north`，默认 `-180,-90,180,90`。经度界于 ±180°，纬度界于 ±90°，south < north。west > east 表示跨日期变更线，例如 `178,-2,-179,2`。拒绝东西相等及 west=180、east=−180。 |
 | `/field` | `degrees_per_pixel` | number，必填 | 有限正数，EPSG:4326 视野每个 CSS 像素对应的度数 |
 | `/field` | `previous_scale` | number，可选 | 有限正数，取上一次**目标档位改变时**的度/像素。首次请求省略。 |
@@ -100,7 +131,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
   "message": "Success",
   "data": {
     "dataset_id": "global-salinity",
-    "version": "area1-64f179b-18ef71e367c966b0",
+    "version": "daily1-2026_12_09-64f179b-18ef71e367c966b0",
     "variable": "so",
     "time": "2026-12-09T00:00:00Z",
     "depth_index": 0,
@@ -113,7 +144,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
       "source_width": 256, "source_height": 256,
       "width": 256, "height": 256,
       "bbox": [-30.708325386047363, 4.708333253860474, -9.374990463256836, 26.041666984558105],
-      "url": "/api/v1/field/block?dataset_id=global-salinity&version=area1-64f179b-18ef71e367c966b0&variable=so&time=2026-12-09T00%3A00%3A00Z&depth_index=0&factor=1&row=3&col=7"
+      "url": "/api/v1/field/block?dataset_id=global-salinity&version=daily1-2026_12_09-64f179b-18ef71e367c966b0&variable=so&time=2026-12-09T00%3A00%3A00Z&depth_index=0&factor=1&row=3&col=7"
     }]
   }
 }
@@ -151,7 +182,7 @@ col = next(i for i in range(meta["width"]) if xs[i] <= lon < xs[i + 1])
 row = next(i for i in range(meta["height"]) if ys[i] >= lat > ys[i + 1])
 
 query = dict(dataset_id=meta["dataset_id"], version=meta["version"],
-             time=meta["times"][0], depth_index=0, variable="so",
+             time=meta["selected_time"], depth_index=0, variable="so",
              bbox="-16.51,11.40,-16.49,11.42")
 for scale in (0.25, 0.05):
     query["degrees_per_pixel"] = scale

@@ -31,14 +31,20 @@ ocean-temp-salinity/
 │   │   ├── responses.py            # 统一 JSON 响应模型与成功响应
 │   │   ├── errors.py               # 异常到 HTTP 和业务错误的映射
 │   │   ├── health.py               # PostgreSQL 可用性检查
-│   │   ├── datasets.py             # 规划：上传、查询
+│   │   ├── datasets.py             # 类型目录、上传、元数据、视野清单与分块下载
 │   │   ├── analysis.py             # 规划：统计分析
 │   │   ├── forecasts.py            # 规划：预测批次
 │   │   └── assistant.py            # 规划：对话入口
 │   ├── datasets/
-│   │   ├── service.py              # 规划：导入、选层、切片
-│   │   ├── netcdf.py               # 规划：变量、坐标、缺测值解析
-│   │   └── repository.py           # 规划：数据集元数据
+│   │   ├── field_types/
+│   │   │   ├── base.py            # FieldType 类型定义
+│   │   │   ├── salinity.py        # 实用盐度
+│   │   │   ├── temperature.py     # 海水位温
+│   │   │   └── __init__.py        # 显式导入并注册各类型
+│   │   ├── service.py              # 全球网格校验、选层、空间切片与采样
+│   │   ├── import_raw.py           # 本地 NC 导入命令
+│   │   ├── preprocess.py           # 按日拆分、同日补层与发布
+│   │   └── register.py             # 本地预处理命令、可选的已发布日文件索引
 │   ├── analysis/
 │   │   ├── service.py              # 规划：分析流程
 │   │   └── statistics.py           # 规划：统计函数
@@ -54,6 +60,7 @@ ocean-temp-salinity/
 │       ├── service.py              # 规划：自然语言操作
 │       └── tools.py                # 规划：调用现有业务服务
 ├── web/                            # 以下为可调整的前端示例
+│   ├── field-map.html              # /api/gui 单文件测试页
 │   └── src/
 │       ├── views/
 │       ├── map/
@@ -68,7 +75,10 @@ ocean-temp-salinity/
 │   ├── assistant/
 │   └── integration/
 └── data/
-    ├── raw/                        # 本地导入文件
+    ├── downloading/                # 上传请求独占的临时文件
+    ├── raw/                        # 按温度、盐度分类的外部原件
+    ├── source/                     # 通过全球网格校验、按 UTC 日发布的 NC
+    ├── derived/                    # 从已发布日文件生成的概览缓存
     └── forecasts/                  # 本地预测结果
 ```
 
@@ -85,6 +95,7 @@ ocean-temp-salinity/
 
 - **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
+- 新增同一全球网格上的标量数据时，在 `server/datasets/field_types/` 定义数据集 ID 与 NC 变量名，并在该包的 `__init__.py` 注册。显示名称和默认色标范围由前端维护。
 - **数据访问与算法**按职责放置。有元数据读写时，在所属模块的 `repository.py` 中组织 SQL，复用 `server/db.py` 的连接逻辑。预测算法接收带坐标的温盐数据及预测时效，返回预测结果；读取输入文件和登记批次由预测 Service 负责。
 
 例如，新增区域均值功能时，请求参数校验放在 `server/api/analysis.py`，统计逻辑放在 `server/analysis/`。侧栏请求同一统计量时，直接复用分析 Service。变更接口时，用同一个样本核对 API 响应中的单位、实际深度及缺测值与源数据一致。
