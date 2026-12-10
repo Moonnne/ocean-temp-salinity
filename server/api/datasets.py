@@ -1,21 +1,124 @@
+import asyncio
 from dataclasses import dataclass
 from math import isfinite
 from typing import Annotated
 from urllib.parse import urlencode
+from uuid import uuid4
+
+from starlette.requests import ClientDisconnect
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from server.api.responses import ApiResponse, success
 from server.datasets import service
+from server.datasets.field_types import FIELD_TYPES
+from server.datasets.field_types.base import FieldType
+from server.datasets.preprocess import validate_upload
 
-router = APIRouter(tags=["Salinity"])
+router = APIRouter(tags=["Datasets"])
 
 
-def published_grid(dataset_id: str) -> service.Grid:
-    if dataset_id != service.DATASET_ID:
+class NetCDFFormParser(MultiPartParser):
+    """Stream the single file part into the request's downloading/ file."""
+
+    def __init__(self, headers, stream, output):
+        super().__init__(headers, stream, max_files=1, max_fields=2)
+        self.output = output
+        self.complete = False
+
+    def on_part_data(self, data, start, end):
+        if self._current_part.file is None:
+            super().on_part_data(data, start, end)
+        else:
+            self.output.write(memoryview(data)[start:end])
+
+    def on_end(self):
+        self.complete = True
+
+
+async def upload_chunks(request):
+    received = 0
+    stream = request.stream()
+    while True:
+        try:
+            chunk = await asyncio.wait_for(anext(stream), timeout=60)
+        except StopAsyncIteration:
+            break
+        received += len(chunk)
+        yield chunk
+    length = request.headers.get("content-length")
+    if length and int(length) != received:
+        raise HTTPException(400, "Incomplete upload.")
+
+
+@router.post("/datasets/uploads", status_code=202,
+            openapi_extra={"requestBody": {"required": True, "content": {
+                "multipart/form-data": {"schema": {"type": "object",
+                    "required": ["dataset_id", "filename", "file"], "properties": {
+                        "dataset_id": {"type": "string", "enum": list(FIELD_TYPES)},
+                        "filename": {"type": "string"},
+                        "file": {"type": "string", "format": "binary"}}}}}}})
+async def upload(request: Request) -> ApiResponse[dict]:
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
+        raise HTTPException(415, "Expected multipart/form-data.")
+    token = uuid4().hex
+    staging = service.DATA / "downloading" / f"{token}.part"
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with staging.open("xb") as output:
+            parser = NetCDFFormParser(request.headers, upload_chunks(request), output)
+            form = await parser.parse()
+            try:
+                if not parser.complete:
+                    raise HTTPException(400, "Incomplete multipart upload.")
+                dataset_id, filename = form.get("dataset_id"), form.get("filename")
+                if not (isinstance(dataset_id, str) and isinstance(filename, str) and filename
+                        and isinstance(form.get("file"), UploadFile)):
+                    raise HTTPException(422, "Expected dataset_id, filename and file form fields.")
+                if dataset_id not in FIELD_TYPES:
+                    raise HTTPException(404, "Unknown dataset.")
+                if not filename.lower().endswith(".nc"):
+                    raise HTTPException(415, "Expected a .nc filename.")
+                if not output.tell():
+                    raise HTTPException(400, "Empty file.")
+            finally:
+                await form.close()
+        try:
+            validation = asyncio.create_task(asyncio.to_thread(validate_upload, staging, dataset_id))
+            try:
+                await asyncio.shield(validation)
+            except asyncio.CancelledError:
+                await validation  # Release the NetCDF file handle before unlinking on Windows.
+                raise
+        except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+            raise HTTPException(422, f"Invalid NetCDF: {exc}") from None
+        if await request.is_disconnected():
+            raise ClientDisconnect
+        raw = service.RAW / dataset_id / f"{token}.nc"
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        staging.replace(raw)
+        return success(dict(dataset_id=dataset_id, filename=raw.name, original_filename=filename, status="queued"))
+    except MultiPartException as exc:
+        raise HTTPException(400, exc.message) from None
+    except TimeoutError:
+        raise HTTPException(408, "Upload inactivity timeout.") from None
+    except ClientDisconnect:
+        raise HTTPException(400, "Upload disconnected.") from None
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def published_grid(dataset_id: str, time: str | None = None) -> service.Grid:
+    if dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
     try:
-        return service.current_grid()
+        return service.current_grid(dataset_id, time)
+    except KeyError:
+        raise HTTPException(422, "Unknown time or missing NetCDF coordinate.") from None
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from None
     except service.SourceChanged:
         raise HTTPException(409, "Dataset changed. Refresh metadata.") from None
     except OSError:
@@ -27,8 +130,15 @@ Grid = Annotated[service.Grid, Depends(published_grid)]
 
 @router.get("/datasets")
 def datasets() -> ApiResponse[list[dict[str, str]]]:
-    entries = [{"dataset_id": service.DATASET_ID, "variable": "so"}] if service.SOURCE.is_file() else []
+    entries = [{"dataset_id": key, "variable": field.variable} for key, field in FIELD_TYPES.items()
+               if next(service.available_files(key), None)]
     return success(entries)
+
+
+@router.get("/datasets/types")
+def dataset_types() -> ApiResponse[list[FieldType]]:
+    """List accepted upload categories, including those with no published days."""
+    return success(list(FIELD_TYPES.values()))
 
 
 @router.get("/datasets/{dataset_id}/metadata")
@@ -44,11 +154,11 @@ class Selection:
 
 
 def selection(grid: Grid, version: str, time: str, depth_index: int,
-              variable: str = "so") -> Selection:
+              variable: str | None = None) -> Selection:
     if version != grid.version:
         raise HTTPException(409, "Dataset changed. Refresh metadata.")
-    if variable != "so":
-        raise HTTPException(422, "Expected variable so.")
+    if variable is not None and variable != grid.variable:
+        raise HTTPException(422, "Variable does not match the dataset.")
     if time not in grid.times or not 0 <= depth_index < len(grid.depths):
         raise HTTPException(422, "Time or depth is outside this dataset.")
     return Selection(grid, grid.times.index(time), depth_index)
@@ -79,7 +189,7 @@ def manifest(request: Request, field: Field,
     grid = field.grid
     factor = grid.sampling_factor(degrees_per_pixel, previous_scale)
     time = grid.times[field.time_index]
-    params = dict(dataset_id=service.DATASET_ID, version=grid.version, variable="so",
+    params = dict(dataset_id=grid.dataset_id, version=grid.version, variable=grid.variable,
                   time=time, depth_index=field.depth_index, factor=factor)
     base = request.url_for("field_block").path
     bounds = parse_bbox(bbox)
@@ -106,6 +216,6 @@ def field_block(field: Field, row: Annotated[int, Query(ge=0)],
     except service.SourceChanged:
         raise HTTPException(409, "Dataset changed. Refresh metadata.") from None
     except OSError:
-        raise HTTPException(503, "Salinity data is unavailable.") from None
+        raise HTTPException(503, "Field data is unavailable.") from None
     return Response(data, media_type="application/octet-stream",
                     headers={"Cache-Control": "private, max-age=31536000, immutable"})
