@@ -23,11 +23,12 @@ class SamplingTests(unittest.TestCase):
                 self.assertEqual(grid.sampling_factor(scale, previous), expected)
 
 
-@unittest.skipUnless(service.SOURCE.is_file(), "Global CMEMS sample is not available")
+@unittest.skipUnless(any(p.name.endswith("_2026_12_09.nc") for p in service.daily_files("global-salinity")),
+                     "Global CMEMS sample is not available")
 class GlobalSalinityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.grid = service.current_grid()
+        cls.grid = service.current_grid("global-salinity", "2026-12-09T00:00:00Z")
 
     def test_manifests_and_dateline(self):
         self.assertEqual(self.grid.metadata()["available_factors"], [1, 3])
@@ -42,7 +43,7 @@ class GlobalSalinityTests(unittest.TestCase):
     def test_native_and_weighted_values_at_all_depths(self):
         grid = self.grid
         height, width = grid.shape
-        with xr.open_dataset(service.SOURCE, engine="netcdf4", cache=False) as ds:
+        with xr.open_dataset(grid.path, engine="netcdf4", cache=False) as ds:
             for z in range(len(grid.depths)):
                 native = ds.so.isel(time=0, depth=z).values[::-1]
                 if z == 0:

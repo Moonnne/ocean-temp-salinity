@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>全球海洋盐度图</title>
+<title>全球海洋温盐图</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.11.0/ol.css">
 <style>
 :root{font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:#16333a;background:#f4f6f3}
@@ -28,35 +28,54 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
 </style>
 </head>
 <body>
-<header><h1>全球海洋盐度图</h1><small>Copernicus Marine · EPSG:4326</small></header>
+<header><h1>全球海洋温盐图</h1><small>Copernicus Marine · EPSG:4326</small></header>
 <main>
-<section class="panel" aria-label="盐度地图">
-  <div class="bar"><strong id="layer">实用盐度</strong><span id="message" role="status">正在读取全球网格…</span></div>
+<section class="panel" aria-label="海洋温盐地图">
+  <div class="bar"><strong id="layer">当前图层</strong><span id="message" role="status">正在读取全球网格…</span></div>
   <div class="frame"><div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放"></div><canvas id="raster"></canvas></div>
   <div class="legend"><div class="ramp" id="ramp"></div><div id="ticks" class="ticks"></div></div>
   <div id="probe">移动鼠标查看格点，点击固定读数。</div>
 </section>
 <aside aria-label="参数设置">
   <h2>图层参数</h2>
+  <div><label for="dataset">数据集</label><select id="dataset"></select></div>
   <div><label for="date">有效时间 · UTC</label><select id="date"></select></div>
   <div><label for="depth">原生深度 · 米</label><select id="depth"></select></div>
   <hr class="line">
-  <h2>盐度色标</h2>
+  <h2>色标</h2>
   <div><label for="palette">配色</label><select id="palette"><option value="haline">海洋蓝绿</option><option value="viridis">紫绿黄</option><option value="gray">灰阶</option></select></div>
-  <div class="pair"><div><label for="low">最小值</label><input id="low" type="number" step="any" value="30"></div><div><label for="high">最大值</label><input id="high" type="number" step="any" value="38"></div></div>
+  <div class="pair"><div><label for="low">最小值</label><input id="low" type="number" step="any"></div><div><label for="high">最大值</label><input id="high" type="number" step="any"></div></div>
   <div><label for="steps">颜色分级</label><select id="steps"><option value="256">连续</option><option>6</option><option>12</option><option>24</option></select></div>
   <div><label for="opacity">图层透明度</label><input id="opacity" type="range" min="0" max="100" value="0"></div>
   <div><label><input id="lines" type="checkbox" checked> 显示经纬网</label></div>
   <hr class="line"><div><button id="reset" type="button">重置视野与参数</button></div>
+  <hr class="line">
+  <form id="upload">
+    <h2>上传 NetCDF</h2>
+    <label for="uploadDataset">文件分类</label>
+    <select id="uploadDataset" name="dataset_id" required></select>
+    <label for="uploadFile">选择 .nc 文件</label>
+    <input id="uploadFile" style="max-width:100%" type="file" name="file" accept=".nc" required>
+    <button id="submitUpload" type="submit" disabled>上传</button>
+    <output id="uploadStatus" role="status"></output>
+  </form>
 </aside>
 </main>
-<footer>实用盐度 · 源单位 1e-3　｜　缺测透明，超出色标范围的数值使用端点颜色。</footer>
+<footer><span id="unit"></span>　｜　缺测透明，超出色标范围的数值使用端点颜色。</footer>
 <script src="https://cdn.jsdelivr.net/npm/ol@10.11.0/dist/ol.js"></script>
 <script>
 'use strict';
 const el = id => document.getElementById(id);
 const API = '/api/v1';
+// Keep the original cookie key so saved view and color settings still load.
 const settingsKey = 'ots_salinity_map';
+const layerStyles = {
+  so: {label:'实用盐度', range:[30,38]},
+  thetao: {label:'海水位温', range:[-2,35]}
+};
+function layerOption({dataset_id,variable}){
+  return new Option(layerStyles[variable]?.label ?? variable,dataset_id);
+}
 const palettes = {
   haline: ['#28114d','#393d89','#186893','#168482','#4da76a','#adcc63','#f5ed9a'],
   viridis: ['#440154','#414487','#2a788e','#22a884','#7ad151','#fde725'],
@@ -64,11 +83,31 @@ const palettes = {
 };
 let meta, map, view, active, generation = 0, frame = 0, pinned, hover;
 let samplingOrder = [], previousScale;
-let colorTable, minimum = 30, maximum = 38;
+let colorTable, minimum, maximum;
 const tiles = new Map();
 let cachedBytes = 0;
 const limit = 48 * 1024 * 1024;
 const canvas = el('raster'), ctx = canvas.getContext('2d');
+
+el('upload').onsubmit=async event=>{
+  event.preventDefault();
+  const file=el('uploadFile').files[0];
+  if(!file)return;
+  const data=new FormData(event.currentTarget);
+  data.set('filename', file.name);
+  el('submitUpload').disabled=true;
+  el('uploadStatus').textContent='正在上传…';
+  try {
+    const response=await fetch(API+'/datasets/uploads',{method:'POST',body:data});
+    const result=await response.json();
+    if(!response.ok || result.code!==0)throw Error(result.message || '上传失败');
+    el('uploadStatus').textContent=result.data.original_filename+' 已加入预处理队列';
+  } catch(error) {
+    el('uploadStatus').textContent=error.message;
+  } finally {
+    el('submitUpload').disabled=false;
+  }
+};
 
 async function request(url, signal, binary=false) {
   const res = await fetch(url,{signal});
@@ -92,7 +131,8 @@ function readPrefs() {
 }
 function savePrefs() {
   if (!view || !meta) return;
-  const prefs = {center:view.getCenter(), zoom:view.getZoom(), time:el('date').value,
+  const prefs = {center:view.getCenter(), zoom:view.getZoom(), dataset:el('dataset').value, time:el('date').value,
+    colorDataset:meta.dataset_id,
     depth:meta.depths_m[Number(el('depth').value)], palette:el('palette').value,
     minimum, maximum, steps:el('steps').value, opacity:el('opacity').value, lines:el('lines').checked};
   document.cookie = settingsKey+'='+encodeURIComponent(JSON.stringify(prefs))+'; Path=/; Max-Age=31536000; SameSite=Lax';
@@ -138,7 +178,9 @@ function cell(edges,value,ascending) {
 function column(lon) {
   if (lon < -180 || lon > 180) return -1;
   const edges=meta.longitude_edges;
-  return cell(edges, lon>=edges.at(-1) ? lon-360 : lon, true);
+  if(lon<edges[0])lon+=360;
+  else if(lon>=edges.at(-1))lon-=360;
+  return cell(edges,lon,true);
 }
 function tileKey(factor,row,col) {return factor+'/'+row+'/'+col;}
 function coveringTile(nativeBlockRow,nativeBlockCol) {
@@ -202,9 +244,9 @@ function showProbe() {
   const c=column(p[0]), r=cell(meta.latitude_edges,p[1],false);
   if(c<0 || r<0){el('probe').textContent='当前位置超出数据范围';return;}
   const tile=coveringTile(Math.floor(r/meta.block_size),Math.floor(c/meta.block_size));
-  if(!tile){el('probe').textContent='正在加载此处盐度…';return;}
+  if(!tile){el('probe').textContent='正在加载此处数据…';return;}
   const factor=tile.factor, x=c-c%factor, y=r-r%factor, lon=meta.longitude_edges, lat=meta.latitude_edges;
-  const value=sample(tile,c,r), kind=factor===1?'原生盐度':'面积加权盐度';
+  const value=sample(tile,c,r), kind=factor===1?'原生值':'面积加权均值';
   const showLon=v=>(((v+540)%360)-180).toFixed(3);
   el('probe').textContent=(pinned?'已固定 · ':'')+factor+'×'+factor+' '+kind+' '+(Number.isFinite(value)?value.toFixed(4):'缺测')+
     '　经度 '+showLon(lon[x])+'° 至 '+showLon(lon[Math.min(x+factor,meta.width)])+'°　纬度 '+
@@ -273,15 +315,30 @@ async function loadView() {
 }
 function changeLayer(){clearTiles();savePrefs();loadView();}
 async function init(){
+  const types=await request(API+'/datasets/types');
+  for(const type of types)el('uploadDataset').add(layerOption(type));
+  el('submitUpload').disabled=types.length===0;
   if(!window.ol)throw Error('OpenLayers 加载失败，请检查 CDN 连接并刷新。');
-  meta=await request(API+'/datasets/global-salinity/metadata');
   const prefs=readPrefs()||{};
+  const entries=await request(API+'/datasets');
+  if(!entries.length)throw Error('没有可用的按日数据文件');
+  for(const entry of entries)el('dataset').add(layerOption(entry));
+  if(entries.some(e=>e.dataset_id===prefs.dataset))el('dataset').value=prefs.dataset;
+  const endpoint=API+'/datasets/'+el('dataset').value+'/metadata';
+  meta=await request(endpoint);
+  if(meta.times.includes(prefs.time) && prefs.time!==meta.selected_time){
+    meta=await request(endpoint+'?'+new URLSearchParams({time:prefs.time}));
+  }
+  el('unit').textContent=el('dataset').selectedOptions[0].text+' · '+meta.units;
+  const [low,high]=layerStyles[meta.variable]?.range ?? [0,1];
+  el('low').value=low;el('high').value=high;
   for(const t of meta.times) el('date').add(new Option(t.replace('T',' ').replace('Z',''),t));
-  el('date').value=meta.times.includes(prefs.time)?prefs.time:meta.times.at(-1);
+  el('date').value=meta.selected_time;
   meta.depths_m.forEach((z,i)=>el('depth').add(new Option(z.toFixed(3)+' m',i)));
   el('depth').value=Math.max(0,meta.depths_m.indexOf(prefs.depth));
   if(palettes[prefs.palette])el('palette').value=prefs.palette;
-  if(Number.isFinite(prefs.minimum)&&prefs.maximum>prefs.minimum){el('low').value=prefs.minimum;el('high').value=prefs.maximum;}
+  // Cookies saved by the original salinity-only viewer had no dataset ID.
+  if((prefs.colorDataset||'global-salinity')===meta.dataset_id && Number.isFinite(prefs.minimum)&&prefs.maximum>prefs.minimum){el('low').value=prefs.minimum;el('high').value=prefs.maximum;}
   if(['256','6','12','24'].includes(prefs.steps))el('steps').value=prefs.steps;
   el('opacity').value=prefs.opacity??0;el('lines').checked=prefs.lines??true;
   view=new ol.View({projection:'EPSG:4326',center:[0,0],zoom:1, minZoom:0,maxZoom:15,
@@ -298,13 +355,12 @@ async function init(){
   map.on('change:size',()=>{if(map.getSize()?.every(n=>n>0))loadView();});
   map.on('pointermove',e=>{hover=e.coordinate;showProbe();});
   map.on('singleclick',e=>{pinned=pinned?null:e.coordinate;hover=e.coordinate;showProbe();});
-  for(const id of ['date','depth'])el(id).onchange=changeLayer;
+  for(const id of ['dataset','date'])el(id).onchange=()=>{savePrefs();location.reload();};
+  el('depth').onchange=changeLayer;
   for(const id of ['palette','low','high','steps','lines','opacity'])el(id).oninput=()=>{setColors();savePrefs();};
   el('reset').onclick=()=>{
     document.cookie=settingsKey+'=; Path=/; Max-Age=0; SameSite=Lax';
-    el('date').value=meta.times.at(-1);el('depth').value=0;el('palette').value='haline';
-    el('low').value=30;el('high').value=38;el('steps').value=256;el('opacity').value=0;el('lines').checked=true;
-    hover=null;clearTiles();fitWorld();setColors();loadView();
+    location.reload();
   };
   window.addEventListener('pagehide',clearTiles);
   window.addEventListener('pageshow',e=>{if(e.persisted)loadView();});
