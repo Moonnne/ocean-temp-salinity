@@ -13,6 +13,4 @@ __pycache__/
 /config.yaml
 
 # Imported datasets and generated forecasts
-/data/raw/
-/data/forecasts/
-/data/derived/
+/data
