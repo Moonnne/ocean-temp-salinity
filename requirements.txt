@@ -11,6 +11,7 @@ pydantic>=2,<3
 xarray
 netCDF4
 numpy
+copernicusmarine>=2.5.2,<3
 
 # PostgreSQL access
 SQLAlchemy

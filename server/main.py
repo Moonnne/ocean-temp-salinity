@@ -4,6 +4,7 @@ from pathlib import Path
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+from threading import Event
 from time import monotonic
 
 import uvicorn
@@ -13,7 +14,9 @@ from fastapi.responses import FileResponse, RedirectResponse
 from server.api.errors import register_error_handlers
 from server.api.router import API_PREFIX, router
 from server.config import ConfigError, startup_settings
+from server.datasets.forecast_storage import ensure_forecast_directories
 from server.datasets.preprocess import process_pending
+from server.datasets.sync import synchronize
 
 try:
     listener = startup_settings().server
@@ -22,6 +25,7 @@ except ConfigError as exc:
 
 @asynccontextmanager
 async def lifespan(app):
+    ensure_forecast_directories()
     async def process(one=False):
         try:
             await asyncio.to_thread(process_pending, one=one)
@@ -39,11 +43,29 @@ async def lifespan(app):
                     await process(one=True)
 
     worker = asyncio.create_task(idle_worker())
+    sync_config = startup_settings().copernicus
+    stopping = Event()
+
+    async def sync_worker():
+        while not stopping.is_set():
+            try:
+                await asyncio.to_thread(synchronize, sync_config, stopping=stopping.is_set)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Automatic sync unavailable (%s)", type(exc).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=sync_config.check_interval_minutes*60)
+            except TimeoutError:
+                pass
+
+    sync_task = asyncio.create_task(sync_worker()) if sync_config.auto_sync else None
     try:
         yield
     finally:
+        stopping.set()
         stop.set()
         await worker
+        if sync_task is not None:
+            await sync_task
 
 
 app = FastAPI(
