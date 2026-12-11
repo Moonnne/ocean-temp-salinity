@@ -43,7 +43,8 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
   <div><label for="depth">原生深度 · 米</label><select id="depth"></select></div>
   <hr class="line">
   <h2>色标</h2>
-  <div><label for="palette">配色</label><select id="palette"><option value="haline">海洋蓝绿</option><option value="viridis">紫绿黄</option><option value="gray">灰阶</option></select></div>
+  <div><label for="palette">cmocean 色表</label><select id="palette"><option value="haline">盐度 · haline</option><option value="thermal">温度 · thermal</option><option value="gray">灰阶 · gray</option></select></div>
+  <div id="paletteStatus" role="status" hidden><span></span> <button id="retryPalette" type="button" hidden>重试</button></div>
   <div class="pair"><div><label for="low">最小值</label><input id="low" type="number" step="any"></div><div><label for="high">最大值</label><input id="high" type="number" step="any"></div></div>
   <div><label for="steps">颜色分级</label><select id="steps"><option value="256">连续</option><option>6</option><option>12</option><option>24</option></select></div>
   <div><label for="opacity">图层透明度</label><input id="opacity" type="range" min="0" max="100" value="0"></div>
@@ -70,20 +71,42 @@ const API = '/api/v1';
 // Keep the original cookie key so saved view and color settings still load.
 const settingsKey = 'ots_salinity_map';
 const layerStyles = {
-  so: {label:'实用盐度', range:[30,38]},
-  thetao: {label:'海水位温', range:[-2,35]}
+  so: {label:'实用盐度', range:[30,38], palette:'haline'},
+  thetao: {label:'海水位温', range:[-2,35], palette:'thermal'}
 };
 function layerOption({dataset_id,variable}){
   return new Option(layerStyles[variable]?.label ?? variable,dataset_id);
 }
-const palettes = {
-  haline: ['#28114d','#393d89','#186893','#168482','#4da76a','#adcc63','#f5ed9a'],
-  viridis: ['#440154','#414487','#2a788e','#22a884','#7ad151','#fde725'],
-  gray: ['#181c22','#fafcfe']
-};
+// Official cmocean tables: https://github.com/matplotlib/cmocean (MIT).
+const paletteBase='https://cdn.jsdelivr.net/gh/matplotlib/cmocean@4.0.3/cmocean/rgb/';
+const paletteCache=new Map();
+
+async function fetchPalette(name) {
+  const response=await fetch(paletteBase+name+'-rgb.txt');
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const rows=(await response.text()).trim().split(/\r?\n/);
+  if(rows.length!==256)throw Error('色表行数错误');
+  return rows.map(row=>{
+    const channels=row.trim().split(/\s+/).map(Number);
+    if(channels.length!==3 || !channels.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
+      throw Error('无效的 RGB 数据');
+    const [r,g,b]=channels.map(x=>Math.round(x*255));
+    return (r<<16)|(g<<8)|b;
+  });
+}
+
+function loadPalette(name) {
+  if(!paletteCache.has(name)){
+    paletteCache.set(name,fetchPalette(name).catch(error=>{
+      paletteCache.delete(name);
+      throw error;
+    }));
+  }
+  return paletteCache.get(name);
+}
 let meta, map, view, active, generation = 0, frame = 0, pinned, hover;
 let samplingOrder = [], previousScale;
-let colorTable, minimum, maximum;
+let colorTable, appliedPalette, minimum, maximum;
 const tiles = new Map();
 let cachedBytes = 0;
 const limit = 48 * 1024 * 1024;
@@ -130,10 +153,10 @@ function readPrefs() {
   } catch {return {};}
 }
 function savePrefs() {
-  if (!view || !meta) return;
+  if (!view || !meta || !colorTable) return;
   const prefs = {center:view.getCenter(), zoom:view.getZoom(), dataset:el('dataset').value, time:el('date').value,
     colorDataset:meta.dataset_id,
-    depth:meta.depths_m[Number(el('depth').value)], palette:el('palette').value,
+    depth:meta.depths_m[Number(el('depth').value)], cmoceanPalette:appliedPalette,
     minimum, maximum, steps:el('steps').value, opacity:el('opacity').value, lines:el('lines').checked};
   document.cookie = settingsKey+'='+encodeURIComponent(JSON.stringify(prefs))+'; Path=/; Max-Age=31536000; SameSite=Lax';
 }
@@ -141,24 +164,40 @@ function mapExtent() { return view.calculateExtent(map.getSize()); }
 function fitWorld() {
   view.fit([-180,-90,180,90],{size:map.getSize(), padding:[5,5,5,5]});
 }
-function setColors() {
+async function setColors() {
+  const name=el('palette').value, status=el('paletteStatus');
+  let palette;
+  try {
+    if(!paletteCache.has(name)){
+      status.hidden=false;
+      status.firstElementChild.textContent='正在加载 '+name+' 色表…';
+      el('retryPalette').hidden=true;
+    }
+    palette=await loadPalette(name);
+  } catch {
+    if(el('palette').value!==name)return;
+    status.hidden=false;
+    status.firstElementChild.textContent=name+' 色表加载失败'+(colorTable?'，当前仍显示 '+appliedPalette:'')+'。';
+    el('retryPalette').hidden=false;
+    return;
+  }
+  if(el('palette').value!==name)return;
+  status.hidden=true;
   const lo = el('low').valueAsNumber, hi = el('high').valueAsNumber;
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo>=hi) {
     el('high').setCustomValidity('最大值必须大于最小值'); el('high').reportValidity(); return;
   }
   el('high').setCustomValidity('');
   minimum=lo; maximum=hi;
-  const stops=palettes[el('palette').value], n=Number(el('steps').value);
-  const rgb=stops.map(s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)));
-  colorTable = new Uint8ClampedArray(256*4);
-  for(let i=0;i<256;i++) {
-    const t=Math.round(i/255*(n-1))/(n-1)*(rgb.length-1), a=Math.floor(t), b=Math.min(a+1,rgb.length-1);
-    for(let k=0;k<3;k++) colorTable[i*4+k]=rgb[a][k]*(1-t+a)+rgb[b][k]*(t-a);
-    colorTable[i*4+3]=Math.round(255*(1-Number(el('opacity').value)/100));
-  }
-  const legend = Array.from({length:n},(_,i)=>{
-    const j=Math.round(i/(n-1)*255)*4, c='rgb('+Array.from(colorTable.slice(j,j+3)).join(',')+')';
-    return n===256 ? c : c+' '+(i/n*100)+'% '+((i+1)/n*100)+'%';
+  appliedPalette=name;
+  const n=Number(el('steps').value);
+  const alpha=Math.round(255*(1-Number(el('opacity').value)/100));
+  colorTable=new Uint8ClampedArray(n*4);
+  const legend=Array.from({length:n},(_,i)=>{
+    const rgb=palette[Math.round(i*(palette.length-1)/(n-1))];
+    const hex=rgb.toString(16).padStart(6,'0');
+    colorTable.set([rgb>>16,(rgb>>8)&255,rgb&255,alpha],i*4);
+    return '#'+hex+' '+(i/n*100)+'% '+((i+1)/n*100)+'%';
   });
   el('ramp').style.background='linear-gradient(to right,'+legend.join(',')+')';
   el('ticks').replaceChildren(...[lo,(lo+hi)/2,hi].map(x=>Object.assign(document.createElement('span'),{textContent:x.toFixed(2)})));
@@ -198,6 +237,7 @@ function redraw() {
   if (!frame && map) frame=requestAnimationFrame(()=>{frame=0;paint();});
 }
 function paint() {
+  if(!colorTable)return;
   const [w,h]=map.getSize(), [west,south,east,north]=mapExtent();
   if (!w || !h) return;
   if (canvas.width!==w || canvas.height!==h) {canvas.width=w;canvas.height=h;}
@@ -219,7 +259,10 @@ function paint() {
       }
       if(!tile) continue;
       const v=sample(tile,col,row);
-      if(Number.isFinite(v)) pixels[y*w+x]=colors[Math.max(0,Math.min(255,Math.round((v-minimum)/(maximum-minimum)*255)))];
+      if(Number.isFinite(v)) {
+        const bin=Math.floor((v-minimum)/(maximum-minimum)*colors.length);
+        pixels[y*w+x]=colors[Math.max(0,Math.min(colors.length-1,bin))];
+      }
     }
   }
   ctx.putImageData(image,0,0);
@@ -336,7 +379,8 @@ async function init(){
   el('date').value=meta.selected_time;
   meta.depths_m.forEach((z,i)=>el('depth').add(new Option(z.toFixed(3)+' m',i)));
   el('depth').value=Math.max(0,meta.depths_m.indexOf(prefs.depth));
-  if(palettes[prefs.palette])el('palette').value=prefs.palette;
+  el('palette').value=prefs.colorDataset===meta.dataset_id && Array.from(el('palette').options).some(o=>o.value===prefs.cmoceanPalette)
+    ? prefs.cmoceanPalette : layerStyles[meta.variable]?.palette ?? 'gray';
   // Cookies saved by the original salinity-only viewer had no dataset ID.
   if((prefs.colorDataset||'global-salinity')===meta.dataset_id && Number.isFinite(prefs.minimum)&&prefs.maximum>prefs.minimum){el('low').value=prefs.minimum;el('high').value=prefs.maximum;}
   if(['256','6','12','24'].includes(prefs.steps))el('steps').value=prefs.steps;
@@ -346,7 +390,7 @@ async function init(){
   // Allow wheel zoom on hover while keeping the map keyboard-focusable.
   const interactions=ol.interaction.defaults.defaults({onFocusOnly:false});
   map=new ol.Map({target:'map',view,layers:[],interactions});
-  setColors();fitWorld();
+  fitWorld();
   if(Array.isArray(prefs.center)&&prefs.center.length===2&&prefs.center.every(Number.isFinite)&&Number.isFinite(prefs.zoom)){
     view.setZoom(prefs.zoom);view.setCenter(prefs.center);
   }
@@ -357,14 +401,16 @@ async function init(){
   map.on('singleclick',e=>{pinned=pinned?null:e.coordinate;hover=e.coordinate;showProbe();});
   for(const id of ['dataset','date'])el(id).onchange=()=>{savePrefs();location.reload();};
   el('depth').onchange=changeLayer;
-  for(const id of ['palette','low','high','steps','lines','opacity'])el(id).oninput=()=>{setColors();savePrefs();};
+  const updateColors=async()=>{await setColors();savePrefs();};
+  for(const id of ['palette','low','high','steps','lines','opacity'])el(id).oninput=updateColors;
+  el('retryPalette').onclick=updateColors;
   el('reset').onclick=()=>{
     document.cookie=settingsKey+'=; Path=/; Max-Age=0; SameSite=Lax';
     location.reload();
   };
   window.addEventListener('pagehide',clearTiles);
   window.addEventListener('pageshow',e=>{if(e.persisted)loadView();});
-  await loadView();
+  await Promise.all([setColors(),loadView()]);
 }
 init().catch(e=>{el('message').textContent=e.message;});
 </script>
