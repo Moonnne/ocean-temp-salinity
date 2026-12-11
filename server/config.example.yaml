@@ -1,4 +1,4 @@
-# On first startup this template is copied to config.yaml in the project root.
+# Defaults used to create config.yaml and repair missing settings on read.
 server:
   host: "127.0.0.1"
   port: 8000
@@ -12,3 +12,19 @@ database:
 
 assistant:
   api_key: ""
+
+copernicus:
+  auto_sync: false
+  sync_forecasts: false  # also download the next seven UTC days during automatic sync
+  username: ""
+  password: ""
+  area: global
+  # Numbers select the nearest native level. Inclusive ranges can be mixed with numbers:
+  # depths_m: [0, {min_m: 100, max_m: 300}, 1200]
+  depths_m: [0, 200, 1200]
+  check_interval_minutes: 60
+  forecast_refresh_hours: 12
+  history_lookback_days: 0
+  variables:
+    global-temperature: cmems_mod_glo_phy-thetao_anfc_0.083deg_P1D-m
+    global-salinity: cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m
