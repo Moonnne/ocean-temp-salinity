@@ -11,15 +11,16 @@ from server.datasets.preprocess import validate_upload
 
 
 def import_raw(source: Path, dataset_id: str):
-    if source.suffix.lower() != ".nc" or dataset_id not in FIELD_TYPES:
-        raise ValueError("Expected a .nc file and a known dataset")
+    if dataset_id not in FIELD_TYPES or not source.is_file():
+        raise ValueError("Expected a regular file and a known dataset")
     folder = service.RAW / dataset_id
     folder.mkdir(parents=True, exist_ok=True)
     if source.resolve().parent == folder.resolve():
         validate_upload(source, dataset_id)
         return source
     target = folder / f"{uuid4().hex}.nc"
-    staging = target.with_suffix(".part")
+    staging = service.DATA / "downloading" / target.with_suffix(".part").name
+    staging.parent.mkdir(parents=True, exist_ok=True)
     try:
         shutil.copyfile(source, staging)
         validate_upload(staging, dataset_id)

@@ -24,7 +24,7 @@ def validate_upload(path, dataset_id):
         service.validate_field(ds, FIELD_TYPES[dataset_id].variable)
 
 
-def write_day(path, new, old):
+def write_day(path, new, old, *, appendable_depth=False):
     """Return whether publication would add any data; reject conflicting full planes."""
     fields = [new] if old is None else [old, new]
     if old is not None and old.attrs.get("units") != new.attrs.get("units"):
@@ -38,7 +38,8 @@ def write_day(path, new, old):
             ("depth", depths, "m"), ("latitude", fields[0].latitude.values, "degrees_north"),
             ("longitude", fields[0].longitude.values, "degrees_east"),
         ):
-            nc.createDimension(key, len(values))
+            nc.createDimension(key, None if key == "depth" and appendable_depth else len(values))
+            values = values.astype(values.dtype.newbyteorder("="), copy=False)
             coord = nc.createVariable(key, values.dtype, (key,))
             coord.units = units
             coord[:] = values
@@ -104,9 +105,9 @@ def preprocess(path: Path, dataset_id: str):
 
 
 @contextmanager
-def _scan_lock():
+def _scan_lock(filename=".preprocess.lock"):
     """Serialize daily-file merges across the server and local CLI on this machine."""
-    with (service.RAW / ".preprocess.lock").open("a+b") as handle:
+    with (service.RAW / filename).open("a+b") as handle:
         try:
             if os.name == "nt":
                 import msvcrt
@@ -125,7 +126,7 @@ def _scan_lock():
 
 
 def process_pending(one=False):
-    """Process new or modified local inputs. A fresh process rechecks the originals."""
+    """Consume regular raw files only after every daily slice has been published."""
     for dataset_id in FIELD_TYPES:
         (service.RAW / dataset_id).mkdir(parents=True, exist_ok=True)
     with _scan_lock() as acquired:
@@ -133,19 +134,25 @@ def process_pending(one=False):
             return
         for dataset_id in FIELD_TYPES:
             for path in sorted((service.RAW / dataset_id).iterdir()):
-                if path.suffix.lower() != ".nc" or not path.is_file():
-                    continue
-                stat = path.stat()
-                signature = (stat.st_size, stat.st_mtime_ns)
-                if _seen_inputs.get(path) == signature:
+                if path.is_symlink() or not path.is_file():
                     continue
                 try:
+                    stat = path.stat()
+                    signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                    if _seen_inputs.get(path) == signature:
+                        continue
                     preprocess(path, dataset_id)
+                    current = path.stat()
+                    if (current.st_ino, current.st_size, current.st_mtime_ns) == signature:
+                        path.unlink()
+                    _seen_inputs.pop(path, None)
+                except FileNotFoundError:
+                    continue
                 except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
                     if isinstance(exc, OSError) and exc.errno and exc.errno > 0:
                         log.warning("Cannot process %s, will retry: %s", path, exc)
                         continue
                     log.warning("Rejected %s: %s", path, exc)
-                _seen_inputs[path] = signature
+                    _seen_inputs[path] = signature
                 if one:
                     return
