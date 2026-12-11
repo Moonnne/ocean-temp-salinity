@@ -17,7 +17,7 @@ from server.config import DepthRange, startup_settings
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.forecast_storage import official_method_dir
-from server.datasets.preprocess import _scan_lock, process_pending, write_day
+from server.datasets.preprocess import _scan_lock, process_pending, publish_days, write_day
 
 log = logging.getLogger(__name__)
 WEEK = timedelta(days=7)
@@ -35,26 +35,23 @@ def select_depths(native_depths, selections):
     return sorted(selected)
 
 
-def expire_forecasts(today):
+def expire_forecasts(today): 
     """Only remove our valid-day NCs; uploaded source and other producers are separate."""
-    legacy = service.DATA / "forecasts" / "copernicus" / "operational"
-    pattern = "cmems_forecast_????_??_??.nc"
-    for dataset in FIELD_TYPES:
-        for path in official_method_dir(dataset).glob(f"*/{pattern}"):
-            _expire_day(path, path.parent.name, today)
-        for path in legacy.glob(f"*/{dataset}/{pattern}"):
-            _expire_day(path, path.parent.parent.name, today)
+    for dataset, spec in FIELD_TYPES.items():
+        for path in official_method_dir(dataset).glob("*/*_????_??_??.nc"):
+            _expire_day(path, spec.variable, today)
 
 
-def _expire_day(path, batch, today):
-    if path.resolve() != path.absolute():
+def _expire_day(path, variable, today):
+    suffix = service.DAY_SUFFIX.search(path.name)
+    if suffix is None or path.resolve() != path.absolute():
         return
     try:
-        date.fromisoformat(batch)
-        valid = date.fromisoformat(path.stem.removeprefix("cmems_forecast_").replace("_", "-"))
+        date.fromisoformat(path.parent.name)
+        valid = date.fromisoformat(suffix[1].replace("_", "-"))
     except ValueError:
         return
-    if valid <= today:
+    if valid <= today and path.name == service.daily_name(variable, valid):
         with service.IO_LOCK:
             try:
                 path.unlink(missing_ok=True)
@@ -118,17 +115,14 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
         log.info("Unavailable or ambiguous daily time: %s %s", key, day)
         return
     stamp = times[indices[0]]
-    suffix = day.strftime("%Y_%m_%d")
+    name = service.daily_name(variable, day)
     if forecast:
-        path = official_method_dir(key) / capture.isoformat() / f"cmems_forecast_{suffix}.nc"
+        path = official_method_dir(key) / capture.isoformat() / name
     else:
-        matches = list((service.SOURCE / key).glob(f"*_{suffix}.nc"))
-        if len(matches) > 1:
-            raise ValueError("Duplicate published day")
-        path = matches[0] if matches else None
+        path = service.SOURCE / key / name
     existing = ()
     refresh = False
-    if path and path.is_file():
+    if path.is_file():
         existing = present_layers(path, service.source_version(path), variable, stamp, tuple(targets))
         refresh = forecast and datetime.now(UTC).timestamp()-path.stat().st_mtime >= refresh_hours*3600
     missing = [z for z in targets if not np.isclose(existing, z, atol=1e-4, rtol=0).any()]
@@ -142,17 +136,11 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
             log.info("Incomplete forecast refresh for %s %s; keeping previous snapshot", key, day)
             return
         with service.IO_LOCK:
-            if forecast and path.is_file() and not refresh:
-                with temporary_nc() as merged:
-                    with xr.open_dataset(path, engine="netcdf4") as old, xr.open_dataset(staging, engine="netcdf4") as new:
-                        write_day(merged, new[variable], service.validate_field(old, variable))
-                    merged.replace(staging)
             if forecast:
                 with Dataset(staging, "a") as nc:
                     nc.available_at = datetime.now(UTC).isoformat()
                     nc.source_dataset = remote_id
-                path.parent.mkdir(parents=True, exist_ok=True)
-                staging.replace(path)
+                publish_days(staging, key, path.parent, batch=capture, refresh=refresh)
             else:
                 folder = service.RAW / key
                 folder.mkdir(parents=True, exist_ok=True)

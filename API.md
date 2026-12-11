@@ -73,7 +73,9 @@ curl.exe "http://127.0.0.1:7891/api/v1/field/timeseries?dataset_id=global-temper
 | 缺测 | 保留源场的陆地和海底掩膜，沿用源变量的 `_FillValue` 与缺测编码。 |
 | 时间与批次 | 将 `time` 平移到预测有效日，保留日内时次和时间编码。批次信息用已有的 NetCDF 全局属性 `available_at`、`run_time` 表达，其中 `run_time` 可选。 |
 
-例如 `data/forecasts/model/global-salinity/lstm/2026-12-11/forecast_2026_12_12.nc` 表示 12 月 11 日批次对 12 月 12 日的盐度预测。批次日期为 D 时，有效日期为 D+1 至 D+7。每个有效日最多一个 NC 文件，文件名以 `_YYYY_MM_DD.nc` 结尾，内部时间属于该有效日。允许缺日。NC 使用项目全球网格，全局属性 `available_at` 必填，使用带时区的 ISO 时间；已知起报时间可填 `run_time`。每条曲线对应一个来源、一种方法和一个批次。接口仅使用截止查询基准日当时可用的结果。官方预报以实际下载时间记录可用时间，起报时间未经核实则返回 `null`。
+例如 `data/forecasts/model/global-salinity/lstm/2026-12-11/cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m_2026_12_12.nc` 表示 12 月 11 日批次对 12 月 12 日的盐度预测。文件名与 `source` 同日同变量的文件一致。每个批次按 D+1 至 D+7 的实际有效日切片，允许缺日和补层。源场及预报的温盐变量均采用 NetCDF4 内部的 zlib 一级无损压缩与 shuffle，按单时次、单深度和最大 256×256 空间网格分块。
+
+算法和模型可先写入批次目录内的 `.part` 临时文件，关闭后原子改名为 `.nc`（如 `result.nc`）交给预处理。启动或空闲扫描会按文件内部的 UTC 时间拆分并发布；成功后移除对应的临时输入，冲突或越出七天窗口时保留输入并记录原因。输入可提供带时区的 ISO 全局属性 `available_at` 和已知的 `run_time`；省略 `available_at` 时由预处理记录当前 UTC 时间。点查询按来源、方法和批次读取当时可用的日文件，缺失起报时间返回 `null`。
 
 ## 数据库可用性检查
 

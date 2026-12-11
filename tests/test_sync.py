@@ -8,12 +8,14 @@ from unittest.mock import patch
 import numpy as np
 import xarray as xr
 import yaml
+from netCDF4 import Dataset
 from pydantic import ValidationError
 
 from server.api.datasets import timeseries
 from server.config import CONFIG_TEMPLATE, CopernicusSettings
 from server.datasets import service
 from server.datasets.forecast_storage import ensure_forecast_directories
+from server.datasets.preprocess import process_pending
 from server.datasets.sync import expire_forecasts, synchronize
 
 
@@ -61,7 +63,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(path.stat().st_mtime_ns, first)
         os.utime(path, (100000, 100000))
         self.offset = 100
-        expired = batch / f"cmems_forecast_{self.today:%Y_%m_%d}.nc"
+        expired = batch / service.daily_name("so", self.today)
         expired.touch()
         unrelated = batch / "manual.nc"
         unrelated.touch()
@@ -77,8 +79,9 @@ class SyncTests(unittest.TestCase):
                 self.assertTrue((root / category / "global-temperature").is_dir())
                 other = root / category / self.key / "test" / self.today.isoformat()
                 other.mkdir(parents=True)
-                sample.assign_attrs(run_time=self.today.isoformat()+"T00:00:00+00:00").to_netcdf(other/path.name)
+                sample.assign_attrs(run_time=self.today.isoformat()+"T00:00:00+00:00").to_netcdf(other/"result.nc")
                 (other / expired.name).touch()
+        process_pending()
         expire_forecasts(self.today)
         self.assertTrue((other / expired.name).exists())
         both = timeseries(self.key, self.today, 0., 1., 195.).data["forecast"]["series"]
@@ -89,23 +92,42 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(synchronize(self.config), 1)
         self.assertEqual(timeseries(self.key, self.today, 0., 1., 195.).data["forecast"]["series"], both)
 
-    def test_preexisting_official_snapshot_is_read_without_duplicate_series(self):
+    def test_all_producers_publish_compressed_daily_fields(self):
         self.config.sync_forecasts = True
         synchronize(self.config)
         root = service.DATA / "forecasts"
         batch = self.today.isoformat()
-        current = root / "copernicusmarine" / self.key / "operational" / batch
-        previous = root / "copernicus/operational" / batch / self.key
-        previous.mkdir(parents=True)
-        for path in current.glob("*.nc"):
-            path.rename(previous / path.name)
-        def series():
-            return timeseries(self.key, self.today, 0., 1., 195.).data["forecast"]["series"]
-        original = series()
-        self.assertEqual([(s["provider"], s["values"][0]) for s in original], [("copernicus", 40.)])
-        self.offset = 100
-        synchronize(self.config)
-        self.assertEqual([(s["provider"], s["values"][0]) for s in series()], [("copernicus", 140.)])
+        tomorrow = self.today + timedelta(days=1)
+        name = service.daily_name("so", tomorrow)
+        paths = [service.SOURCE / self.key / service.daily_name("so", self.today),
+                 root / "copernicusmarine" / self.key / "operational" / batch / name]
+        with self.remote(variables=["so"]) as remote:
+            incoming = remote.isel(time=[2, 3], depth=[0, 2])
+            incoming["so"].values[1, 1, 0, 0] = np.nan
+            for category in ("model", "algorithm"):
+                folder = root / category / self.key / "test" / batch
+                folder.mkdir(parents=True)
+                incoming.to_netcdf(folder / "two-days.nc")
+                process_pending()
+                self.assertFalse((folder / "two-days.nc").exists())
+                for index, offset in enumerate((1, 7)):
+                    daily = folder / service.daily_name("so", self.today + timedelta(days=offset))
+                    with xr.open_dataset(daily) as ds:
+                        expected = incoming.isel(time=[index]).sortby("latitude")
+                        xr.testing.assert_equal(ds.so, expected.so)
+                        self.assertIn("available_at", ds.attrs)
+                    paths.append(daily)
+            out = root / "model" / self.key / "test" / batch
+            invalid = out / "wrong-day.nc"
+            remote.isel(time=[0, 2]).to_netcdf(invalid)
+            process_pending()
+            self.assertTrue(invalid.exists())
+        for path in paths:
+            with Dataset(path) as nc:
+                filters = nc["so"].filters()
+                self.assertTrue(filters["zlib"] and filters["shuffle"])
+                self.assertEqual(filters["complevel"], 1)
+                self.assertEqual(nc["so"].chunking(), [1, 1, 2, 2])
 
     def test_backfill_and_missing_layer(self):
         day = self.today - timedelta(days=2)
@@ -117,6 +139,38 @@ class SyncTests(unittest.TestCase):
         self.config.depths_m = [0, 200]
         synchronize(self.config, requested=day)
         self.assertEqual(service.current_grid(self.key).depths, [0.49, 195.])
+
+    def test_generated_temperature_in_place_and_same_batch_supplement(self):
+        key = "global-temperature"
+        folder = service.DATA / "forecasts/algorithm" / key / "test" / self.today.isoformat()
+        folder.mkdir(parents=True)
+        first = self.today + timedelta(days=1)
+        target = folder / service.daily_name("thetao", first)
+        with self.remote(variables=["so"]) as ds:
+            field = ds.so.isel(time=[2, 3]).rename("thetao").assign_attrs(units="degrees_C")
+            field.isel(depth=[0]).to_netcdf(target)
+            process_pending()
+            with Dataset(target) as nc:
+                self.assertEqual(len(nc["time"]), 1)
+                self.assertEqual(nc["thetao"].units, "degrees_C")
+                self.assertTrue(nc["thetao"].filters()["zlib"])
+                self.assertTrue(nc["thetao"].filters()["shuffle"])
+            incoming = folder / "supplement.nc"
+            field.isel(time=[0], depth=[2]).to_netcdf(incoming)
+            process_pending()
+            self.assertFalse(incoming.exists())
+            version = target.stat().st_mtime_ns
+            with xr.open_dataset(target) as daily:
+                xr.testing.assert_equal(daily.thetao, field.isel(time=[0], depth=[0, 2]).sortby("latitude"))
+            field.isel(time=[0], depth=[2]).to_netcdf(incoming)
+            process_pending()
+            self.assertEqual(target.stat().st_mtime_ns, version)
+            self.assertFalse(incoming.exists())
+            (field.isel(time=[0], depth=[2]) + 100).assign_attrs(units="degrees_C").to_netcdf(incoming)
+            process_pending()
+            self.assertTrue(incoming.is_file())
+            self.assertEqual(target.stat().st_mtime_ns, version)
+        self.assertEqual(timeseries(key, self.today, 0., 1., 195.).data["forecast"]["series"][0]["values"][0], 40.)
 
     def test_today_only_and_as_of_snapshot(self):
         synchronize(self.config)

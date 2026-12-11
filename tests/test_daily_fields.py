@@ -16,13 +16,21 @@ from server.datasets.preprocess import preprocess, validate_upload, write_day
 
 
 class DailyFieldTests(unittest.TestCase):
-    def test_foreign_endian_coordinates_round_trip(self):
-        dtype = np.dtype("f4").newbyteorder("S")
+    def test_explicit_coordinate_byte_orders_round_trip(self):
+        for order in ("<", ">"):
+            with self.subTest(order=order):
+                self.check_coordinate_round_trip(np.dtype("f4").newbyteorder(order))
+
+    def check_coordinate_round_trip(self, dtype):
         coords = dict(time=[np.datetime64("2026-12-11")], depth=[0.49],
                       latitude=np.array([-80., 12.25], dtype=dtype),
                       longitude=np.array([-180., 40.5], dtype=dtype))
         field = xr.DataArray(np.arange(4, dtype=dtype).reshape(1, 1, 2, 2),
                              dims=tuple(coords), coords=coords, name="so")
+        # The default xarray index normalizes an explicit native-endian marker.
+        field = field.drop_vars("latitude").assign_coords(
+            xr.Coordinates({"latitude": ("latitude", coords["latitude"])}, indexes={}))
+        self.assertEqual(field.latitude.dtype.byteorder, dtype.byteorder)
         with tempfile.TemporaryDirectory() as tmp, warnings.catch_warnings():
             warnings.filterwarnings("error", message="endian-ness.*")
             path = Path(tmp) / "day.nc"

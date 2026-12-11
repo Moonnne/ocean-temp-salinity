@@ -9,6 +9,7 @@ import xarray as xr
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.forecast_storage import forecast_batches
+from server.datasets.preprocess import is_published_forecast
 
 
 def cell_at(lon, lat):
@@ -25,16 +26,18 @@ def cell_at(lon, lat):
 
 
 def day_value(folder, day, variable, x, y, depth, cutoff=None):
-    matches = list(folder.glob(f"*_{day:%Y_%m_%d}.nc"))
-    if len(matches) != 1:
+    path = folder / service.daily_name(variable, day)
+    if not path.is_file():
         return None
     try:
-        with service.IO_LOCK, xr.open_dataset(matches[0], engine="netcdf4", cache=False) as ds:
+        with service.IO_LOCK, xr.open_dataset(path, engine="netcdf4", cache=False) as ds:
+            field = service.validate_field(ds, variable)
             if cutoff is not None:
+                if not is_published_forecast(ds, field, day):
+                    return None
                 available = datetime.fromisoformat(ds.attrs["available_at"])
                 if available.tzinfo is None or available > cutoff:
                     return None
-            field = service.validate_field(ds, variable)
             times = field.time.values
             if np.any(times.astype("datetime64[D]") != np.datetime64(day)):
                 return None
@@ -54,7 +57,7 @@ def day_value(folder, day, variable, x, y, depth, cutoff=None):
                     value = sample
             return value, units, run
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-        logging.getLogger(__name__).warning("Unavailable point data: %s", matches[0])
+        logging.getLogger(__name__).warning("Unavailable point data: %s", path)
         return None
 
 

@@ -4,6 +4,8 @@
 
 ## 快速启动
 
+在 `/api/gui` 中，时间滑条的每一格对应一个已发布的 UTC 时次。至少有两个时次时可以播放；相隔不超过一天的相邻帧按格点数值线性插值，拖动或暂停会落到真实数据帧。跨缺日直接切换，缺测格点保持透明。
+
 项目使用 `uv` 作为包管理器，需要先安装 uv 才可运行
 
 准备好 uv 后，在仓库根目录运行对应命令：
@@ -38,8 +40,8 @@
 
 额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 默认 0，可设为 1–7 回补历史，或运行 `python -m server.datasets.sync --date YYYY-MM-DD` 单独补一天。格点查询始终返回 UTC 前七天、基准日及后七天的日期，缺测留空。[API 文档](API.md)
 
-**预报存储。** `data/forecasts/` 下按来源分为 `copernicusmarine/`（官方同步）、`algorithm/`（算法预测）和 `model/`（模型预测）。每类均设 `global-temperature/` 和 `global-salinity/`，服务启动时自动创建。每种方法按 UTC 批次存放未来七天的 NetCDF，每个有效日一份文件。例如 `data/forecasts/algorithm/global-temperature/persistence/2026-12-11/forecast_2026_12_12.nc`。
+**预报存储。** `data/forecasts/` 下按来源分为 `copernicusmarine/`（官方同步）、`algorithm/`（算法预测）和 `model/`（模型预测）。各来源沿用 `<温盐分类>/<方法>/<UTC批次日期>/` 目录。算法和模型将完整的 `.nc` 放入对应批次目录，可一次提交多日。服务在启动和空闲时按有效日归档；官方预报下载完成后直接进入同一归档流程。
 
-所有预报日文件统一使用 `.nc`。算法和模型以对应的 `source` 日文件为模板，保留变量、网格、原生深度、单位和缺测掩膜，只更新预测值，并将 `time` 写为预测有效日。[预测日文件格式](API.md)
+源场和预报都按 `cmems_mod_glo_phy-<变量>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc` 命名，温盐变量使用 `zlib + shuffle` 一级无损压缩。算法和模型沿用源场的网格、深度、单位和缺测掩膜，更新数值及预测有效日。[预测日文件格式](API.md)
 
 后端接口在 `server/api/`，数据处理在 `server/datasets/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[接口文档](API.md)和[协作规范](AGENT.md)。

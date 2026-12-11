@@ -26,6 +26,10 @@ BLOCK = 256
 IO_LOCK = RLock()
 
 
+def daily_name(variable, day):
+    return f"cmems_mod_glo_phy-{variable}_anfc_0.083deg_P1D-m_{day:%Y_%m_%d}.nc"
+
+
 def daily_files(dataset_id):
     return sorted(p for p in (SOURCE / dataset_id).glob("*.nc") if DAY_SUFFIX.search(p.name))
 
