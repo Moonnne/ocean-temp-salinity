@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass
+from datetime import date
 from math import isfinite
 from typing import Annotated
 from urllib.parse import urlencode
@@ -16,6 +17,7 @@ from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.field_types.base import FieldType
 from server.datasets.preprocess import validate_upload
+from server.datasets.timeseries import point_series
 
 router = APIRouter(tags=["Datasets"])
 
@@ -56,7 +58,7 @@ async def upload_chunks(request):
 @router.post("/datasets/uploads", status_code=202,
             openapi_extra={"requestBody": {"required": True, "content": {
                 "multipart/form-data": {"schema": {"type": "object",
-                    "required": ["dataset_id", "filename", "file"], "properties": {
+                    "required": ["dataset_id", "file"], "properties": {
                         "dataset_id": {"type": "string", "enum": list(FIELD_TYPES)},
                         "filename": {"type": "string"},
                         "file": {"type": "string", "format": "binary"}}}}}}})
@@ -73,14 +75,14 @@ async def upload(request: Request) -> ApiResponse[dict]:
             try:
                 if not parser.complete:
                     raise HTTPException(400, "Incomplete multipart upload.")
-                dataset_id, filename = form.get("dataset_id"), form.get("filename")
-                if not (isinstance(dataset_id, str) and isinstance(filename, str) and filename
-                        and isinstance(form.get("file"), UploadFile)):
-                    raise HTTPException(422, "Expected dataset_id, filename and file form fields.")
+                dataset_id, file = form.get("dataset_id"), form.get("file")
+                if not isinstance(dataset_id, str) or not isinstance(file, UploadFile):
+                    raise HTTPException(422, "Expected dataset_id and file form fields.")
+                filename = form.get("filename") or file.filename
+                if not isinstance(filename, str):
+                    raise HTTPException(422, "Expected a text filename.")
                 if dataset_id not in FIELD_TYPES:
                     raise HTTPException(404, "Unknown dataset.")
-                if not filename.lower().endswith(".nc"):
-                    raise HTTPException(415, "Expected a .nc filename.")
                 if not output.tell():
                     raise HTTPException(400, "Empty file.")
             finally:
@@ -126,6 +128,18 @@ def published_grid(dataset_id: str, time: str | None = None) -> service.Grid:
 
 
 Grid = Annotated[service.Grid, Depends(published_grid)]
+
+
+@router.get("/field/timeseries")
+def timeseries(dataset_id: str, base_date: date, longitude: Annotated[float, Query(ge=-180, le=180)],
+               latitude: Annotated[float, Query(ge=-90, le=90)],
+               depth_m: Annotated[float, Query(ge=0, allow_inf_nan=False)]) -> ApiResponse[dict]:
+    if dataset_id not in FIELD_TYPES:
+        raise HTTPException(404, "Unknown dataset.")
+    try:
+        return success(point_series(dataset_id, base_date, longitude, latitude, depth_m))
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @router.get("/datasets")

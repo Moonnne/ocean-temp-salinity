@@ -1,0 +1,100 @@
+"""Read a single native cell across published days and independent forecast batches."""
+
+from datetime import UTC, datetime, timedelta
+import logging
+
+import numpy as np
+import xarray as xr
+
+from server.datasets import service
+from server.datasets.field_types import FIELD_TYPES
+from server.datasets.forecast_storage import forecast_batches
+
+
+def cell_at(lon, lat):
+    west = service.boundaries(service.GLOBAL_LON)
+    south = service.boundaries(service.GLOBAL_LAT).clip(-90, 90)
+    lon = (lon-west[0]) % 360 + west[0]
+    x = int(np.searchsorted(west, lon, side="right")-1)
+    # Same north-inclusive, south-exclusive latitude edges as the map.
+    y = int(np.searchsorted(south, lat, side="left")-1)
+    if not (0 <= x < len(west)-1 and 0 <= y < len(south)-1):
+        raise ValueError("Point outside the native grid")
+    return x, y, dict(center=[service.GLOBAL_LON[x], service.GLOBAL_LAT[y]],
+                      bbox=[west[x], south[y], west[x+1], south[y+1]], factor=1)
+
+
+def day_value(folder, day, variable, x, y, depth, cutoff=None):
+    matches = list(folder.glob(f"*_{day:%Y_%m_%d}.nc"))
+    if len(matches) != 1:
+        return None
+    try:
+        with service.IO_LOCK, xr.open_dataset(matches[0], engine="netcdf4", cache=False) as ds:
+            if cutoff is not None:
+                available = datetime.fromisoformat(ds.attrs["available_at"])
+                if available.tzinfo is None or available > cutoff:
+                    return None
+            field = service.validate_field(ds, variable)
+            times = field.time.values
+            if np.any(times.astype("datetime64[D]") != np.datetime64(day)):
+                return None
+            if len(times) != 1:
+                field = field.sel(time=[np.datetime64(day)])
+            layers = np.flatnonzero(np.isclose(field.depth.values, depth, atol=1e-4, rtol=0))
+            units = field.attrs.get("units") or None
+            run = ds.attrs.get("run_time") if cutoff else None
+            if run:
+                issued = datetime.fromisoformat(run)
+                if issued.tzinfo is None or issued > available:
+                    return None
+            value = None
+            if len(layers) == 1:
+                sample = float(field.isel(time=0, depth=int(layers[0]), longitude=x, latitude=y).values)
+                if np.isfinite(sample):
+                    value = sample
+            return value, units, run
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        logging.getLogger(__name__).warning("Unavailable point data: %s", matches[0])
+        return None
+
+
+def point_series(dataset_id, base, lon, lat, depth):
+    variable = FIELD_TYPES[dataset_id].variable
+    x, y, cell = cell_at(lon, lat)
+    days = [base + timedelta(days=i) for i in range(-7, 8)]
+    source = service.SOURCE / dataset_id
+    units = None
+
+    def values(folder, dates, cutoff=None):
+        nonlocal units
+        result = []
+        runs = set()
+        for day in dates:
+            record = day_value(folder, day, variable, x, y, depth, cutoff)
+            if record is None:
+                result.append(None)
+                continue
+            value, unit, run = record
+            runs.add(run)
+            if unit and units is None:
+                units = unit
+            result.append(value if unit and unit == units else None)
+        return result, runs
+
+    baseline, _ = values(source, [base])
+    history, _ = values(source, days[:7])
+    cutoff = min(datetime.now(UTC), datetime.combine(base, datetime.max.time(), UTC))
+    series = []
+    for provider, method, batches in forecast_batches(dataset_id, base, cutoff):
+        for batch, folder in batches:
+            eligible = [day for day in days[8:] if day <= batch + timedelta(days=7)]
+            points, runs = values(folder, eligible, cutoff)
+            if len(runs) != 1:
+                continue
+            # Keep the newest published batch even for a masked or missing layer.
+            series.append(dict(provider=provider, method=method, batch_date=batch.isoformat(),
+                               run_time=runs.pop(), values=points + [None] * (7 - len(points))))
+            break
+    return dict(dataset_id=dataset_id, variable=variable, units=units, depth_m=depth, cell=cell,
+                history=dict(dates=days[:7], values=history), baseline=dict(date=base, value=baseline[0]),
+                forecast=dict(dates=days[8:], series=series))
