@@ -34,7 +34,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 return await upload(request)
 
             file_header = (b'--test-boundary\r\nContent-Disposition: form-data; name="file"; '
-                           b'filename="example.nc"\r\nContent-Type: application/octet-stream\r\n\r\n')
+                           b'filename="example"\r\nContent-Type: application/octet-stream\r\n\r\n')
             def field(name, value):
                 return (f'--test-boundary\r\nContent-Disposition: form-data; name="{name}"'
                         f'\r\n\r\n{value}\r\n').encode()
@@ -57,9 +57,9 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 def complete(body):
                     return dict(type="http.request", body=body, more_body=False)
                 with self.assertRaises(HTTPException) as missing:
-                    await transmit(iter([complete(prefix + end)]))
+                    await transmit(iter([complete(file_header + fixture.read_bytes() + b"\r\n" + end)]))
                 self.assertEqual(missing.exception.status_code, 422)
-                body = prefix + field("filename", "全球 盐度.nc")
+                body = prefix + field("filename", "全球 盐度.data")
                 with self.assertRaises(HTTPException) as truncated:
                     await transmit(iter([complete(body)]))
                 self.assertEqual(truncated.exception.status_code, 400)
@@ -70,6 +70,8 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((root / "raw").exists())
                 with (patch.object(service, "GLOBAL_LAT", np.array([0, 1])),
                       patch.object(service, "GLOBAL_LON", np.array([0, 1]))):
+                    implicit = await transmit(iter([complete(prefix + end)]))
+                    self.assertEqual(implicit.data["original_filename"], "example")
                     with self.assertRaises(HTTPException) as cancelled:
                         await transmit(iter([message, {"type": "http.disconnect"}]))
                     self.assertEqual(cancelled.exception.status_code, 400)
@@ -77,7 +79,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         dict(type="http.request", body=body[:120], more_body=True),
                         complete(body[120:] + end),
                     ]))
-                self.assertEqual(result.data["original_filename"], "全球 盐度.nc")
+                self.assertEqual(result.data["original_filename"], "全球 盐度.data")
                 destination = root / "raw/global-salinity" / result.data["filename"]
                 self.assertEqual(destination.read_bytes(), fixture.read_bytes())
                 self.assertEqual(list(directory.iterdir()), [other])

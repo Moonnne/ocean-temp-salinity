@@ -16,6 +16,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 278px;gap:16px;padding:0 3
 .frame{position:relative;height:clamp(390px,64vh,760px);background:#dde5df}
 #map,#raster{position:absolute;inset:0;width:100%;height:100%}#raster{pointer-events:none}
 .ol-control{z-index:2}.ol-zoom{top:12px;left:12px}
+.frame{overflow:hidden}#pointMarker{position:absolute;pointer-events:none;width:14px;height:14px;border:3px solid white;border-radius:50%;background:#172e3e;box-shadow:0 0 0 2px #172e3e;transform:translate(-50%,-50%)}
+#seriesPanel{padding:14px 16px;border-top:1px solid #ccd7d5}#seriesPanel header{padding:0;gap:10px}#seriesStatus{font-size:14px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:18px}.charts section{min-width:0}.charts h3{font-size:15px;margin:8px 0}.charts svg{display:block;width:100%;height:auto}.charts p,.charts details{font-size:13px}.charts details{overflow:auto}.charts table{border-collapse:collapse}.charts td,.charts th{padding:3px 8px;text-align:right;white-space:nowrap}
 aside{padding:18px}h2{font-size:16px;margin:0 0 12px}label{display:block;font-size:13px;color:#425e60;margin:10px 0 4px}
 input,select,button{font:inherit}select,input[type=number]{width:100%;padding:6px;border:1px solid #bcccca;border-radius:5px;background:white}
 button{border:1px solid #a7bcba;border-radius:5px;padding:5px 10px;background:#fff;color:#164a4c;cursor:pointer}
@@ -32,9 +35,15 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
 <main>
 <section class="panel" aria-label="海洋温盐地图">
   <div class="bar"><strong id="layer">当前图层</strong><span id="message" role="status">正在读取全球网格…</span></div>
-  <div class="frame"><div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放"></div><canvas id="raster"></canvas></div>
+  <div class="frame"><div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放"></div><canvas id="raster"></canvas><span id="pointMarker" hidden></span></div>
   <div class="legend"><div class="ramp" id="ramp"></div><div id="ticks" class="ticks"></div></div>
-  <div id="probe">移动鼠标查看格点，点击固定读数。</div>
+  <div id="probe">移动鼠标查看格点，点击查看该点的时间序列。</div>
+  <section id="seriesPanel" hidden>
+    <header><h2>原生格点时间序列</h2><button type="button" id="clearPoint">清除选点</button></header>
+    <p id="seriesStatus" role="status"></p>
+    <div class="charts"><section><h3>前七天历史</h3><div id="historyChart"></div></section>
+      <section><h3>后七天预测</h3><div id="forecastChart"></div></section></div>
+  </section>
 </section>
 <aside aria-label="参数设置">
   <h2>图层参数</h2>
@@ -55,8 +64,8 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
     <h2>上传 NetCDF</h2>
     <label for="uploadDataset">文件分类</label>
     <select id="uploadDataset" name="dataset_id" required></select>
-    <label for="uploadFile">选择 .nc 文件</label>
-    <input id="uploadFile" style="max-width:100%" type="file" name="file" accept=".nc" required>
+    <label for="uploadFile">选择 NetCDF 文件</label>
+    <input id="uploadFile" style="max-width:100%" type="file" name="file" required>
     <button id="submitUpload" type="submit" disabled>上传</button>
     <output id="uploadStatus" role="status"></output>
   </form>
@@ -105,6 +114,7 @@ function loadPalette(name) {
   return paletteCache.get(name);
 }
 let meta, map, view, active, generation = 0, frame = 0, pinned, hover;
+let pointRequest;
 let samplingOrder = [], previousScale;
 let colorTable, appliedPalette, minimum, maximum;
 const tiles = new Map();
@@ -153,9 +163,9 @@ function readPrefs() {
   } catch {return {};}
 }
 function savePrefs() {
-  if (!view || !meta || !colorTable) return;
+  if (!view || !meta) return;
   const prefs = {center:view.getCenter(), zoom:view.getZoom(), dataset:el('dataset').value, time:el('date').value,
-    colorDataset:meta.dataset_id,
+    colorDataset:meta.dataset_id, point:pinned,
     depth:meta.depths_m[Number(el('depth').value)], cmoceanPalette:appliedPalette,
     minimum, maximum, steps:el('steps').value, opacity:el('opacity').value, lines:el('lines').checked};
   document.cookie = settingsKey+'='+encodeURIComponent(JSON.stringify(prefs))+'; Path=/; Max-Age=31536000; SameSite=Lax';
@@ -283,7 +293,7 @@ function paint() {
 }
 function showProbe() {
   const p=pinned||hover;
-  if(!p) {el('probe').textContent='移动鼠标查看格点，点击固定读数。';return;}
+  if(!p) {el('probe').textContent='移动鼠标查看格点，点击查看该点的时间序列。';return;}
   const c=column(p[0]), r=cell(meta.latitude_edges,p[1],false);
   if(c<0 || r<0){el('probe').textContent='当前位置超出数据范围';return;}
   const tile=coveringTile(Math.floor(r/meta.block_size),Math.floor(c/meta.block_size));
@@ -296,7 +306,7 @@ function showProbe() {
     lat[Math.min(y+factor,meta.height)].toFixed(3)+'° 至 '+lat[y].toFixed(3)+'°';
 }
 function clearTiles() {
-  active?.abort(); generation++;tiles.clear();cachedBytes=0;pinned=null;
+  active?.abort(); generation++;tiles.clear();cachedBytes=0;
   samplingOrder=[];previousScale=undefined;redraw();
 }
 async function loadView() {
@@ -356,7 +366,90 @@ async function loadView() {
     if(seq===generation && !signal.aborted){controller.abort();el('message').textContent=error.message;}
   }
 }
-function changeLayer(){clearTiles();savePrefs();loadView();}
+function drawSeries(container,dates,series,unit){
+  container.replaceChildren();
+  const numbers=series.flatMap(line=>line.values).filter(Number.isFinite);
+  if(!numbers.length){
+    container.textContent=series.length?'此格点在该时段无有效值':'暂无可用预测批次';
+    return;
+  }
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 400 176');
+  svg.setAttribute('role','img');
+  svg.setAttribute('aria-label',container.parentElement.querySelector('h3').textContent+'，单位 '+unit);
+  function shape(tag,attrs,label){
+    const node=document.createElementNS(svg.namespaceURI,tag);
+    for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+    if(label!==undefined)node.textContent=label;
+    svg.append(node);return node;
+  }
+  const low=Math.min(...numbers),high=Math.max(...numbers);
+  const pad=(high-low)*0.08 || Math.max(Math.abs(low)*0.01,0.01);
+  const min=low-pad,max=high+pad;
+  const x=i=>65+310*i/(dates.length-1),y=v=>138-(v-min)/(max-min)*120;
+  for(const value of [max,(max+min)/2,min]){
+    shape('line',{x1:60,x2:382,y1:y(value),y2:y(value),stroke:'#d5dfdf'});
+    shape('text',{x:55,y:y(value)+4,'text-anchor':'end','font-size':12},String(+value.toPrecision(5)));
+  }
+  dates.forEach((d,i)=>shape('text',{x:x(i),y:160,'text-anchor':'middle','font-size':11},d.slice(5)));
+  container.append(svg);
+  const colors=['#156e80','#b44b29','#71539a','#397541','#905120'];
+  const legend=document.createElement('div');
+  series.forEach(({name,values},j)=>{
+    const color=colors[j%colors.length];
+    const item=document.createElement('div');
+    item.textContent='● '+name;item.style.color=color;legend.append(item);
+    let previous;
+    values.forEach((v,i)=>{
+      if(Number.isFinite(v)){
+        if(Number.isFinite(previous))shape('line',{x1:x(i-1),y1:y(previous),x2:x(i),y2:y(v),stroke:color,'stroke-width':2});
+        const dot=shape('circle',{cx:x(i),cy:y(v),r:3.5,fill:color});
+        const title=document.createElementNS(svg.namespaceURI,'title');
+        title.textContent=dates[i]+' · '+name+' · '+v+' '+unit;dot.append(title);
+      }
+      previous=v;
+    });
+  });
+  container.append(legend);
+  const details=document.createElement('details'),summary=document.createElement('summary'),table=document.createElement('table');
+  summary.textContent='查看每日数值';details.append(summary,table);
+  const heading=table.insertRow();
+  for(const label of ['日期（UTC）',...series.map(s=>s.name)])heading.insertCell().textContent=label;
+  dates.forEach((d,i)=>{
+    const row=table.insertRow();row.insertCell().textContent=d;
+    for(const line of series)row.insertCell().textContent=line.values[i]??'缺测';
+  });
+  container.append(details);
+}
+function positionMarker(){
+  const pixel=pinned && map.getPixelFromCoordinate(pinned);
+  const marker=el('pointMarker');marker.hidden=!pixel;
+  if(pixel){marker.style.left=pixel[0]+'px';marker.style.top=pixel[1]+'px';}
+}
+async function loadPoint(){
+  pointRequest?.abort();
+  positionMarker();showProbe();
+  el('seriesPanel').hidden=!pinned;
+  el('historyChart').replaceChildren();el('forecastChart').replaceChildren();
+  if(!pinned)return;
+  const controller=new AbortController();pointRequest=controller;
+  const params=new URLSearchParams({dataset_id:meta.dataset_id,base_date:el('date').value.slice(0,10),
+    longitude:pinned[0],latitude:pinned[1],depth_m:meta.depths_m[+el('depth').value]});
+  el('seriesStatus').textContent='正在查询选中格点…';
+  try{
+    const data=await request(API+'/field/timeseries?'+params,controller.signal);
+    if(controller.signal.aborted)return;
+    const unit=data.units??'', [lon,lat]=data.cell.center;
+    const value=data.baseline.value;
+    el('seriesStatus').textContent=el('dataset').selectedOptions[0].text+' · 经度 '+lon.toFixed(3)+'° · 纬度 '+lat.toFixed(3)+'° · '+data.depth_m+' m · 基准日 '+data.baseline.date+'（UTC） '+(Number.isFinite(value)?value.toFixed(4)+' '+unit:'缺测');
+    drawSeries(el('historyChart'),data.history.dates,[{name:'历史源场',values:data.history.values}],unit);
+    drawSeries(el('forecastChart'),data.forecast.dates,data.forecast.series.map(s=>({
+      name:s.provider+' / '+s.method+' · '+(s.run_time??s.batch_date),values:s.values})),unit);
+  }catch(error){
+    if(!controller.signal.aborted)el('seriesStatus').textContent='点位查询失败：'+error.message;
+  }
+}
+function changeLayer(){clearTiles();savePrefs();loadView();loadPoint();}
 async function init(){
   const types=await request(API+'/datasets/types');
   for(const type of types)el('uploadDataset').add(layerOption(type));
@@ -394,11 +487,12 @@ async function init(){
   if(Array.isArray(prefs.center)&&prefs.center.length===2&&prefs.center.every(Number.isFinite)&&Number.isFinite(prefs.zoom)){
     view.setZoom(prefs.zoom);view.setCenter(prefs.center);
   }
-  map.on('postrender',redraw);
+  map.on('postrender',()=>{redraw();positionMarker();});
   map.on('moveend',()=>{savePrefs();loadView();});
   map.on('change:size',()=>{if(map.getSize()?.every(n=>n>0))loadView();});
   map.on('pointermove',e=>{hover=e.coordinate;showProbe();});
-  map.on('singleclick',e=>{pinned=pinned?null:e.coordinate;hover=e.coordinate;showProbe();});
+  map.on('singleclick',e=>{pinned=e.coordinate;hover=e.coordinate;savePrefs();loadPoint();});
+  el('clearPoint').onclick=()=>{pinned=null;savePrefs();loadPoint();};
   for(const id of ['dataset','date'])el(id).onchange=()=>{savePrefs();location.reload();};
   el('depth').onchange=changeLayer;
   const updateColors=async()=>{await setColors();savePrefs();};
@@ -408,9 +502,10 @@ async function init(){
     document.cookie=settingsKey+'=; Path=/; Max-Age=0; SameSite=Lax';
     location.reload();
   };
-  window.addEventListener('pagehide',clearTiles);
-  window.addEventListener('pageshow',e=>{if(e.persisted)loadView();});
-  await Promise.all([setColors(),loadView()]);
+  if(Array.isArray(prefs.point)&&prefs.point.length===2&&prefs.point.every(Number.isFinite))pinned=prefs.point;
+  window.addEventListener('pagehide',()=>{clearTiles();pointRequest?.abort();});
+  window.addEventListener('pageshow',e=>{if(e.persisted){loadView();loadPoint();}});
+  await Promise.all([setColors(),loadView(),loadPoint()]);
 }
 init().catch(e=>{el('message').textContent=e.message;});
 </script>

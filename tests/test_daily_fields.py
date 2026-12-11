@@ -1,7 +1,9 @@
 import asyncio
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -10,10 +12,26 @@ import xarray as xr
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.field_types.base import FieldType
-from server.datasets.preprocess import preprocess, validate_upload
+from server.datasets.preprocess import preprocess, validate_upload, write_day
 
 
 class DailyFieldTests(unittest.TestCase):
+    def test_foreign_endian_coordinates_round_trip(self):
+        dtype = np.dtype("f4").newbyteorder("S")
+        coords = dict(time=[np.datetime64("2026-12-11")], depth=[0.49],
+                      latitude=np.array([-80., 12.25], dtype=dtype),
+                      longitude=np.array([-180., 40.5], dtype=dtype))
+        field = xr.DataArray(np.arange(4, dtype=dtype).reshape(1, 1, 2, 2),
+                             dims=tuple(coords), coords=coords, name="so")
+        with tempfile.TemporaryDirectory() as tmp, warnings.catch_warnings():
+            warnings.filterwarnings("error", message="endian-ness.*")
+            path = Path(tmp) / "day.nc"
+            write_day(path, field, None, appendable_depth=True)
+            with xr.open_dataset(path) as ds:
+                np.testing.assert_array_equal(ds.so.values, field.values)
+                for key in coords:
+                    np.testing.assert_array_equal(ds[key].values, field[key].values)
+
     def test_startup_publishes_raw_without_postgres_and_idle_skips_unchanged_inputs(self):
         from server.datasets import preprocess as pipeline
         from server.main import app, lifespan
@@ -26,24 +44,36 @@ class DailyFieldTests(unittest.TestCase):
                       latitude=[0., 1.], longitude=[0., 1.])
         ds = xr.Dataset({"so": (tuple(coords), np.ones((1, 1, 2, 2)))}, coords=coords)
         with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(service, "DATA", Path(tmp)),
               patch.object(service, "RAW", Path(tmp) / "raw"),
               patch.object(service, "SOURCE", Path(tmp) / "source"),
               patch.object(service, "GLOBAL_LAT", np.array([0., 1.])),
               patch.object(service, "GLOBAL_LON", np.array([0., 1.])),
               patch.dict(pipeline._seen_inputs, clear=True),
+              patch("server.main.startup_settings", return_value=SimpleNamespace(
+                  copernicus=SimpleNamespace(auto_sync=False))),
               patch("sqlalchemy.engine.Engine.connect", side_effect=AssertionError("Unexpected DB access")),
               patch.object(pipeline, "preprocess", wraps=pipeline.preprocess) as process_file):
             folder = service.RAW / "global-salinity"
             folder.mkdir(parents=True)
-            incoming = folder / "example.nc"
+            incoming = folder / "example"
             ds.to_netcdf(incoming)
             asyncio.run(start_once())
             self.assertEqual(service.current_grid(folder.name).depths, [1.])
+            self.assertFalse(incoming.exists())
             pipeline.process_pending(one=True)
             process_file.assert_called_once_with(incoming, folder.name)
             ds.assign_coords(depth=[2.]).to_netcdf(folder / "supplement.nc")
             pipeline.process_pending(one=True)
             self.assertEqual(service.current_grid(folder.name).depths, [1., 2.])
+            conflict = folder / "different-data"
+            (ds + 1).to_netcdf(conflict)
+            pipeline.process_pending(one=True)
+            self.assertTrue(conflict.is_file())
+            invalid = folder / "broken.nc"
+            invalid.write_bytes(b"not a NetCDF")
+            pipeline.process_pending(one=True)
+            self.assertTrue(invalid.exists())
 
     def test_declared_category_is_verified_and_only_its_variable_is_published(self):
         extra = FieldType("test-oxygen", "o2")
