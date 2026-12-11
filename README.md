@@ -1,6 +1,6 @@
 # Ocean Temperature and Salinity Field Monitoring and Forecasting Platform (OTSFP)
 
-轻量级海洋温盐分析平台，目标是从 NetCDF 文件导入温度和盐度，按原生深度层查看、分析并短期预测。目前可通过 FastAPI 分块读取全球海域盐度，在测试地图上切换深度，缩放时自动调整采样精度。
+轻量级海洋温盐分析平台，支持从 NetCDF 导入全球海水位温和盐度，在地图上按日期和深度查看，并选取格点对比历史数据与多来源预报。
 
 ## 快速启动
 
@@ -13,9 +13,9 @@
 | Windows | `.\start.cmd` |
 | Linux、macOS 或 Git Bash | `sh ./start.sh` |
 
-启动脚本会创建或复用 Python 3.12 虚拟环境，安装并检查 [后端依赖](requirements.txt)。首次启动会从[配置模板](server/config.example.yaml)生成根目录的 `config.yaml`。
+启动脚本会准备 Python 3.12 虚拟环境并安装[后端依赖](requirements.txt)。首次读取时原样复制[配置模板](server/config.example.yaml)生成 `config.yaml`。已有文件仅在缺少模板字段时修复：按模板的顺序、注释和排版补齐默认值，保留已设值及深度列表。模板以外的字段保留在文件中，运行时忽略。删除单个变量映射也会在下次读取时补回。
 
-首次启动会生成 `config.yaml`。按其中的 `server.host` 和 `server.port` 访问服务，打开 `/api/gui` 查看地图，或访问 `/api/v1/health` 检查 PostgreSQL 连接。
+按 `config.yaml` 中的地址和端口打开 `/api/gui`。选择数据集、日期和深度后，点击海域：地图下方会显示该原生格点的基准日值、前七天历史图和后七天分来源预测图。点击另一处可换点，换层会刷新同一位置；展开“查看每日数值”可核对具体读数。缺测日期保留空白。数据库连接状态见 `/api/v1/health`。
 
 客户端统一请求 `/api/v1/` 下的接口。首页 `/` 跳转到 `/api/v1/health`，通过 `SELECT 1` 检查 PostgreSQL 可用性。成功返回 HTTP 200，配置或连接异常返回 HTTP 503。完整请求示例见 [API 文档](API.md)，机器可读的接口描述见 [OpenAPI JSON](http://127.0.0.1:8000/api/v1/openapi.json)。
 
@@ -23,15 +23,23 @@
 
 ## 数据导入
 
-使用 CMEMS 全球 1/12° 网格的 `.nc` 文件，可在地图页上传，也可放入对应目录：
+使用 CMEMS 全球 1/12° 网格的 NetCDF 文件，可在地图页上传，也可将完整文件放入对应目录。文件名和扩展名可自定。
 
 | 数据 | NC 变量 | 本地目录 |
 | --- | --- | --- |
 | 实用盐度 | `so` | `data/raw/global-salinity/` |
 | 海水位温 | `thetao` | `data/raw/global-temperature/` |
 
-服务在启动和空闲时直接处理本地文件，按 UTC 日期发布到 `data/source/`。同一天可补充缺失深度层。
+服务在启动和空闲时校验文件内容，按文件内的 UTC 日期发布到 `data/source/`，同一天可补充缺失深度层。一个输入文件的全部日期成功归档后，服务删除该文件在 `raw` 中的副本。格式错误、数据冲突或写入失败时保留输入，并在日志中记录原因。
 
 ## 开发指引
+
+**自动同步。** 在 `config.yaml` 的 `copernicus` 段填写账户，设置 `auto_sync: true` 后重启。默认每小时检查 UTC 当天的全球温盐源场，选取最接近 0、200、1200 m 的原生层。`depths_m` 可混用指定深度和闭区间，例如 `[0, {min_m: 100, max_m: 300}, 1200]` 选取表层、100–300 m 内的全部原生层及最接近 1200 m 的一层，重叠层只下载一次。
+
+额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 默认 0，可设为 1–7 回补历史，或运行 `python -m server.datasets.sync --date YYYY-MM-DD` 单独补一天。格点查询始终返回 UTC 前七天、基准日及后七天的日期，缺测留空。[API 文档](API.md)
+
+**预报存储。** `data/forecasts/` 下按来源分为 `copernicusmarine/`（官方同步）、`algorithm/`（算法预测）和 `model/`（模型预测）。每类均设 `global-temperature/` 和 `global-salinity/`，服务启动时自动创建。每种方法按 UTC 批次存放未来七天的 NetCDF，每个有效日一份文件。例如 `data/forecasts/algorithm/global-temperature/persistence/2026-12-11/forecast_2026_12_12.nc`。
+
+所有预报日文件统一使用 `.nc`。算法和模型以对应的 `source` 日文件为模板，保留变量、网格、原生深度、单位和缺测掩膜，只更新预测值，并将 `time` 写为预测有效日。[预测日文件格式](API.md)
 
 后端接口在 `server/api/`，数据处理在 `server/datasets/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[接口文档](API.md)和[协作规范](AGENT.md)。

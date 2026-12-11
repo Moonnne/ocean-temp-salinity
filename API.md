@@ -1,6 +1,6 @@
 # 海洋温盐平台 HTTP API · v1
 
-当前服务提供数据库检查、NetCDF 上传和全球温盐数据读取，共 7 个业务接口。上传使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
+当前服务提供数据库检查、NetCDF 上传和全球温盐数据读取，共 8 个业务接口。上传使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
 
 ## 接口索引
 
@@ -13,6 +13,7 @@
 | GET | `/api/v1/datasets/{dataset_id}/metadata` | 数据集版本、时间、层深、坐标和编码 |
 | GET | `/api/v1/field` | 视野对应的采样档位与数值块下载清单 |
 | GET | `/api/v1/field/block` | 一个块的小端 Float32 二进制数据 |
+| GET | `/api/v1/field/timeseries` | 原生格点的历史七天、基准日及分来源的未来七天预报 |
 
 服务另提供 `GET /api/gui`（温盐地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
 
@@ -29,6 +30,50 @@ JSON 使用 `application/json`。查询成功返回 HTTP 200，上传已接收�
 | 422 | 1000 | 参数通过类型校验，但日期、层索引、变量、聚合因子或 bbox 不可用。 |
 | 503 | 2001 | 数据库配置或连接不可用，或数据源、概览存储不可读写。具体原因见 `message`。 |
 | 500 | 2000 | 未处理的服务端异常。 |
+
+## 点位时间序列
+
+**地图测试入口**：在 `/api/gui` 单击地图选点。悬停显示当前地图采样值；选点查询独立使用原生 1×1 格、所选 UTC 日期和实际层深。历史与预测分别绘图，基准日单列，预测按来源、方法和批次标识。缺测处断线；没有预测批次时显示空状态。再次点击可换点，“清除选点”关闭时间序列。
+
+`GET /api/v1/field/timeseries` 的五个查询参数均必填：`dataset_id`、UTC 日期 `base_date`（YYYY-MM-DD）、`longitude`（−180～180）、`latitude`（−90～90，且在产品覆盖区内）、`depth_m`（从日元数据选择实际层深，匹配容差 0.0001 m）。即使地图显示 3×3 概览，响应也取点击位置所属的原生格。示例中的深度为表层实际深度。
+
+```powershell
+curl.exe "http://127.0.0.1:7891/api/v1/field/timeseries?dataset_id=global-temperature&base_date=2026-12-11&longitude=150&latitude=15&depth_m=0.494025"
+```
+
+成功响应示例（数值为示意，坐标已取近似值）：
+
+```json
+{"code":0,"message":"Success","data":{
+  "dataset_id":"global-temperature","variable":"thetao","units":"degrees_C","depth_m":0.494025,
+  "cell":{"center":[150,15],"bbox":[149.958333,14.958333,150.041667,15.041667],"factor":1},
+  "history":{"dates":["2026-12-04","2026-12-05","2026-12-06","2026-12-07","2026-12-08","2026-12-09","2026-12-10"],"values":[null,27.3,27.4,null,27.2,27.1,27.2]},
+  "baseline":{"date":"2026-12-11","value":27.1},
+  "forecast":{"dates":["2026-12-12","2026-12-13","2026-12-14","2026-12-15","2026-12-16","2026-12-17","2026-12-18"],
+    "series":[{"provider":"copernicus","method":"operational","batch_date":"2026-12-11","run_time":null,"values":[27.2,27.4,null,27.5,27.3,27.1,null]}]}
+}}
+```
+
+日期与数值按下标对应。历史和基准值来自本地已发布源场；一天有多个时次时取 UTC 00:00，缺少该时次则留空。缺日、缺层、陆地、单位缺失或与所用序列单位不一致均返回 `null`。查询只读取本地数据，`copernicus.sync_forecasts` 仅控制自动下载。基准日当时没有可用预报快照时，`forecast.dates` 仍包含七个日期，`forecast.series` 为 `[]`；已有批次缺某天则对应值为 `null`。绘图时各来源独立成线。过期预报清理后不保证历史预报回放。未知分类返回 404，无效参数或超出网格返回 422。
+
+**接入预测结果。** 日文件放在 `data/forecasts/<来源目录>/<dataset_id>/<method>/<UTC批次日期>/`。每个来源目录均包含 `global-temperature` 和 `global-salinity`。
+
+| 来源目录 | 响应中的 `provider` | `method` 示例 |
+| --- | --- | --- |
+| `copernicusmarine` | `copernicus` | 官方同步固定为 `operational` |
+| `algorithm` | `algorithm` | `persistence` |
+| `model` | `model` | `lstm` |
+
+**预测日文件格式。** 三类来源发布的预测日文件均使用 NetCDF（`.nc`），科学数据结构与对应温盐分类的 `data/source/` 日文件一致。算法和模型以本次输入的源日文件为模板，按以下约定写入结果。
+
+| 内容 | 写入约定 |
+| --- | --- |
+| 数据变量 | 温度使用海水位温 `thetao`，盐度使用 `so`。沿用源变量的数据类型、物理单位和变量属性，只替换有效格点上的温度或盐度数值。 |
+| 维度与坐标 | 保留 `(time, depth, latitude, longitude)` 的维度顺序和形状。经纬度、深度的坐标值、顺序、单位与输入一致。层数随本次输入确定。 |
+| 缺测 | 保留源场的陆地和海底掩膜，沿用源变量的 `_FillValue` 与缺测编码。 |
+| 时间与批次 | 将 `time` 平移到预测有效日，保留日内时次和时间编码。批次信息用已有的 NetCDF 全局属性 `available_at`、`run_time` 表达，其中 `run_time` 可选。 |
+
+例如 `data/forecasts/model/global-salinity/lstm/2026-12-11/forecast_2026_12_12.nc` 表示 12 月 11 日批次对 12 月 12 日的盐度预测。批次日期为 D 时，有效日期为 D+1 至 D+7。每个有效日最多一个 NC 文件，文件名以 `_YYYY_MM_DD.nc` 结尾，内部时间属于该有效日。允许缺日。NC 使用项目全球网格，全局属性 `available_at` 必填，使用带时区的 ISO 时间；已知起报时间可填 `run_time`。每条曲线对应一个来源、一种方法和一个批次。接口仅使用截止查询基准日当时可用的结果。官方预报以实际下载时间记录可用时间，起报时间未经核实则返回 `null`。
 
 ## 数据库可用性检查
 
@@ -48,12 +93,12 @@ curl.exe -i "$api/health"
 
 ### 上传全球 NetCDF
 
-`POST /api/v1/datasets/uploads` 使用 `multipart/form-data` 请求体，以下三个字段均必填。
+`POST /api/v1/datasets/uploads` 使用 `multipart/form-data` 请求体，必填字段为 `dataset_id` 和 `file`。
 
 | 字段 | 类型 | 取值 |
 | --- | --- | --- |
 | `dataset_id` | 文本 | `global-temperature` 或 `global-salinity` |
-| `filename` | 文本 | 所选文件的原名，以 `.nc` 结尾。前端从 `File.name` 读取并显式提交。 |
+| `filename` | 文本，可选 | 用于回显。省略时使用文件部分自带的原名，允许任意扩展名或无扩展名。 |
 | `file` | 文件 | 同一个 `File` 的二进制内容。浏览器使用 `FormData` 时会自行设置 multipart 边界。 |
 
 ```powershell
@@ -62,7 +107,7 @@ $file = Get-Item -LiteralPath '.\temperature.nc'
 curl.exe -i -F "dataset_id=global-temperature" --form-string "filename=$($file.Name)" -F "file=@$($file.FullName)" "$api/datasets/uploads"
 ```
 
-成功为 HTTP 202，例如 `{"code":0,"message":"Success","data":{"dataset_id":"global-temperature","original_filename":"temperature.nc","filename":"f39cbbcd8a44462c8562430254ff03ac.nc","status":"queued"}}`。响应中的 `original_filename` 回显前端提交的文件名，`filename` 是 raw 中的本地存储名。预处理成功后可通过元数据接口发现该日。缺少字段、覆盖范围、分辨率或变量不符返回 422，未知分类返回 404，媒体类型或扩展名错误返回 415，传输不完整返回 400，连续 60 秒未收到数据返回 408。
+成功为 HTTP 202，例如 `{"code":0,"message":"Success","data":{"dataset_id":"global-temperature","original_filename":"temperature.nc","filename":"f39cbbcd8a44462c8562430254ff03ac.nc","status":"queued"}}`。响应中的 `original_filename` 回显原名，`filename` 是 raw 中的临时存储名。服务按 NetCDF 内容校验并按 UTC 日期归档，成功后删除该 raw 文件，可通过元数据接口查看已发布日期。缺少必填字段、内容无效、覆盖范围、分辨率或变量不符返回 422，未知分类返回 404，请求未使用 multipart/form-data 返回 415，传输不完整返回 400，连续 60 秒未收到数据返回 408。
 
 **`GET /api/v1/datasets/types`** 无参数。即使尚未发布任何日期，也返回已注册类型。上传表单使用 `dataset_id` 指定分类，`variable` 是对应的 NC 数据变量名。显示名称和色标由前端决定，物理单位取自当天的元数据。
 

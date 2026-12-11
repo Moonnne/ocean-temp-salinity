@@ -542,7 +542,7 @@ GET /api/v1/field?run_id=example-run&variable=salinity&depth=100&time=2026-12-08
 
 根目录是后端启动目录。`server/api/` 注册 HTTP Controller，解析、统计和预测分别放在 `server/datasets/`、`server/analysis/` 和 `server/forecasting/`。前端团队在 `web/` 内组织地图、图表和侧栏。完整示范文件树见 [AI 协作约定](../AGENT.md)。
 
-本地数据只需 `data/raw/` 和 `data/forecasts/`，文件按数据集或批次 ID 命名，上传内容和数据库凭据不提交到 Git。
+本地导入文件进入 `data/raw/`，预处理后按日发布到 `data/source/`。预报保存到 `data/forecasts/<来源>/<温盐分类>/<方法>/<UTC批次日期>/`。来源分为 `copernicusmarine`、`algorithm` 和 `model`，每批按未来七个有效日切片。上传内容和数据库凭据不提交到 Git。
 
 ### 11.2 统一预测接口
 
