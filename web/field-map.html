@@ -1,0 +1,843 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全球海洋温盐图</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.11.0/ol.css">
+<style>
+:root{font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:#16333a;background:#f4f6f3}
+*{box-sizing:border-box}body{margin:0}header,main,footer{max-width:1500px;margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;padding:22px 3vw}
+h1{font-size:clamp(22px,3vw,34px);margin:0;letter-spacing:.02em}header small{color:#526d70}
+main{display:grid;grid-template-columns:minmax(0,1fr) 278px;gap:16px;padding:0 3vw}
+.panel,aside{background:#fff;border:1px solid #ccd7d5;border-radius:12px;overflow:hidden}
+.bar{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:12px 16px;font-size:13px}
+.frame{position:relative;height:clamp(390px,64vh,760px);background:#dde5df}
+#map,#gpu,#raster{position:absolute;inset:0;width:100%;height:100%}#gpu,#raster{pointer-events:none}
+.ol-control{z-index:2}.ol-zoom{top:12px;left:12px}
+.frame{overflow:hidden}#pointMarker{position:absolute;pointer-events:none;width:14px;height:14px;border:3px solid white;border-radius:50%;background:#172e3e;box-shadow:0 0 0 2px #172e3e;transform:translate(-50%,-50%)}
+#seriesPanel{padding:14px 16px;border-top:1px solid #ccd7d5}#seriesPanel header{padding:0;gap:10px}#seriesStatus{font-size:14px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:18px}.charts section{min-width:0}.charts h3{font-size:15px;margin:8px 0}.charts svg{display:block;width:100%;height:auto}.charts p,.charts details{font-size:13px}.charts details{overflow:auto}.charts table{border-collapse:collapse}.charts td,.charts th{padding:3px 8px;text-align:right;white-space:nowrap}
+aside{padding:18px}h2{font-size:16px;margin:0 0 12px}label{display:block;font-size:13px;color:#425e60;margin:10px 0 4px}
+input,select,button{font:inherit}select,input[type=number]{width:100%;padding:6px;border:1px solid #bcccca;border-radius:5px;background:white}
+button{border:1px solid #a7bcba;border-radius:5px;padding:5px 10px;background:#fff;color:#164a4c;cursor:pointer}
+.pair{display:flex;gap:6px}.pair>div{flex:1;min-width:0}
+input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;border-top:1px solid #dbe3df}
+.legend{padding:10px 16px}.ramp{height:10px;border-radius:4px}.ticks{display:flex;justify-content:space-between;font:12px monospace}
+.timeline{padding:10px 16px;border-top:1px solid #dbe3df}.timeline label{display:inline;margin:0}.timeline header{padding:0;gap:12px;flex-wrap:wrap}.timeline output{font-variant-numeric:tabular-nums;font-size:13px}.timeline input{display:block;margin:8px 0}
+#probe{padding:10px 16px;min-height:48px;background:#edf2ef;font-size:13px;font-variant-numeric:tabular-nums}
+#message{color:#436265}footer{padding:10px 3vw 18px;color:#5d7171;font-size:12px}
+@media(max-width:820px){main{grid-template-columns:1fr}.frame{height:52vh}aside{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}aside h2,aside hr{grid-column:1/-1}header small{display:none}}
+</style>
+</head>
+<body>
+<header><h1>全球海洋温盐图</h1><small>Copernicus Marine · EPSG:4326</small></header>
+<main>
+<section class="panel" aria-label="海洋温盐地图">
+  <div class="bar"><strong id="layer">当前图层</strong><span id="message" role="status">正在读取全球网格…</span></div>
+  <div class="frame"><div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放"></div><canvas id="gpu" hidden></canvas><canvas id="raster"></canvas><span id="pointMarker" hidden></span></div>
+  <div class="timeline">
+    <header><label for="timeline">时间轴 · UTC</label><output id="frameTime" for="timeline"></output>
+      <button type="button" id="play" disabled>播放</button></header>
+    <input id="timeline" type="range" min="0" max="0" step="1" value="0" disabled>
+  </div>
+  <div class="legend"><div class="ramp" id="ramp"></div><div id="ticks" class="ticks"></div></div>
+  <div id="probe">移动鼠标查看格点，点击查看该点的时间序列。</div>
+  <section id="seriesPanel" hidden>
+    <header><h2>原生格点时间序列</h2><button type="button" id="clearPoint">清除选点</button></header>
+    <p id="seriesStatus" role="status"></p>
+    <div class="charts"><section><h3>前七天历史</h3><div id="historyChart"></div></section>
+      <section><h3>后七天预测</h3><div id="forecastChart"></div></section></div>
+  </section>
+</section>
+<aside aria-label="参数设置">
+  <h2>图层参数</h2>
+  <div><label for="dataset">数据集</label><select id="dataset"></select></div>
+  <div><label for="date">有效时间 · UTC</label><select id="date"></select></div>
+  <div><label for="depth">原生深度 · 米</label><select id="depth"></select></div>
+  <hr class="line">
+  <h2>色标</h2>
+  <div><label for="palette">cmocean 色表</label><select id="palette"><option value="haline">盐度 · haline</option><option value="thermal">温度 · thermal</option><option value="gray">灰阶 · gray</option></select></div>
+  <div id="paletteStatus" role="status" hidden><span></span> <button id="retryPalette" type="button" hidden>重试</button></div>
+  <div class="pair"><div><label for="low">最小值</label><input id="low" type="number" step="any"></div><div><label for="high">最大值</label><input id="high" type="number" step="any"></div></div>
+  <div><label for="steps">颜色分级</label><select id="steps"><option value="256">连续</option><option>6</option><option>12</option><option>24</option></select></div>
+  <div><label for="opacity">图层透明度</label><input id="opacity" type="range" min="0" max="100" value="0"></div>
+  <div><label><input id="lines" type="checkbox" checked> 显示经纬网</label></div>
+  <hr class="line"><div><button id="reset" type="button">重置视野与参数</button></div>
+  <hr class="line">
+  <form id="upload">
+    <h2>上传 NetCDF</h2>
+    <label for="uploadDataset">文件分类</label>
+    <select id="uploadDataset" name="dataset_id" required></select>
+    <label for="uploadFile">选择 NetCDF 文件</label>
+    <input id="uploadFile" style="max-width:100%" type="file" name="file" required>
+    <button id="submitUpload" type="submit" disabled>上传</button>
+    <output id="uploadStatus" role="status"></output>
+  </form>
+</aside>
+</main>
+<footer><span id="unit"></span>　｜　缺测透明，超出色标范围的数值使用端点颜色。</footer>
+<script src="https://cdn.jsdelivr.net/npm/ol@10.11.0/dist/ol.js"></script>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const API = '/api/v1';
+// Keep the original cookie key so saved view and color settings still load.
+const settingsKey = 'ots_salinity_map';
+const layerStyles = {
+  so: {label:'实用盐度', range:[30,38], palette:'haline'},
+  thetao: {label:'海水位温', range:[-2,35], palette:'thermal'}
+};
+function layerOption({dataset_id,variable}){
+  return new Option(layerStyles[variable]?.label ?? variable,dataset_id);
+}
+// Official cmocean tables: https://github.com/matplotlib/cmocean (MIT).
+const paletteBase='https://cdn.jsdelivr.net/gh/matplotlib/cmocean@4.0.3/cmocean/rgb/';
+const paletteCache=new Map();
+
+async function fetchPalette(name) {
+  const response=await fetch(paletteBase+name+'-rgb.txt');
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const rows=(await response.text()).trim().split(/\r?\n/);
+  if(rows.length!==256)throw Error('色表行数错误');
+  return rows.map(row=>{
+    const channels=row.trim().split(/\s+/).map(Number);
+    if(channels.length!==3 || !channels.every(x=>Number.isFinite(x)&&x>=0&&x<=1))
+      throw Error('无效的 RGB 数据');
+    const [r,g,b]=channels.map(x=>Math.round(x*255));
+    return (r<<16)|(g<<8)|b;
+  });
+}
+
+function loadPalette(name) {
+  if(!paletteCache.has(name)){
+    paletteCache.set(name,fetchPalette(name).catch(error=>{
+      paletteCache.delete(name);
+      throw error;
+    }));
+  }
+  return paletteCache.get(name);
+}
+let meta, map, view, active, generation = 0, frame = 0, pinned, hover;
+let pointRequest;
+let samplingOrder = [], previousScale;
+let colorTable, appliedPalette, minimum, maximum;
+const tiles = new Map();
+let cachedBytes = 0;
+const limit = 48 * 1024 * 1024;
+const canvas = el('raster'), ctx = canvas.getContext('2d');
+let times=[], depthMetres, position=0, playing=false, timelineMode=false, clockFrame=0;
+let timeRequest, seekTimer, viewTimer, blend=null;
+let previewBudget;
+const timeFrames=new Map();
+
+el('upload').onsubmit=async event=>{
+  event.preventDefault();
+  const file=el('uploadFile').files[0];
+  if(!file)return;
+  const data=new FormData(event.currentTarget);
+  data.set('filename', file.name);
+  el('submitUpload').disabled=true;
+  el('uploadStatus').textContent='正在上传…';
+  try {
+    const response=await fetch(API+'/datasets/uploads',{method:'POST',body:data});
+    const result=await response.json();
+    if(!response.ok || result.code!==0)throw Error(result.message || '上传失败');
+    el('uploadStatus').textContent=result.data.original_filename+' 已加入预处理队列';
+  } catch(error) {
+    el('uploadStatus').textContent=error.message;
+  } finally {
+    el('submitUpload').disabled=false;
+  }
+};
+
+async function request(url, signal, binary=false) {
+  const res = await fetch(url,{signal});
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw Error(body.message || ('HTTP ' + res.status));
+  }
+  if (binary) {
+    if (!res.headers.get('content-type')?.includes('application/octet-stream')) throw Error('数值块媒体类型错误');
+    return res.arrayBuffer();
+  }
+  const body = await res.json();
+  if (body.code !== 0) throw Error(body.message);
+  return body.data;
+}
+function readPrefs() {
+  try {
+    const part = document.cookie.split('; ').find(x => x.startsWith(settingsKey+'='));
+    return part ? JSON.parse(decodeURIComponent(part.slice(settingsKey.length+1))) : {};
+  } catch {return {};}
+}
+function savePrefs() {
+  if (!view || !meta) return;
+  const prefs = {center:view.getCenter(), zoom:view.getZoom(), dataset:el('dataset').value, time:el('date').value,
+    colorDataset:meta.dataset_id, point:pinned,
+    depth:depthMetres, cmoceanPalette:appliedPalette,
+    minimum, maximum, steps:el('steps').value, opacity:el('opacity').value, lines:el('lines').checked};
+  document.cookie = settingsKey+'='+encodeURIComponent(JSON.stringify(prefs))+'; Path=/; Max-Age=31536000; SameSite=Lax';
+}
+function mapExtent() { return view.calculateExtent(map.getSize()); }
+function fitWorld() {
+  view.fit([-180,-90,180,90],{size:map.getSize(), padding:[5,5,5,5]});
+}
+async function setColors() {
+  const name=el('palette').value, status=el('paletteStatus');
+  let palette;
+  try {
+    if(!paletteCache.has(name)){
+      status.hidden=false;
+      status.firstElementChild.textContent='正在加载 '+name+' 色表…';
+      el('retryPalette').hidden=true;
+    }
+    palette=await loadPalette(name);
+  } catch {
+    if(el('palette').value!==name)return;
+    status.hidden=false;
+    status.firstElementChild.textContent=name+' 色表加载失败'+(colorTable?'，当前仍显示 '+appliedPalette:'')+'。';
+    el('retryPalette').hidden=false;
+    return;
+  }
+  if(el('palette').value!==name)return;
+  status.hidden=true;
+  const lo = el('low').valueAsNumber, hi = el('high').valueAsNumber;
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo>=hi) {
+    el('high').setCustomValidity('最大值必须大于最小值'); el('high').reportValidity(); return;
+  }
+  el('high').setCustomValidity('');
+  minimum=lo; maximum=hi;
+  appliedPalette=name;
+  const n=Number(el('steps').value);
+  const alpha=Math.round(255*(1-Number(el('opacity').value)/100));
+  colorTable=new Uint8ClampedArray(n*4);
+  const legend=Array.from({length:n},(_,i)=>{
+    const rgb=palette[Math.round(i*(palette.length-1)/(n-1))];
+    const hex=rgb.toString(16).padStart(6,'0');
+    colorTable.set([rgb>>16,(rgb>>8)&255,rgb&255,alpha],i*4);
+    return '#'+hex+' '+(i/n*100)+'% '+((i+1)/n*100)+'%';
+  });
+  el('ramp').style.background='linear-gradient(to right,'+legend.join(',')+')';
+  el('ticks').replaceChildren(...[lo,(lo+hi)/2,hi].map(x=>Object.assign(document.createElement('span'),{textContent:x.toFixed(2)})));
+  redraw();
+}
+// Locate the source cell from its true geographic edges, including partial polar cells.
+function cell(edges,value,ascending) {
+  if ((ascending && (value<edges[0] || value>=edges.at(-1))) ||
+      (!ascending && (value>edges[0] || value<=edges.at(-1)))) return -1;
+  let left=0, right=edges.length-1;
+  while(right-left>1) {
+    const mid=(left+right)>>1;
+    if (ascending ? value>=edges[mid] : value<=edges[mid]) left=mid; else right=mid;
+  }
+  return left;
+}
+function column(lon) {
+  if (lon < -180 || lon > 180) return -1;
+  const edges=meta.longitude_edges;
+  if(lon<edges[0])lon+=360;
+  else if(lon>=edges.at(-1))lon-=360;
+  return cell(edges,lon,true);
+}
+function tileKey(factor,row,col) {return factor+'/'+row+'/'+col;}
+function coveringTile(nativeBlockRow,nativeBlockCol) {
+  if(blend)return frameTile(blend.left,nativeBlockRow,nativeBlockCol);
+  for(const factor of samplingOrder) {
+    const tile=tiles.get(tileKey(factor,Math.floor(nativeBlockRow/factor),Math.floor(nativeBlockCol/factor)));
+    if(tile)return tile;
+  }
+}
+function frameTile(field,row,col){
+  const f=field.factor;
+  return field.tiles.get(tileKey(f,Math.floor(row/f),Math.floor(col/f)));
+}
+function fieldValue(tile,next,col,row){
+  const value=sample(tile,col,row);
+  if(!blend?.weight)return value;
+  if(!next || !Number.isFinite(value))return NaN;
+  const end=sample(next,col,row);
+  return Number.isFinite(end)?value+(end-value)*blend.weight:NaN;
+}
+function sample(tile,col,row) {
+  const x=Math.floor((col-tile.source_col_start)/tile.factor);
+  const y=Math.floor((row-tile.source_row_start)/tile.factor);
+  return tile.values[y*tile.width+x];
+}
+function redraw() {
+  if (!frame && map) frame=requestAnimationFrame(()=>{frame=0;paint();});
+}
+// Both renderers use the same pixel-centre lookup, including the partial polar
+// row and the longitude seam. A run spans exactly one native block on an axis.
+let axes, imageBuffer, gpu, lastGrid;
+function pixelAxes(w,h,west,south,east,north){
+  const key=[w,h,west,south,east,north,meta.version].join('/');
+  if(axes?.key===key)return axes;
+  const cols=Int32Array.from({length:w},(_,x)=>column(west+(x+.5)*(east-west)/w));
+  const rows=Int32Array.from({length:h},(_,y)=>cell(meta.latitude_edges,north-(y+.5)*(north-south)/h,false));
+  function runs(indices){
+    const result=[];
+    for(let start=0,end;start<indices.length;start=end){
+      const block=Math.floor(indices[start]/meta.block_size);
+      end=start+1;
+      while(end<indices.length && Math.floor(indices[end]/meta.block_size)===block)end++;
+      if(block>=0)result.push({start,end,block});
+    }
+    return result;
+  }
+  axes={key,cols,rows,xRuns:runs(cols),yRuns:runs(rows)};
+  return axes;
+}
+
+function makeRenderer(surface){
+  const gl=surface.getContext('webgl2',{alpha:true,antialias:false,premultipliedAlpha:false,depth:false});
+  if(!gl)return null;
+  const program=gl.createProgram();
+  function shader(type,source){
+    const obj=gl.createShader(type);
+    gl.shaderSource(obj,source);gl.compileShader(obj);
+    if(!gl.getShaderParameter(obj,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(obj));
+    gl.attachShader(program,obj);gl.deleteShader(obj);
+  }
+  shader(gl.VERTEX_SHADER,`#version 300 es
+    void main(){
+      vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+      gl_Position=vec4(p*2.-1.,0.,1.);
+    }`);
+  shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    precision highp int;
+    uniform highp isampler2D columns, rows;
+    uniform highp usampler2D firstField, secondField;
+    uniform highp sampler2D palette;
+    uniform ivec2 origin;
+    uniform int factor;
+    uniform float fraction, low, high;
+    out vec4 color;
+    void main(){
+      ivec2 pixel=ivec2(gl_FragCoord.xy);
+      int y=textureSize(rows,0).x-1-pixel.y;
+      ivec2 source=ivec2(texelFetch(columns,ivec2(pixel.x,0),0).r,
+                          texelFetch(rows,ivec2(y,0),0).r);
+      ivec2 coord=(source-origin)/factor;
+      // Preserve NaN masks even on GPUs that canonicalize floating texture samples.
+      uint bits=texelFetch(firstField,coord,0).r;
+      if((bits & 0x7f800000u)==0x7f800000u)discard;
+      float v=uintBitsToFloat(bits);
+      if(fraction>0.){
+        uint other=texelFetch(secondField,coord,0).r;
+        if((other & 0x7f800000u)==0x7f800000u)discard;
+        v=mix(v,uintBitsToFloat(other),fraction);
+      }
+      int n=textureSize(palette,0).x;
+      int bin=min(n-1,int(clamp((v-low)/(high-low),0.,1.)*float(n)));
+      color=texelFetch(palette,ivec2(bin,0),0);
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const uniform=name=>gl.getUniformLocation(program,name);
+  const u=Object.fromEntries(['origin','factor','fraction','low','high'].map(k=>[k,uniform(k)]));
+  ['columns','rows','palette','firstField','secondField'].forEach((k,i)=>gl.uniform1i(uniform(k),i));
+  gl.disable(gl.DITHER);
+  const max=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const textures=new Map();
+  let lastAxes,lastPalette;
+  function bind(unit,handle){
+    gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,handle);
+  }
+  function texture(unit){
+    const handle=gl.createTexture();
+    bind(unit,handle);
+    for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])
+      gl.texParameteri(gl.TEXTURE_2D,filter,gl.NEAREST);
+    return handle;
+  }
+  const axisTextures=[texture(0),texture(1)], palette=texture(2);
+  function field(unit,tile){
+    if(textures.has(tile))bind(unit,textures.get(tile));
+    else{
+      textures.set(tile,texture(unit));
+      const bits=new Uint32Array(tile.values.buffer,tile.values.byteOffset,tile.values.length);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.R32UI,tile.width,tile.height,0,gl.RED_INTEGER,gl.UNSIGNED_INT,bits);
+    }
+  }
+  return (w,h,lookup)=>{
+    if(gl.isContextLost() || Math.max(w,h)>max || Math.fround(minimum)>=Math.fround(maximum))return false;
+    if(surface.width!==w || surface.height!==h){surface.width=w;surface.height=h;}
+    gl.viewport(0,0,w,h);
+    gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+    if(lastAxes!==lookup){
+      [lookup.cols,lookup.rows].forEach((indices,i)=>{
+        bind(i,axisTextures[i]);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.R32I,indices.length,1,0,gl.RED_INTEGER,gl.INT,indices);
+      });
+      lastAxes=lookup;
+    }
+    if(lastPalette!==colorTable){
+      bind(2,palette);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,colorTable.length/4,1,0,gl.RGBA,gl.UNSIGNED_BYTE,colorTable);
+      lastPalette=colorTable;
+    }
+    const visible=new Set();
+    gl.uniform1f(u.low,minimum);gl.uniform1f(u.high,maximum);
+    gl.uniform1f(u.fraction,blend?.weight||0);
+    gl.enable(gl.SCISSOR_TEST);
+    for(const y of lookup.yRuns)for(const x of lookup.xRuns){
+      const a=coveringTile(y.block,x.block);
+      const b=blend?.weight?frameTile(blend.right,y.block,x.block):a;
+      if(!a||!b||a.factor!==b.factor)continue;
+      visible.add(a);visible.add(b);
+      field(3,a);field(4,b);
+      gl.uniform2i(u.origin,a.source_col_start,a.source_row_start);
+      gl.uniform1i(u.factor,a.factor);
+      gl.scissor(x.start,h-y.end,x.end-x.start,y.end-y.start);
+      gl.drawArrays(gl.TRIANGLES,0,3);
+    }
+    for(const [tile,handle] of textures)if(!visible.has(tile)){
+      gl.deleteTexture(handle);textures.delete(tile);
+    }
+    return gl.getError()===gl.NO_ERROR;
+  };
+}
+const surface=el('gpu');
+function enableGPU(){
+  try{gpu=makeRenderer(surface);}
+  catch(error){gpu=null;console.warn('WebGL2 初始化失败，使用 Canvas 2D',error);}
+}
+surface.addEventListener('webglcontextlost',event=>{event.preventDefault();gpu=null;redraw();});
+surface.addEventListener('webglcontextrestored',()=>{enableGPU();redraw();});
+enableGPU();
+
+function paintCPU(w,h,lookup){
+  if(!imageBuffer || imageBuffer.width!==w || imageBuffer.height!==h)
+    imageBuffer=ctx.createImageData(w,h);
+  const pixels=new Uint32Array(imageBuffer.data.buffer), colors=new Uint32Array(colorTable.buffer);
+  pixels.fill(0);
+  for(const y of lookup.yRuns)for(const x of lookup.xRuns){
+    const tile=coveringTile(y.block,x.block);
+    if(!tile)continue;
+    const next=blend?.weight?frameTile(blend.right,y.block,x.block):null;
+    for(let j=y.start;j<y.end;j++)for(let i=x.start;i<x.end;i++){
+      const v=fieldValue(tile,next,lookup.cols[i],lookup.rows[j]);
+      if(Number.isFinite(v)){
+        const bin=Math.floor((v-minimum)/(maximum-minimum)*colors.length);
+        pixels[j*w+i]=colors[Math.max(0,Math.min(colors.length-1,bin))];
+      }
+    }
+  }
+  ctx.putImageData(imageBuffer,0,0);
+}
+function paint() {
+  if(!colorTable)return;
+  const [w,h]=map.getSize(), [west,south,east,north]=mapExtent();
+  if(!w || !h)return;
+  if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
+  const lookup=pixelAxes(w,h,west,south,east,north);
+  const rendered=gpu?.(w,h,lookup);
+  surface.hidden=!rendered;
+  const gridKey=lookup.key+'/'+el('lines').checked;
+  if(rendered){
+    if(lastGrid===gridKey){showProbe();return;}
+    ctx.clearRect(0,0,w,h);
+    lastGrid=gridKey;
+  }else{
+    lastGrid=null;
+    paintCPU(w,h,lookup);
+  }
+  if(el('lines').checked) {
+    const dx=(east-west)/w, dy=(north-south)/h;
+    const step=[0.1,0.5,1,5,10,30,60].find(s=>s/dx>=70) || 60;
+    ctx.strokeStyle='rgba(29,59,66,.20)';ctx.fillStyle='#254246';ctx.font='11px monospace';
+    ctx.beginPath();
+    for(let v=Math.ceil(Math.max(-180,west)/step)*step;v<=Math.min(180,east);v+=step){
+      const x=(v-west)/dx;ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.fillText(+v.toFixed(1)+'°',x+3,h-5);
+    }
+    for(let v=Math.ceil(Math.max(-90,south)/step)*step;v<=Math.min(90,north);v+=step){
+      const y=(north-v)/dy;ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.fillText(+v.toFixed(1)+'°',4,y-3);
+    }
+    ctx.stroke();
+  }
+  showProbe();
+}
+function showProbe() {
+  const p=pinned||hover;
+  if(!p) {el('probe').textContent='移动鼠标查看格点，点击查看该点的时间序列。';return;}
+  const c=column(p[0]), r=cell(meta.latitude_edges,p[1],false);
+  if(c<0 || r<0){el('probe').textContent='当前位置超出数据范围';return;}
+  const tile=coveringTile(Math.floor(r/meta.block_size),Math.floor(c/meta.block_size));
+  if(!tile){el('probe').textContent=blend?'此处无可用数据':'正在加载此处数据…';return;}
+  const factor=tile.factor, x=c-c%factor, y=r-r%factor, lon=meta.longitude_edges, lat=meta.latitude_edges;
+  const next=blend?.weight?frameTile(blend.right,Math.floor(r/meta.block_size),Math.floor(c/meta.block_size)):null;
+  const value=fieldValue(tile,next,c,r), kind=(blend?.weight?'时间插值 · ':'')+(factor===1?'原生值':'面积加权均值');
+  const showLon=v=>(((v+540)%360)-180).toFixed(3);
+  el('probe').textContent=(pinned?'已固定 · ':'')+factor+'×'+factor+' '+kind+' '+(Number.isFinite(value)?value.toFixed(4):'缺测')+
+    '　经度 '+showLon(lon[x])+'° 至 '+showLon(lon[Math.min(x+factor,meta.width)])+'°　纬度 '+
+    lat[Math.min(y+factor,meta.height)].toFixed(3)+'° 至 '+lat[y].toFixed(3)+'°';
+}
+function clearTiles() {
+  active?.abort(); generation++;tiles.clear();cachedBytes=0;
+  samplingOrder=[];previousScale=undefined;redraw();
+}
+async function loadView() {
+  clearTimeout(viewTimer);
+  if(timelineMode){timeFrames.clear();return startTime(position,playing);}
+  active?.abort();
+  const controller = new AbortController();active=controller;
+  const seq=++generation, signal=controller.signal;
+  const [w,s,e,n]=mapExtent();
+  const bounds=[Math.max(-180,w),Math.max(-90,s),Math.min(180,e),Math.min(90,n)];
+  if(bounds[0]>=bounds[2] || bounds[1]>=bounds[3]) {el('message').textContent='视野内无数据';return;}
+  const scale=view.getResolution();
+  const params=new URLSearchParams({dataset_id:meta.dataset_id,version:meta.version,variable:meta.variable,
+    time:el('date').value,depth_index:el('depth').value,degrees_per_pixel:scale,bbox:bounds.join(',')});
+  if(previousScale!==undefined)params.set('previous_scale',previousScale);
+  el('layer').textContent='自动采样 · '+Number(meta.depths_m[+el('depth').value]).toFixed(3)+' m';
+  el('message').textContent='正在读取当前视野…';
+  try {
+    const {blocks,factor}=await request(API+'/field?'+params,signal);
+    if(seq!==generation)return;
+    if(factor!==samplingOrder[0])previousScale=scale;
+    const levels=meta.available_factors;
+    samplingOrder=[factor,...levels.filter(f=>f>factor),...levels.filter(f=>f<factor).reverse()];
+    el('layer').textContent+=' · 目标 '+factor+'×'+factor+' · '+scale.toPrecision(4)+'°/CSS px';
+    redraw();
+    const key=b=>tileKey(factor,b.block_row,b.block_col), visible=new Set(blocks.map(key));
+    const [cx,cy]=view.getCenter();
+    function distanceToViewCenter(block) {
+      const [west,south,east,north]=block.bbox;
+      return Math.hypot(Math.max(west-cx,0,cx-east),Math.max(south-cy,0,cy-north));
+    }
+    const missing=blocks.filter(b=>!tiles.has(key(b))).sort((a,b)=>distanceToViewCenter(a)-distanceToViewCenter(b));
+    let next=0, bytes=0;
+    let ready=blocks.length-missing.length;
+    const progress=()=>{el('message').textContent='目标精度已加载 '+ready+' / '+blocks.length+' 块';};
+    progress();
+    async function worker(){
+      while(next<missing.length) {
+        const b=missing[next++], buf=await request(b.url,signal,true);
+        if(seq!==generation)return;
+        tiles.set(key(b),decodeBlock(b,buf,factor)); cachedBytes+=buf.byteLength;bytes+=buf.byteLength;
+        ready++; progress(); redraw();
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(4,missing.length)},worker));
+    if(seq!==generation)return;
+    for(const [k,b] of tiles) {
+      if(cachedBytes<=limit)break;
+      if(!visible.has(k)){tiles.delete(k);cachedBytes-=b.values.byteLength;}
+    }
+    el('message').textContent=blocks.length?'已就绪 · '+blocks.length+' 块 · 解码后 '+(bytes/1048576).toFixed(2)+' MiB':'视野内无数据';
+  } catch(error) {
+    if(seq===generation && !signal.aborted){controller.abort();el('message').textContent=error.message;}
+  }
+}
+function decodeBlock(block,buffer,factor){
+  if(buffer.byteLength!==block.width*block.height*4)throw Error('数值块长度错误');
+  const values=new Float32Array(buffer);
+  if(new Uint8Array(new Uint16Array([1]).buffer)[0]!==1){
+    const data=new DataView(buffer);
+    for(let i=0;i<values.length;i++)values[i]=data.getFloat32(i*4,true);
+  }
+  return {...block,factor,values};
+}
+
+// Frames belong to one dataset, viewport and physical depth. Invalidate on a view/layer change.
+async function timeFrame(index,signal){
+  if(timeFrames.has(index))return timeFrames.get(index);
+  const time=times[index], dataset=el('dataset').value;
+  const m=meta.selected_time===time?meta:await request(API+'/datasets/'+dataset+'/metadata?'+new URLSearchParams({time}),signal);
+  const depthIndex=m.depths_m.findIndex(z=>Math.abs(z-depthMetres)<=0.0001);
+  const field={metadata:m,tiles:new Map(),factor:1,depthIndex};
+  const [w,s,e,n]=mapExtent();
+  const bbox=[Math.max(-180,w),Math.max(-90,s),Math.min(180,e),Math.min(90,n)];
+  if(depthIndex>=0 && bbox[0]<bbox[2] && bbox[1]<bbox[3]){
+    const params=new URLSearchParams({dataset_id:dataset,version:m.version,variable:m.variable,
+      time,depth_index:depthIndex,bbox:bbox.join(','),degrees_per_pixel:view.getResolution()});
+    if(previousScale!==undefined)params.set('previous_scale',previousScale);
+    if(previewBudget)params.set('max_native_blocks',previewBudget);
+    const {factor,blocks}=await request(API+'/field?'+params,signal);
+    field.factor=factor;
+    let cursor=0;
+    async function loadBlocks(){
+      while(cursor<blocks.length){
+        const b=blocks[cursor++], buffer=await request(b.url,signal,true);
+        field.tiles.set(tileKey(factor,b.block_row,b.block_col),decodeBlock(b,buffer,factor));
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(4,blocks.length)},loadBlocks));
+  }
+  signal.throwIfAborted();
+  timeFrames.set(index,field);
+  while(timeFrames.size>3)timeFrames.delete(timeFrames.keys().next().value);
+  return field;
+}
+function stopClock(){
+  clearTimeout(seekTimer);
+  timeRequest?.abort();
+  cancelAnimationFrame(clockFrame);
+  playing=false;
+  el('play').textContent='播放';
+}
+function utcLabel(ms){
+  return new Date(ms).toISOString().slice(0,16).replace('T',' ')+' UTC';
+}
+function displayTime(left,right,index,weight){
+  const m=left.metadata, start=Date.parse(times[index]);
+  const end=right?Date.parse(times[index+1]):start;
+  const gap=weight>0 && end-start>86400000;
+  const changed=meta!==m || el('date').value!==times[index];
+  meta=m;
+  if(changed){
+    el('date').value=times[index];
+    el('depth').replaceChildren(...m.depths_m.map((z,i)=>new Option(z.toFixed(3)+' m',i)));
+    if(left.depthIndex<0)el('depth').add(new Option(depthMetres.toFixed(3)+' m · 缺层',-1));
+    el('depth').value=left.depthIndex;
+    el('unit').textContent=el('dataset').selectedOptions[0].text+' · '+m.units;
+  }
+  const mismatch=weight>0 && right.metadata.units!==m.units;
+  blend={left,right,weight:gap||mismatch?0:weight};
+  position=index+weight;
+  el('timeline').value=index;
+  const missing=left.depthIndex<0 || (blend.weight>0 && right.depthIndex<0);
+  const caption=utcLabel(start+(end-start)*blend.weight)+(gap?' · 跨缺日，保留起始帧':
+    mismatch?' · 单位不同，保留起始帧':blend.weight?' · 时间插值':' · 源场');
+  el('frameTime').textContent=caption+(missing?' · 所选深度缺层':'');
+  el('timeline').setAttribute('aria-valuetext',utcLabel(start));
+  el('layer').textContent=depthMetres.toFixed(3)+' m · '+left.factor+'×'+left.factor;
+  if(changed){savePrefs();if(pinned)loadPoint();}
+  redraw();
+}
+// The clock advances only after both endpoint frames are ready.
+async function startTime(cursor,autoplay){
+  stopClock();
+  clearTimeout(viewTimer);
+  // Fix the level budget for the whole animation. Restore full detail on seek/pause.
+  const budget=autoplay?32:undefined;
+  if(budget!==previewBudget){
+    for(const [index,field] of timeFrames){
+      // Keep native frames that already fit the preview budget.
+      if(budget ? field.factor===1 && field.tiles.size>budget : field.factor===3)
+        timeFrames.delete(index);
+    }
+  }
+  previewBudget=budget;
+  if(!timelineMode){clearTiles();timelineMode=true;}
+  position=cursor;
+  playing=autoplay;
+  el('play').textContent=playing?'暂停':'播放';
+  const controller=new AbortController(), signal=controller.signal;
+  timeRequest=controller;
+  async function segment(index,offset,prefetched){
+    el('message').textContent='正在准备时间帧…';
+    const left=await timeFrame(index,signal);
+    signal.throwIfAborted();
+    if(offset===0)displayTime(left,null,index,0);
+    if(index===times.length-1 || (!autoplay && !offset)){
+      if(autoplay && left.factor>1 && view.getResolution()<11/60)return startTime(index,false);
+      stopClock();el('message').textContent='已就绪';return;
+    }
+    const right=prefetched?await prefetched:await timeFrame(index+1,signal);
+    signal.throwIfAborted();
+    displayTime(left,right,index,offset);
+    el('message').textContent='已就绪';
+    if(!autoplay)return;
+    const following=index+2<times.length?timeFrame(index+2,signal):null;
+    following?.catch(()=>{}); // A pending prefetch can be cancelled by a seek.
+    let last=performance.now(), fraction=offset;
+    function advance(now){
+      if(signal.aborted)return;
+      fraction+=Math.max(0,Math.min(now-last,100))/1500;last=now;
+      if(fraction>=1){
+        segment(index+1,0,following).catch(failed);
+      }else{
+        displayTime(left,right,index,fraction);
+        clockFrame=requestAnimationFrame(advance);
+      }
+    }
+    clockFrame=requestAnimationFrame(advance);
+  }
+  function failed(error){
+    if(signal.aborted)return;
+    stopClock();el('message').textContent='时间帧加载失败：'+error.message;
+  }
+  await segment(Math.floor(cursor),cursor%1,null).catch(failed);
+}
+
+function drawSeries(container,dates,series,unit){
+  container.replaceChildren();
+  const numbers=series.flatMap(line=>line.values).filter(Number.isFinite);
+  if(!numbers.length){
+    container.textContent=series.length?'此格点在该时段无有效值':'暂无可用预测批次';
+    return;
+  }
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 400 176');
+  svg.setAttribute('role','img');
+  svg.setAttribute('aria-label',container.parentElement.querySelector('h3').textContent+'，单位 '+unit);
+  function shape(tag,attrs,label){
+    const node=document.createElementNS(svg.namespaceURI,tag);
+    for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+    if(label!==undefined)node.textContent=label;
+    svg.append(node);return node;
+  }
+  const low=Math.min(...numbers),high=Math.max(...numbers);
+  const pad=(high-low)*0.08 || Math.max(Math.abs(low)*0.01,0.01);
+  const min=low-pad,max=high+pad;
+  const x=i=>65+310*i/(dates.length-1),y=v=>138-(v-min)/(max-min)*120;
+  for(const value of [max,(max+min)/2,min]){
+    shape('line',{x1:60,x2:382,y1:y(value),y2:y(value),stroke:'#d5dfdf'});
+    shape('text',{x:55,y:y(value)+4,'text-anchor':'end','font-size':12},String(+value.toPrecision(5)));
+  }
+  dates.forEach((d,i)=>shape('text',{x:x(i),y:160,'text-anchor':'middle','font-size':11},d.slice(5)));
+  container.append(svg);
+  const colors=['#156e80','#b44b29','#71539a','#397541','#905120'];
+  const legend=document.createElement('div');
+  series.forEach(({name,values},j)=>{
+    const color=colors[j%colors.length];
+    const item=document.createElement('div');
+    item.textContent='● '+name;item.style.color=color;legend.append(item);
+    let previous;
+    values.forEach((v,i)=>{
+      if(Number.isFinite(v)){
+        if(Number.isFinite(previous))shape('line',{x1:x(i-1),y1:y(previous),x2:x(i),y2:y(v),stroke:color,'stroke-width':2});
+        const dot=shape('circle',{cx:x(i),cy:y(v),r:3.5,fill:color});
+        const title=document.createElementNS(svg.namespaceURI,'title');
+        title.textContent=dates[i]+' · '+name+' · '+v+' '+unit;dot.append(title);
+      }
+      previous=v;
+    });
+  });
+  container.append(legend);
+  const details=document.createElement('details'),summary=document.createElement('summary'),table=document.createElement('table');
+  summary.textContent='查看每日数值';details.append(summary,table);
+  const heading=table.insertRow();
+  for(const label of ['日期（UTC）',...series.map(s=>s.name)])heading.insertCell().textContent=label;
+  dates.forEach((d,i)=>{
+    const row=table.insertRow();row.insertCell().textContent=d;
+    for(const line of series)row.insertCell().textContent=line.values[i]??'缺测';
+  });
+  container.append(details);
+}
+function positionMarker(){
+  const pixel=pinned && map.getPixelFromCoordinate(pinned);
+  const marker=el('pointMarker');marker.hidden=!pixel;
+  if(pixel){marker.style.left=pixel[0]+'px';marker.style.top=pixel[1]+'px';}
+}
+async function loadPoint(){
+  pointRequest?.abort();
+  positionMarker();showProbe();
+  el('seriesPanel').hidden=!pinned;
+  el('historyChart').replaceChildren();el('forecastChart').replaceChildren();
+  if(!pinned)return;
+  const controller=new AbortController();pointRequest=controller;
+  const params=new URLSearchParams({dataset_id:meta.dataset_id,base_date:el('date').value.slice(0,10),
+    longitude:pinned[0],latitude:pinned[1],depth_m:depthMetres});
+  el('seriesStatus').textContent='正在查询选中格点…';
+  try{
+    const data=await request(API+'/field/timeseries?'+params,controller.signal);
+    if(controller.signal.aborted)return;
+    const unit=data.units??'', [lon,lat]=data.cell.center;
+    const value=data.baseline.value;
+    el('seriesStatus').textContent=el('dataset').selectedOptions[0].text+' · 经度 '+lon.toFixed(3)+'° · 纬度 '+lat.toFixed(3)+'° · '+data.depth_m+' m · 基准日 '+data.baseline.date+'（UTC） '+(Number.isFinite(value)?value.toFixed(4)+' '+unit:'缺测');
+    drawSeries(el('historyChart'),data.history.dates,[{name:'历史源场',values:data.history.values}],unit);
+    drawSeries(el('forecastChart'),data.forecast.dates,data.forecast.series.map(s=>({
+      name:s.provider+' / '+s.method+' · '+(s.run_time??s.batch_date),values:s.values})),unit);
+  }catch(error){
+    if(!controller.signal.aborted)el('seriesStatus').textContent='点位查询失败：'+error.message;
+  }
+}
+function changeLayer(){
+  depthMetres=meta.depths_m[+el('depth').value]??depthMetres;
+  blend=null;clearTiles();savePrefs();loadView();loadPoint();
+}
+async function init(){
+  const types=await request(API+'/datasets/types');
+  for(const type of types)el('uploadDataset').add(layerOption(type));
+  el('submitUpload').disabled=types.length===0;
+  if(!window.ol)throw Error('OpenLayers 加载失败，请检查 CDN 连接并刷新。');
+  const prefs=readPrefs()||{};
+  const entries=await request(API+'/datasets');
+  if(!entries.length)throw Error('没有可用的按日数据文件');
+  for(const entry of entries)el('dataset').add(layerOption(entry));
+  if(entries.some(e=>e.dataset_id===prefs.dataset))el('dataset').value=prefs.dataset;
+  const endpoint=API+'/datasets/'+el('dataset').value+'/metadata';
+  meta=await request(endpoint);
+  if(meta.times.includes(prefs.time) && prefs.time!==meta.selected_time){
+    meta=await request(endpoint+'?'+new URLSearchParams({time:prefs.time}));
+  }
+  el('unit').textContent=el('dataset').selectedOptions[0].text+' · '+meta.units;
+  const [low,high]=layerStyles[meta.variable]?.range ?? [0,1];
+  el('low').value=low;el('high').value=high;
+  for(const t of meta.times) el('date').add(new Option(t.replace('T',' ').replace('Z',''),t));
+  el('date').value=meta.selected_time;
+  meta.depths_m.forEach((z,i)=>el('depth').add(new Option(z.toFixed(3)+' m',i)));
+  el('depth').value=Math.max(0,meta.depths_m.indexOf(prefs.depth));
+  depthMetres=meta.depths_m[+el('depth').value];
+  times=meta.times;
+  position=times.indexOf(meta.selected_time);
+  const slider=el('timeline');
+  slider.max=times.length-1;slider.value=position;
+  slider.disabled=el('play').disabled=times.length<2;
+  el('frameTime').textContent=utcLabel(Date.parse(meta.selected_time))+(times.length<2?' · 仅一个时次':' · 源场');
+  slider.setAttribute('aria-valuetext',el('frameTime').textContent);
+  el('palette').value=prefs.colorDataset===meta.dataset_id && Array.from(el('palette').options).some(o=>o.value===prefs.cmoceanPalette)
+    ? prefs.cmoceanPalette : layerStyles[meta.variable]?.palette ?? 'gray';
+  // Cookies saved by the original salinity-only viewer had no dataset ID.
+  if((prefs.colorDataset||'global-salinity')===meta.dataset_id && Number.isFinite(prefs.minimum)&&prefs.maximum>prefs.minimum){el('low').value=prefs.minimum;el('high').value=prefs.maximum;}
+  if(['256','6','12','24'].includes(prefs.steps))el('steps').value=prefs.steps;
+  el('opacity').value=prefs.opacity??0;el('lines').checked=prefs.lines??true;
+  view=new ol.View({projection:'EPSG:4326',center:[0,0],zoom:1, minZoom:0,maxZoom:15,
+    extent:[-180,-90,180,90],showFullExtent:true,enableRotation:false});
+  // Allow wheel zoom on hover while keeping the map keyboard-focusable.
+  const interactions=ol.interaction.defaults.defaults({onFocusOnly:false});
+  map=new ol.Map({target:'map',view,layers:[],interactions});
+  fitWorld();
+  if(Array.isArray(prefs.center)&&prefs.center.length===2&&prefs.center.every(Number.isFinite)&&Number.isFinite(prefs.zoom)){
+    view.setZoom(prefs.zoom);view.setCenter(prefs.center);
+  }
+  map.on('postrender',()=>{redraw();positionMarker();});
+  function scheduleView(){
+    active?.abort();
+    timeRequest?.abort();
+    timeFrames.clear();
+    clearTimeout(viewTimer);
+    viewTimer=setTimeout(loadView,90);
+  }
+  map.on('moveend',()=>{savePrefs();scheduleView();});
+  map.on('change:size',()=>{if(map.getSize()?.every(n=>n>0))scheduleView();});
+  map.on('pointermove',e=>{hover=e.coordinate;showProbe();});
+  map.on('singleclick',e=>{pinned=e.coordinate;hover=e.coordinate;savePrefs();loadPoint();});
+  el('clearPoint').onclick=()=>{pinned=null;savePrefs();loadPoint();};
+  el('dataset').onchange=()=>{stopClock();savePrefs();location.reload();};
+  el('date').onchange=()=>{const i=times.indexOf(el('date').value);slider.value=i;startTime(i,false);};
+  el('play').onclick=()=>{
+    if(playing){startTime(Math.floor(position),false);return;}
+    startTime(position>=times.length-1?0:position,true);
+  };
+  slider.oninput=()=>{
+    stopClock();
+    clearTimeout(viewTimer);
+    position=Math.round(slider.valueAsNumber);
+    el('message').textContent='定位到 '+utcLabel(Date.parse(times[position]));
+    seekTimer=setTimeout(()=>startTime(position,false),65);
+  };
+  slider.onchange=()=>startTime(Math.round(slider.valueAsNumber),false);
+  el('depth').onchange=changeLayer;
+  const updateColors=async()=>{await setColors();savePrefs();};
+  for(const id of ['palette','low','high','steps','lines','opacity'])el(id).oninput=updateColors;
+  el('retryPalette').onclick=updateColors;
+  el('reset').onclick=()=>{
+    document.cookie=settingsKey+'=; Path=/; Max-Age=0; SameSite=Lax';
+    location.reload();
+  };
+  if(Array.isArray(prefs.point)&&prefs.point.length===2&&prefs.point.every(Number.isFinite))pinned=prefs.point;
+  window.addEventListener('pagehide',()=>{clearTimeout(viewTimer);stopClock();timeFrames.clear();clearTiles();pointRequest?.abort();});
+  window.addEventListener('pageshow',e=>{if(e.persisted){loadView();loadPoint();}});
+  await Promise.all([setColors(),loadView(),loadPoint()]);
+}
+init().catch(e=>{el('message').textContent=e.message;});
+</script>
+</body>
+</html>

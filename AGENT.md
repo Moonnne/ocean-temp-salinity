@@ -1,0 +1,130 @@
+# AI 协作开发约定
+
+项目根目录是后端的启动目录。新增功能前，先确认它属于哪个业务模块；涉及温盐变量定义、原生深度、缺测值或预测结果格式时，查阅[项目技术方案](docs/ocean-temperature-salinity-platform-plan.md)。业务目录按需实现，仅在有实际任务时添加源文件。
+
+## 项目结构
+
+下面是完整的协作示例。「规划」文件在对应功能开始时创建；未标注的后端源文件已存在。前端部分可自由调整 `web/` 的示例布局和工具链。
+
+```text
+ocean-temp-salinity/
+├── AGENT.md
+├── README.md
+├── .gitignore
+├── requirements.txt
+├── start.cmd
+├── start.sh
+├── config.yaml                     # 首次后启动生成，本地配置
+├── .venv/                          # 本地 Python 3.12 环境
+├── docs/
+│   └── ocean-temperature-salinity-platform-plan.md
+├── server/
+│   ├── __init__.py
+│   ├── main.py                     # 应用入口、挂载路由、首页跳转
+│   ├── config.py
+│   ├── config.example.yaml         # 首次启动时复制的模板
+│   ├── db.py                       # PostgreSQL 连接与环境检查
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── router.py               # 声明版本前缀，注册各 Controller
+│   │   ├── dependencies.py
+│   │   ├── responses.py            # 统一 JSON 响应模型与成功响应
+│   │   ├── errors.py               # 异常到 HTTP 和业务错误的映射
+│   │   ├── health.py               # PostgreSQL 可用性检查
+│   │   ├── datasets.py             # 类型目录、上传、元数据、视野清单与分块下载
+│   │   ├── analysis.py             # 规划：统计分析
+│   │   ├── forecasts.py            # 规划：预测批次
+│   │   └── assistant.py            # 规划：对话入口
+│   ├── datasets/
+│   │   ├── field_types/
+│   │   │   ├── base.py            # FieldType 类型定义
+│   │   │   ├── salinity.py        # 实用盐度
+│   │   │   ├── temperature.py     # 海水位温
+│   │   │   └── __init__.py        # 显式导入并注册各类型
+│   │   ├── service.py              # 全球网格校验、目录索引、空间切片与采样
+│   │   ├── cache.py                # 进程内数值块与 gzip 缓存
+│   │   ├── import_raw.py           # 本地 NC 导入命令
+│   │   ├── preprocess.py           # 按日拆分、同日补层与发布
+│   │   ├── forecast_storage.py     # 预报分类目录与批次定位
+│   │   ├── sync.py                 # Copernicus 源场和官方预报同步
+│   │   ├── timeseries.py           # 逐日原生格点与多来源预报查询
+│   │   └── register.py             # 本地预处理命令、可选的已发布日文件索引
+│   ├── analysis/
+│   │   ├── service.py              # 规划：分析流程
+│   │   └── statistics.py           # 规划：统计函数
+│   ├── forecasting/
+│   │   ├── service.py              # 规划：组织预测批次
+│   │   ├── repository.py           # 规划：批次元数据
+│   │   ├── contract.py             # 规划：算法输入输出约定
+│   │   ├── evaluation.py           # 规划：回测与误差
+│   │   └── algorithms/
+│   │       ├── persistence.py      # 规划：持续性预测
+│   │       └── damped_trend.py     # 规划：阻尼趋势
+│   └── assistant/
+│       ├── service.py              # 规划：自然语言操作
+│       └── tools.py                # 规划：调用现有业务服务
+├── web/                            # 以下为可调整的前端示例
+│   ├── field-map.html              # /api/gui 单文件测试页
+│   └── src/
+│       ├── views/
+│       ├── map/
+│       ├── charts/
+│       ├── assistant/
+│       └── api/                    # 客户端统一设置 API 基址
+├── tests/
+│   ├── fixtures/
+│   ├── datasets/
+│   ├── analysis/
+│   ├── forecasting/
+│   ├── assistant/
+│   └── integration/
+└── data/
+    ├── downloading/                # 上传请求独占的临时文件
+    ├── raw/                        # 按温度、盐度分类的外部原件
+    ├── source/                     # 通过全球网格校验、按 UTC 日发布的 NC
+    ├── derived/                    # 旧版概览目录，在线读取不再依赖
+    └── forecasts/                  # 每个分类下按 <方法>/<UTC批次日期>/ 存放日文件
+        ├── copernicusmarine/       # 官方预报，方法为 operational
+        │   ├── global-temperature/
+        │   └── global-salinity/
+        ├── algorithm/              # 预测算法的输出
+        │   ├── global-temperature/
+        │   └── global-salinity/
+        └── model/                  # 预测模型的输出
+            ├── global-temperature/
+            └── global-salinity/
+```
+
+## API URI 约定
+
+- 业务接口使用 `/api/v1/<资源路径>`。`server/api/router.py` 统一定义版本前缀，Controller 声明相对路径，例如 `/health`。地图页面入口为 `/api/gui`。
+- 新增接口经总路由注册，在 `/api/v1/openapi.json` 核对请求路径，并同步更新 [API 文档](API.md)里的调用示例。
+
+## 后端必须分离 Controller 与 Service
+
+所有业务接口的 JSON 响应必须包含 `code`（整数业务码）、`message`（业务消息）和 `data`（业务数据，无数据时为 `null`）。Controller 声明返回类型 `ApiResponse[T]` 并用 `success(data)` 构造成功响应；无数据时调用 `success(None)`。Service 直接返回领域数据，响应只在 Controller 组装一次。
+
+成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。
+
+- **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
+- **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
+- 新增同一全球网格上的标量数据时，在 `server/datasets/field_types/` 定义数据集 ID 与 NC 变量名，并在该包的 `__init__.py` 注册。显示名称和默认色标范围由前端维护。
+- **数据访问与算法**按职责放置。有元数据读写时，在所属模块的 `repository.py` 中组织 SQL，复用 `server/db.py` 的连接逻辑。预测算法接收带坐标的温盐数据及预测时效，返回预测结果；读取输入文件和登记批次由预测 Service 负责。
+- **预测文件**由预处理按有效日输出为 `.nc`，与 `source` 共用日文件名和 zlib 一级加 shuffle 的无损编码。算法和模型将完整 NetCDF 交付到对应的批次目录，沿用源场的变量、坐标、数据类型、单位与缺测掩膜，只更新预测值、有效日期和批次属性。[预测日文件格式](API.md)
+
+例如，新增区域均值功能时，请求参数校验放在 `server/api/analysis.py`，统计逻辑放在 `server/analysis/`。侧栏请求同一统计量时，直接复用分析 Service。变更接口时，用同一个样本核对 API 响应中的单位、实际深度及缺测值与源数据一致。
+
+## 依赖与配置
+
+- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。新增直接依赖时更新 [requirements.txt](requirements.txt)。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
+- 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。
+
+- 已发布的标准日文件通过 h5netcdf 校验坐标、通过 h5py 读取数值窗口。外部原件继续经过 netCDF4 解码和预处理。发布时在 `PUBLISH_LOCK` 下原子替换，成功后使源目录索引失效。不能持有发布锁等待写入锁。
+- 原生块、面积加权块及其 gzip 表示共用 `cache.max_mib` 的内存预算。缓存键包含文件路径、版本、时次、层、采样档和块坐标。禁止跨版本复用或缓存已打开的文件句柄。元数据索引、处理中间数组、并发响应和运行时对象另计。
+
+## 文件操作
+
+- 文本文件默认统一使用 UTF-8 和 LF。Python 文件和函数采用 `snake_case`，类采用 `PascalCase`。
+- 使用补丁或编辑器修改文件。禁止使用 PowerShell 替换、编辑、写入或转码文件。
+- 删除时一次只操作一个明确的文件路径。需要批量删除文件或目录时，先停止并取得用户许可。禁止擅自使用递归删除命令。
+- 用户仅要求提供命令时，只给命令，由用户执行。仅要求创建目录时，保留空目录，不添加占位文件。
