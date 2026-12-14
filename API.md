@@ -163,12 +163,15 @@ curl.exe "$api/datasets/global-salinity/metadata"
 | `/field` | `bbox` | string，可选 | `west,south,east,north`，默认 `-180,-90,180,90`。经度界于 ±180°，纬度界于 ±90°，south < north。west > east 表示跨日期变更线，例如 `178,-2,-179,2`。拒绝东西相等及 west=180、east=−180。 |
 | `/field` | `degrees_per_pixel` | number，必填 | 有限正数，EPSG:4326 视野每个 CSS 像素对应的度数 |
 | `/field` | `previous_scale` | number，可选 | 有限正数，取上一次**目标档位改变时**的度/像素。首次请求省略。 |
+| `/field` | `max_native_blocks` | integer，可选 | 正整数，限制播放预览的原生块数。省略时只按比例尺选级。 |
 | `/field/block` | `factor` | integer，必填 | 清单选出的 1 或 3 |
 | `/field/block` | `row`、`col` | integer，均必填 | 从 0 起的块行、块列，非负且在该档网格内 |
 
 ### GET /api/v1/field
 
 后端根据比例尺选级。首次请求在 `degrees_per_pixel < 1/6` 时选 1×1，否则选 3×3。提供历史比例尺时，从 3×3 放大到低于 0.15 才切至 1×1；从 1×1 缩小到达到 11/60（约 0.18333）才切回 3×3。相同切片、档位和块坐标具有稳定的下载 URL。块按整块返回，可以超出请求范围；无交集时 `blocks` 为 `[]`。
+
+若传入 `max_native_blocks`，当比例尺选中 1×1 且原生块数**超过**该值时，服务返回同一视野的 3×3 清单。预算仅针对原生块，响应中的 `factor` 和 `aggregation` 表示实际结果。测试页自动播放时传入 `max_native_blocks=32`，暂停和拖动到真实时次时恢复正常比例尺选级。选点时间序列始终读取原生值。
 
 以下是一份局部请求的完整响应示例。示例版本来自本地样本，实际请求应从元数据获取。请求使用 `bbox=-16.51,11.40,-16.49,11.42`、`degrees_per_pixel=0.05`、表层和样本唯一时次。
 
@@ -201,7 +204,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
 
 ### GET /api/v1/field/block
 
-按清单中的 `url` 请求。HTTP 200 时正文为裸字节，无文件头，长度为 `width × height × 4`。局部输出格第 `r` 行、第 `c` 列的字节偏移为 `4 × (r × width + c)`。用小端 IEEE 754 Float32 解码，按行从北向南排列，NaN 代表缺测。响应头为 `Cache-Control: private, max-age=31536000, immutable`，缓存应使用带版本、时次、深度与档位的完整 URL。
+按清单中的 `url` 请求。客户端通过 `Accept-Encoding: gzip` 接受无损压缩，服务返回 `Content-Encoding: gzip`。省略该请求头或指定 `gzip;q=0` 时返回未压缩数据。两种响应均包含 `Vary: Accept-Encoding`。浏览器 `fetch().arrayBuffer()` 自动解压，命令行可用 `curl --compressed`。HTTP 200 解压后的正文为裸字节，无文件头，长度为 `width × height × 4`。局部输出格第 `r` 行、第 `c` 列的字节偏移为 `4 × (r × width + c)`。用小端 IEEE 754 Float32 解码，按行从北向南排列，NaN 代表缺测。压缩时不要使用传输层的 `Content-Length` 推断格点数。响应头为 `Cache-Control: private, max-age=31536000, immutable`，缓存应使用带版本、时次、深度与档位的完整 URL。
 
 ## 完整用例：同一位置的概览与原生盐度
 

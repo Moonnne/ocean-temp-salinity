@@ -192,6 +192,17 @@ class SyncTests(unittest.TestCase):
         yesterday = self.today - timedelta(days=1)
         self.assertEqual(timeseries(self.key, yesterday, 0., 1., 195.).data["forecast"]["series"], [])
 
+    def test_complete_source_window_skips_remote_until_selection_changes(self):
+        synchronize(self.config)
+        synchronize(self.config)
+        self.assertEqual(self.open.call_count, 1)
+        self.config.depths_m = [0, 2]
+        synchronize(self.config)
+        self.assertEqual(self.open.call_count, 2)
+        self.assertIn(2., service.current_grid(self.key).depths)
+        synchronize(self.config, requested=self.today)
+        self.assertEqual(self.open.call_count, 3)
+
     def test_points_and_inclusive_ranges(self):
         settings = self.config.model_dump()
         settings["depths_m"] = [0, {"min_m": 2, "max_m": 195}, 200, 1200]

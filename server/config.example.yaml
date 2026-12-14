@@ -3,6 +3,11 @@ server:
   host: "127.0.0.1"
   port: 8000
 
+cache:
+  min_mib: 32       # idle target, no preallocation
+  max_mib: 256      # per process, set both sizes to 0 to disable
+  idle_seconds: 60  # trim inactive blocks, expire after five intervals
+
 database:
   host: ""
   port: 5432

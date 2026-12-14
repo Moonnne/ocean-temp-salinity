@@ -21,6 +21,9 @@ from server.datasets.preprocess import _scan_lock, process_pending, publish_days
 
 log = logging.getLogger(__name__)
 WEEK = timedelta(days=7)
+# A local subset cannot tell us which remote levels are nearest. Remember only
+# the last verified source-only selection per variable for this UTC window.
+_source_checks = {}
 
 
 def select_depths(native_depths, selections):
@@ -52,7 +55,7 @@ def _expire_day(path, variable, today):
     except ValueError:
         return
     if valid <= today and path.name == service.daily_name(variable, valid):
-        with service.IO_LOCK:
+        with service.PUBLISH_LOCK:
             try:
                 path.unlink(missing_ok=True)
             except OSError as exc:
@@ -73,13 +76,28 @@ def temporary_nc():
 
 @lru_cache(maxsize=512)
 def present_layers(path, version, variable, stamp, targets):
-    with service.IO_LOCK, xr.open_dataset(path, engine="netcdf4") as ds:
+    with service.open_field(path) as ds:
         field = service.validate_field(ds, variable)
         if stamp not in field.time.values:
             return ()
-        return tuple(float(z) for z in field.depth.values
-                     if np.isclose(targets, z, atol=1e-4, rtol=0).any()
-                     and np.isfinite(field.sel(time=stamp, depth=z).values).any())
+        levels = field.depth.values
+        t = int(np.flatnonzero(field.time.values == stamp)[0])
+        direct = service.direct_layout(ds, field)
+        height = field.sizes["latitude"]
+    found = []
+    for i, z in enumerate(levels):
+        if not np.isclose(targets, z, atol=1e-4, rtol=0).any():
+            continue
+        # An empty polar strip does not imply an empty layer. Stop at the
+        # first finite value, reading at most one chunk-high strip at a time.
+        for y in range(0, height, 256):
+            band = service.read_cells(path, variable, direct, t, i, slice(y, y+256), slice(None))
+            if np.isfinite(band).any():
+                found.append(float(z))
+                break
+    if service.source_version(path) != version:
+        raise service.SourceChanged
+    return tuple(found)
 
 
 def download_layers(staging, remote, stamp, selected):
@@ -149,6 +167,23 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
             process_pending()
 
 
+def sources_complete(key, selection, first, last):
+    previous = _source_checks.get(key)
+    if not previous or previous[0] != selection:
+        return False
+    _, targets, stamps = previous
+    variable = FIELD_TYPES[key].variable
+    for offset in range((last-first).days + 1):
+        day = first + timedelta(days=offset)
+        path = service.SOURCE / key / service.daily_name(variable, day)
+        if day not in stamps or not path.is_file():
+            return False
+        levels = present_layers(path, service.source_version(path), variable, stamps[day], targets)
+        if any(not np.isclose(levels, z, atol=1e-4, rtol=0).any() for z in targets):
+            return False
+    return True
+
+
 def synchronize(config, requested=None, stopping=lambda: False):
     today = datetime.now(UTC).date()
     if requested and requested > today:
@@ -171,6 +206,10 @@ def synchronize(config, requested=None, stopping=lambda: False):
                 return
             variable = FIELD_TYPES[key].variable
             try:
+                source_only = requested is None and not config.sync_forecasts
+                selection = (service.SOURCE, remote_id, first, last, config.model_dump_json(include={"depths_m"}))
+                if source_only and sources_complete(key, selection, first, last):
+                    continue
                 with copernicusmarine.open_dataset(
                     dataset_id=remote_id, variables=[variable], username=config.username,
                     password=config.password.get_secret_value(), start_datetime=first.isoformat(),
@@ -185,6 +224,12 @@ def synchronize(config, requested=None, stopping=lambda: False):
                         continue
                     log.info("Sync %s native depths (m): %s", key, targets)
                     days = [first+timedelta(days=i) for i in range((last-first).days+1)]
+                    if source_only:
+                        stamps = remote.time.values
+                        dates = stamps.astype("datetime64[D]")
+                        verified = {day: stamps[dates == np.datetime64(day)][0] for day in days
+                                    if np.count_nonzero(dates == np.datetime64(day)) == 1}
+                        _source_checks[key] = selection, tuple(targets), verified
                     for day in sorted(days, key=lambda d: (d < today, abs(d-today))):
                         if stopping() or datetime.now(UTC).date() != today:
                             return

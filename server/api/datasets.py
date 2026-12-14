@@ -199,15 +199,15 @@ def manifest(request: Request, field: Field,
                  description="EPSG:4326 view resolution in degrees per CSS pixel")],
              previous_scale: Annotated[float | None, Query(gt=0, allow_inf_nan=False,
                  description="View resolution when the last change of sampling level was accepted")] = None,
+             max_native_blocks: Annotated[int | None, Query(ge=1,
+                 description="Optional native block budget for playback previews")] = None,
              bbox: str = "-180,-90,180,90") -> ApiResponse[dict]:
     grid = field.grid
-    factor = grid.sampling_factor(degrees_per_pixel, previous_scale)
+    factor, blocks = grid.select_blocks(parse_bbox(bbox), degrees_per_pixel, previous_scale, max_native_blocks)
     time = grid.times[field.time_index]
     params = dict(dataset_id=grid.dataset_id, version=grid.version, variable=grid.variable,
                   time=time, depth_index=field.depth_index, factor=factor)
     base = request.url_for("field_block").path
-    bounds = parse_bbox(bbox)
-    blocks = list(grid.blocks(factor, bounds))
     for block in blocks:
         query = urlencode(dict(params, row=block["block_row"], col=block["block_col"]))
         block["url"] = f"{base}?{query}"
@@ -216,20 +216,39 @@ def manifest(request: Request, field: Field,
                         blocks=blocks))
 
 
+def accepts_gzip(header):
+    preferences = {}
+    for item in header.lower().split(","):
+        name, _, params = item.partition(";")
+        quality = 1.0
+        if params:
+            key, _, value = params.partition("=")
+            try:
+                quality = float(value) if key.strip() == "q" else 0
+            except ValueError:
+                quality = 0
+        preferences[name.strip()] = quality
+    return 0 < preferences.get("gzip", preferences.get("*", 0)) <= 1
+
+
 @router.get("/field/block", response_class=Response,
             responses={200: {"content": {"application/octet-stream": {
                 "schema": {"type": "string", "format": "binary"}}}}})
-def field_block(field: Field, row: Annotated[int, Query(ge=0)],
+def field_block(request: Request, field: Field, row: Annotated[int, Query(ge=0)],
                 col: Annotated[int, Query(ge=0)], factor: int) -> Response:
     if factor not in service.FACTORS:
         raise HTTPException(422, "Invalid block sampling factor.")
+    compressed = accepts_gzip(",".join(request.headers.getlist("accept-encoding")))
     try:
-        data = service.block_bytes(field.grid, field.time_index, field.depth_index, factor, row, col)
+        data = service.block_bytes(field.grid, field.time_index, field.depth_index, factor, row, col,
+                                   compressed=compressed)
     except IndexError:
         raise HTTPException(404, "Block outside grid.") from None
     except service.SourceChanged:
         raise HTTPException(409, "Dataset changed. Refresh metadata.") from None
     except OSError:
         raise HTTPException(503, "Field data is unavailable.") from None
-    return Response(data, media_type="application/octet-stream",
-                    headers={"Cache-Control": "private, max-age=31536000, immutable"})
+    headers = {"Cache-Control": "private, max-age=31536000, immutable", "Vary": "Accept-Encoding"}
+    if compressed:
+        headers["Content-Encoding"] = "gzip"
+    return Response(data, media_type="application/octet-stream", headers=headers)

@@ -1,10 +1,10 @@
 """Read a single native cell across published days and independent forecast batches."""
 
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 import logging
 
 import numpy as np
-import xarray as xr
 
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
@@ -25,38 +25,58 @@ def cell_at(lon, lat):
                       bbox=[west[x], south[y], west[x+1], south[y+1]], factor=1)
 
 
+@lru_cache(maxsize=256)
+def forecast_info(path, version, variable, day):
+    with service.open_field(path) as ds:
+        field = service.validate_field(ds, variable)
+        if not is_published_forecast(ds, field, day):
+            return None
+        available = datetime.fromisoformat(ds.attrs["available_at"])
+        run = ds.attrs.get("run_time")
+        if available.tzinfo is None:
+            return None
+        if run:
+            issued = datetime.fromisoformat(run)
+            if issued.tzinfo is None or issued > available:
+                return None
+        return (field.time.values, field.depth.values, field.attrs.get("units"),
+                service.direct_layout(ds, field), available, run)
+
+
 def day_value(folder, day, variable, x, y, depth, cutoff=None):
     path = folder / service.daily_name(variable, day)
     if not path.is_file():
         return None
     try:
-        with service.IO_LOCK, xr.open_dataset(path, engine="netcdf4", cache=False) as ds:
-            field = service.validate_field(ds, variable)
-            if cutoff is not None:
-                if not is_published_forecast(ds, field, day):
-                    return None
-                available = datetime.fromisoformat(ds.attrs["available_at"])
-                if available.tzinfo is None or available > cutoff:
-                    return None
-            times = field.time.values
-            if np.any(times.astype("datetime64[D]") != np.datetime64(day)):
+        version = service.source_version(path)
+        if cutoff is None:
+            grid = service.prepare(path, version)
+            times = np.array([np.datetime64(t[:-1]) for t in grid.times])
+            levels, units, direct, run = grid.depths, grid.units, grid.direct, None
+        else:
+            info = forecast_info(path, version, variable, day)
+            if info is None:
                 return None
-            if len(times) != 1:
-                field = field.sel(time=[np.datetime64(day)])
-            layers = np.flatnonzero(np.isclose(field.depth.values, depth, atol=1e-4, rtol=0))
-            units = field.attrs.get("units") or None
-            run = ds.attrs.get("run_time") if cutoff else None
-            if run:
-                issued = datetime.fromisoformat(run)
-                if issued.tzinfo is None or issued > available:
-                    return None
-            value = None
-            if len(layers) == 1:
-                sample = float(field.isel(time=0, depth=int(layers[0]), longitude=x, latitude=y).values)
-                if np.isfinite(sample):
-                    value = sample
-            return value, units, run
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            times, levels, units, direct, available, run = info
+            if available > cutoff:
+                return None
+        if len(times) == 1:
+            t = 0
+        else:
+            matches = np.flatnonzero(times == np.datetime64(day))
+            if len(matches) != 1:
+                return None
+            t = int(matches[0])
+        layers = np.flatnonzero(np.isclose(levels, depth, atol=1e-4, rtol=0))
+        value = None
+        if len(layers) == 1:
+            sample = float(service.read_cells(path, variable, direct, t, int(layers[0]), y, x))
+            if np.isfinite(sample):
+                value = sample
+        if version != service.source_version(path):
+            return None
+        return value, units or None, run
+    except (service.SourceChanged, OSError, ValueError, KeyError, TypeError, RuntimeError):
         logging.getLogger(__name__).warning("Unavailable point data: %s", path)
         return None
 

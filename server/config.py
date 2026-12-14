@@ -24,6 +24,18 @@ class ServerSettings(ConfigSection):
     port: int = Field(strict=True, ge=1, le=65535)
 
 
+class CacheSettings(ConfigSection):
+    min_mib: int = Field(strict=True, ge=0)
+    max_mib: int = Field(strict=True, ge=0)
+    idle_seconds: int = Field(strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def check_capacity(self):
+        if self.min_mib > self.max_mib:
+            raise ValueError("cache.min_mib must not exceed cache.max_mib")
+        return self
+
+
 class DatabaseSettings(ConfigSection):
     host: str
     port: int = Field(strict=True, ge=1, le=65535)
@@ -73,6 +85,7 @@ class CopernicusSettings(ConfigSection):
 
 class Settings(ConfigSection):
     server: ServerSettings
+    cache: CacheSettings
     database: DatabaseSettings
     assistant: AssistantSettings
     copernicus: CopernicusSettings

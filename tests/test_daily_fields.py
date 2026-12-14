@@ -59,6 +59,7 @@ class DailyFieldTests(unittest.TestCase):
               patch.object(service, "GLOBAL_LON", np.array([0., 1.])),
               patch.dict(pipeline._seen_inputs, clear=True),
               patch("server.main.startup_settings", return_value=SimpleNamespace(
+                  cache=SimpleNamespace(min_mib=0, max_mib=1, idle_seconds=1),
                   copernicus=SimpleNamespace(auto_sync=False))),
               patch("sqlalchemy.engine.Engine.connect", side_effect=AssertionError("Unexpected DB access")),
               patch.object(pipeline, "preprocess", wraps=pipeline.preprocess) as process_file):
@@ -123,7 +124,7 @@ class DailyFieldTests(unittest.TestCase):
             third.to_netcdf(single)
             with self.assertRaisesRegex(ValueError, "global"):
                 validate_upload(source, folder.name)
-            with (patch.object(service, "SOURCE", root), patch.object(service, "CACHE", root / "derived"),
+            with (patch.object(service, "SOURCE", root),
                   patch.object(service, "GLOBAL_LAT", np.array([0, 1])),
                   patch.object(service, "GLOBAL_LON", np.array([0, 1]))):
                 days = preprocess(source, folder.name)

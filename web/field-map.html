@@ -14,7 +14,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 278px;gap:16px;padding:0 3
 .panel,aside{background:#fff;border:1px solid #ccd7d5;border-radius:12px;overflow:hidden}
 .bar{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:12px 16px;font-size:13px}
 .frame{position:relative;height:clamp(390px,64vh,760px);background:#dde5df}
-#map,#raster{position:absolute;inset:0;width:100%;height:100%}#raster{pointer-events:none}
+#map,#gpu,#raster{position:absolute;inset:0;width:100%;height:100%}#gpu,#raster{pointer-events:none}
 .ol-control{z-index:2}.ol-zoom{top:12px;left:12px}
 .frame{overflow:hidden}#pointMarker{position:absolute;pointer-events:none;width:14px;height:14px;border:3px solid white;border-radius:50%;background:#172e3e;box-shadow:0 0 0 2px #172e3e;transform:translate(-50%,-50%)}
 #seriesPanel{padding:14px 16px;border-top:1px solid #ccd7d5}#seriesPanel header{padding:0;gap:10px}#seriesStatus{font-size:14px}
@@ -36,7 +36,7 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
 <main>
 <section class="panel" aria-label="海洋温盐地图">
   <div class="bar"><strong id="layer">当前图层</strong><span id="message" role="status">正在读取全球网格…</span></div>
-  <div class="frame"><div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放"></div><canvas id="raster"></canvas><span id="pointMarker" hidden></span></div>
+  <div class="frame"><div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放"></div><canvas id="gpu" hidden></canvas><canvas id="raster"></canvas><span id="pointMarker" hidden></span></div>
   <div class="timeline">
     <header><label for="timeline">时间轴 · UTC</label><output id="frameTime" for="timeline"></output>
       <button type="button" id="play" disabled>播放</button></header>
@@ -128,7 +128,8 @@ let cachedBytes = 0;
 const limit = 48 * 1024 * 1024;
 const canvas = el('raster'), ctx = canvas.getContext('2d');
 let times=[], depthMetres, position=0, playing=false, timelineMode=false, clockFrame=0;
-let timeRequest, seekTimer, blend=null;
+let timeRequest, seekTimer, viewTimer, blend=null;
+let previewBudget;
 const timeFrames=new Map();
 
 el('upload').onsubmit=async event=>{
@@ -267,37 +268,184 @@ function sample(tile,col,row) {
 function redraw() {
   if (!frame && map) frame=requestAnimationFrame(()=>{frame=0;paint();});
 }
-function paint() {
-  if(!colorTable)return;
-  const [w,h]=map.getSize(), [west,south,east,north]=mapExtent();
-  if (!w || !h) return;
-  if (canvas.width!==w || canvas.height!==h) {canvas.width=w;canvas.height=h;}
-  const image=ctx.createImageData(w,h), pixels=new Uint32Array(image.data.buffer);
-  const colors=new Uint32Array(colorTable.buffer), size=meta.block_size;
-  const columns=Int32Array.from({length:w},(_,x)=>column(west+(x+0.5)*(east-west)/w));
-  const blockCols=columns.map(col=>Math.floor(col/size));
-  for(let y=0;y<h;y++) {
-    const row=cell(meta.latitude_edges,north-(y+0.5)*(north-south)/h,false);
-    if(row<0) continue;
-    const blockRow=Math.floor(row/size);
-    let lastBlockCol=-1, tile, next;
-    for(let x=0;x<w;x++) {
-      const col=columns[x];
-      if(col<0) continue;
-      if(blockCols[x]!==lastBlockCol){
-        lastBlockCol=blockCols[x];
-        tile=coveringTile(blockRow,lastBlockCol);
-        next=blend?.weight?frameTile(blend.right,blockRow,lastBlockCol):null;
+// Both renderers use the same pixel-centre lookup, including the partial polar
+// row and the longitude seam. A run spans exactly one native block on an axis.
+let axes, imageBuffer, gpu, lastGrid;
+function pixelAxes(w,h,west,south,east,north){
+  const key=[w,h,west,south,east,north,meta.version].join('/');
+  if(axes?.key===key)return axes;
+  const cols=Int32Array.from({length:w},(_,x)=>column(west+(x+.5)*(east-west)/w));
+  const rows=Int32Array.from({length:h},(_,y)=>cell(meta.latitude_edges,north-(y+.5)*(north-south)/h,false));
+  function runs(indices){
+    const result=[];
+    for(let start=0,end;start<indices.length;start=end){
+      const block=Math.floor(indices[start]/meta.block_size);
+      end=start+1;
+      while(end<indices.length && Math.floor(indices[end]/meta.block_size)===block)end++;
+      if(block>=0)result.push({start,end,block});
+    }
+    return result;
+  }
+  axes={key,cols,rows,xRuns:runs(cols),yRuns:runs(rows)};
+  return axes;
+}
+
+function makeRenderer(surface){
+  const gl=surface.getContext('webgl2',{alpha:true,antialias:false,premultipliedAlpha:false,depth:false});
+  if(!gl)return null;
+  const program=gl.createProgram();
+  function shader(type,source){
+    const obj=gl.createShader(type);
+    gl.shaderSource(obj,source);gl.compileShader(obj);
+    if(!gl.getShaderParameter(obj,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(obj));
+    gl.attachShader(program,obj);gl.deleteShader(obj);
+  }
+  shader(gl.VERTEX_SHADER,`#version 300 es
+    void main(){
+      vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+      gl_Position=vec4(p*2.-1.,0.,1.);
+    }`);
+  shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    precision highp int;
+    uniform highp isampler2D columns, rows;
+    uniform highp usampler2D firstField, secondField;
+    uniform highp sampler2D palette;
+    uniform ivec2 origin;
+    uniform int factor;
+    uniform float fraction, low, high;
+    out vec4 color;
+    void main(){
+      ivec2 pixel=ivec2(gl_FragCoord.xy);
+      int y=textureSize(rows,0).x-1-pixel.y;
+      ivec2 source=ivec2(texelFetch(columns,ivec2(pixel.x,0),0).r,
+                          texelFetch(rows,ivec2(y,0),0).r);
+      ivec2 coord=(source-origin)/factor;
+      // Preserve NaN masks even on GPUs that canonicalize floating texture samples.
+      uint bits=texelFetch(firstField,coord,0).r;
+      if((bits & 0x7f800000u)==0x7f800000u)discard;
+      float v=uintBitsToFloat(bits);
+      if(fraction>0.){
+        uint other=texelFetch(secondField,coord,0).r;
+        if((other & 0x7f800000u)==0x7f800000u)discard;
+        v=mix(v,uintBitsToFloat(other),fraction);
       }
-      if(!tile) continue;
-      const v=fieldValue(tile,next,col,row);
-      if(Number.isFinite(v)) {
+      int n=textureSize(palette,0).x;
+      int bin=min(n-1,int(clamp((v-low)/(high-low),0.,1.)*float(n)));
+      color=texelFetch(palette,ivec2(bin,0),0);
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const uniform=name=>gl.getUniformLocation(program,name);
+  const u=Object.fromEntries(['origin','factor','fraction','low','high'].map(k=>[k,uniform(k)]));
+  ['columns','rows','palette','firstField','secondField'].forEach((k,i)=>gl.uniform1i(uniform(k),i));
+  gl.disable(gl.DITHER);
+  const max=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const textures=new Map();
+  let lastAxes,lastPalette;
+  function bind(unit,handle){
+    gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,handle);
+  }
+  function texture(unit){
+    const handle=gl.createTexture();
+    bind(unit,handle);
+    for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])
+      gl.texParameteri(gl.TEXTURE_2D,filter,gl.NEAREST);
+    return handle;
+  }
+  const axisTextures=[texture(0),texture(1)], palette=texture(2);
+  function field(unit,tile){
+    if(textures.has(tile))bind(unit,textures.get(tile));
+    else{
+      textures.set(tile,texture(unit));
+      const bits=new Uint32Array(tile.values.buffer,tile.values.byteOffset,tile.values.length);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.R32UI,tile.width,tile.height,0,gl.RED_INTEGER,gl.UNSIGNED_INT,bits);
+    }
+  }
+  return (w,h,lookup)=>{
+    if(gl.isContextLost() || Math.max(w,h)>max || Math.fround(minimum)>=Math.fround(maximum))return false;
+    if(surface.width!==w || surface.height!==h){surface.width=w;surface.height=h;}
+    gl.viewport(0,0,w,h);
+    gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+    if(lastAxes!==lookup){
+      [lookup.cols,lookup.rows].forEach((indices,i)=>{
+        bind(i,axisTextures[i]);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.R32I,indices.length,1,0,gl.RED_INTEGER,gl.INT,indices);
+      });
+      lastAxes=lookup;
+    }
+    if(lastPalette!==colorTable){
+      bind(2,palette);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,colorTable.length/4,1,0,gl.RGBA,gl.UNSIGNED_BYTE,colorTable);
+      lastPalette=colorTable;
+    }
+    const visible=new Set();
+    gl.uniform1f(u.low,minimum);gl.uniform1f(u.high,maximum);
+    gl.uniform1f(u.fraction,blend?.weight||0);
+    gl.enable(gl.SCISSOR_TEST);
+    for(const y of lookup.yRuns)for(const x of lookup.xRuns){
+      const a=coveringTile(y.block,x.block);
+      const b=blend?.weight?frameTile(blend.right,y.block,x.block):a;
+      if(!a||!b||a.factor!==b.factor)continue;
+      visible.add(a);visible.add(b);
+      field(3,a);field(4,b);
+      gl.uniform2i(u.origin,a.source_col_start,a.source_row_start);
+      gl.uniform1i(u.factor,a.factor);
+      gl.scissor(x.start,h-y.end,x.end-x.start,y.end-y.start);
+      gl.drawArrays(gl.TRIANGLES,0,3);
+    }
+    for(const [tile,handle] of textures)if(!visible.has(tile)){
+      gl.deleteTexture(handle);textures.delete(tile);
+    }
+    return gl.getError()===gl.NO_ERROR;
+  };
+}
+const surface=el('gpu');
+function enableGPU(){
+  try{gpu=makeRenderer(surface);}
+  catch(error){gpu=null;console.warn('WebGL2 初始化失败，使用 Canvas 2D',error);}
+}
+surface.addEventListener('webglcontextlost',event=>{event.preventDefault();gpu=null;redraw();});
+surface.addEventListener('webglcontextrestored',()=>{enableGPU();redraw();});
+enableGPU();
+
+function paintCPU(w,h,lookup){
+  if(!imageBuffer || imageBuffer.width!==w || imageBuffer.height!==h)
+    imageBuffer=ctx.createImageData(w,h);
+  const pixels=new Uint32Array(imageBuffer.data.buffer), colors=new Uint32Array(colorTable.buffer);
+  pixels.fill(0);
+  for(const y of lookup.yRuns)for(const x of lookup.xRuns){
+    const tile=coveringTile(y.block,x.block);
+    if(!tile)continue;
+    const next=blend?.weight?frameTile(blend.right,y.block,x.block):null;
+    for(let j=y.start;j<y.end;j++)for(let i=x.start;i<x.end;i++){
+      const v=fieldValue(tile,next,lookup.cols[i],lookup.rows[j]);
+      if(Number.isFinite(v)){
         const bin=Math.floor((v-minimum)/(maximum-minimum)*colors.length);
-        pixels[y*w+x]=colors[Math.max(0,Math.min(colors.length-1,bin))];
+        pixels[j*w+i]=colors[Math.max(0,Math.min(colors.length-1,bin))];
       }
     }
   }
-  ctx.putImageData(image,0,0);
+  ctx.putImageData(imageBuffer,0,0);
+}
+function paint() {
+  if(!colorTable)return;
+  const [w,h]=map.getSize(), [west,south,east,north]=mapExtent();
+  if(!w || !h)return;
+  if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
+  const lookup=pixelAxes(w,h,west,south,east,north);
+  const rendered=gpu?.(w,h,lookup);
+  surface.hidden=!rendered;
+  const gridKey=lookup.key+'/'+el('lines').checked;
+  if(rendered){
+    if(lastGrid===gridKey){showProbe();return;}
+    ctx.clearRect(0,0,w,h);
+    lastGrid=gridKey;
+  }else{
+    lastGrid=null;
+    paintCPU(w,h,lookup);
+  }
   if(el('lines').checked) {
     const dx=(east-west)/w, dy=(north-south)/h;
     const step=[0.1,0.5,1,5,10,30,60].find(s=>s/dx>=70) || 60;
@@ -333,6 +481,7 @@ function clearTiles() {
   samplingOrder=[];previousScale=undefined;redraw();
 }
 async function loadView() {
+  clearTimeout(viewTimer);
   if(timelineMode){timeFrames.clear();return startTime(position,playing);}
   active?.abort();
   const controller = new AbortController();active=controller;
@@ -379,7 +528,7 @@ async function loadView() {
       if(cachedBytes<=limit)break;
       if(!visible.has(k)){tiles.delete(k);cachedBytes-=b.values.byteLength;}
     }
-    el('message').textContent=blocks.length?'已就绪 · '+blocks.length+' 块 · 本次 '+(bytes/1048576).toFixed(2)+' MiB':'视野内无数据';
+    el('message').textContent=blocks.length?'已就绪 · '+blocks.length+' 块 · 解码后 '+(bytes/1048576).toFixed(2)+' MiB':'视野内无数据';
   } catch(error) {
     if(seq===generation && !signal.aborted){controller.abort();el('message').textContent=error.message;}
   }
@@ -407,6 +556,7 @@ async function timeFrame(index,signal){
     const params=new URLSearchParams({dataset_id:dataset,version:m.version,variable:m.variable,
       time,depth_index:depthIndex,bbox:bbox.join(','),degrees_per_pixel:view.getResolution()});
     if(previousScale!==undefined)params.set('previous_scale',previousScale);
+    if(previewBudget)params.set('max_native_blocks',previewBudget);
     const {factor,blocks}=await request(API+'/field?'+params,signal);
     field.factor=factor;
     let cursor=0;
@@ -462,6 +612,17 @@ function displayTime(left,right,index,weight){
 // The clock advances only after both endpoint frames are ready.
 async function startTime(cursor,autoplay){
   stopClock();
+  clearTimeout(viewTimer);
+  // Fix the level budget for the whole animation. Restore full detail on seek/pause.
+  const budget=autoplay?32:undefined;
+  if(budget!==previewBudget){
+    for(const [index,field] of timeFrames){
+      // Keep native frames that already fit the preview budget.
+      if(budget ? field.factor===1 && field.tiles.size>budget : field.factor===3)
+        timeFrames.delete(index);
+    }
+  }
+  previewBudget=budget;
   if(!timelineMode){clearTiles();timelineMode=true;}
   position=cursor;
   playing=autoplay;
@@ -474,6 +635,7 @@ async function startTime(cursor,autoplay){
     signal.throwIfAborted();
     if(offset===0)displayTime(left,null,index,0);
     if(index===times.length-1 || (!autoplay && !offset)){
+      if(autoplay && left.factor>1 && view.getResolution()<11/60)return startTime(index,false);
       stopClock();el('message').textContent='已就绪';return;
     }
     const right=prefetched?await prefetched:await timeFrame(index+1,signal);
@@ -636,8 +798,15 @@ async function init(){
     view.setZoom(prefs.zoom);view.setCenter(prefs.center);
   }
   map.on('postrender',()=>{redraw();positionMarker();});
-  map.on('moveend',()=>{savePrefs();loadView();});
-  map.on('change:size',()=>{if(map.getSize()?.every(n=>n>0))loadView();});
+  function scheduleView(){
+    active?.abort();
+    timeRequest?.abort();
+    timeFrames.clear();
+    clearTimeout(viewTimer);
+    viewTimer=setTimeout(loadView,90);
+  }
+  map.on('moveend',()=>{savePrefs();scheduleView();});
+  map.on('change:size',()=>{if(map.getSize()?.every(n=>n>0))scheduleView();});
   map.on('pointermove',e=>{hover=e.coordinate;showProbe();});
   map.on('singleclick',e=>{pinned=e.coordinate;hover=e.coordinate;savePrefs();loadPoint();});
   el('clearPoint').onclick=()=>{pinned=null;savePrefs();loadPoint();};
@@ -649,6 +818,7 @@ async function init(){
   };
   slider.oninput=()=>{
     stopClock();
+    clearTimeout(viewTimer);
     position=Math.round(slider.valueAsNumber);
     el('message').textContent='定位到 '+utcLabel(Date.parse(times[position]));
     seekTimer=setTimeout(()=>startTime(position,false),65);
@@ -663,7 +833,7 @@ async function init(){
     location.reload();
   };
   if(Array.isArray(prefs.point)&&prefs.point.length===2&&prefs.point.every(Number.isFinite))pinned=prefs.point;
-  window.addEventListener('pagehide',()=>{stopClock();timeFrames.clear();clearTiles();pointRequest?.abort();});
+  window.addEventListener('pagehide',()=>{clearTimeout(viewTimer);stopClock();timeFrames.clear();clearTiles();pointRequest?.abort();});
   window.addEventListener('pageshow',e=>{if(e.persisted){loadView();loadPoint();}});
   await Promise.all([setColors(),loadView(),loadPoint()]);
 }

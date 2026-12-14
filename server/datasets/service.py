@@ -1,28 +1,31 @@
 """Discover daily CMEMS fields and serve north-first numeric grids."""
 
+from contextlib import contextmanager
+import gzip
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from math import ceil
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
+from time import monotonic
 from threading import RLock
 
+import h5py
 import numpy as np
 import xarray as xr
 
+from server.datasets.cache import BlockCache
 from server.datasets.field_types import FIELD_TYPES
 
 
 DATA = Path(__file__).resolve().parents[2] / "data"
 RAW = DATA / "raw"
 SOURCE = DATA / "source"
-CACHE = DATA / "derived"
 DAY_SUFFIX = re.compile(r"_(\d{4}_\d{2}_\d{2})\.nc$")
 OVERVIEW_FACTOR = 3
 FACTORS = (1, OVERVIEW_FACTOR)
 BLOCK = 256
-# netCDF4/HDF5 reads must not overlap across FastAPI worker threads.
+# Serialize calls to the netCDF4 library. Published HDF5 reads use h5py.
 IO_LOCK = RLock()
 
 
@@ -36,12 +39,11 @@ def daily_files(dataset_id):
 
 def available_files(dataset_id):
     for path in daily_files(dataset_id):
-        with IO_LOCK:
-            try:
-                version = source_version(path)
-                stamps = file_times(path, version)
-            except (KeyError, TypeError, ValueError, OSError):
-                continue
+        try:
+            version = source_version(path)
+            stamps = file_times(path, version)
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
         yield path, version, stamps
 
 
@@ -53,13 +55,7 @@ def source_version(path):
 
 @lru_cache(maxsize=4096)
 def file_times(path, version):
-    with xr.open_dataset(path, engine="netcdf4") as ds:
-        field = validate_field(ds, FIELD_TYPES[path.parent.name].variable)
-        times = tuple(np.datetime_as_string(t, unit="s") + "Z" for t in field.time.values)
-    day = DAY_SUFFIX.search(path.name)[1].replace("_", "-")
-    if not times or any(t[:10] != day for t in times) or len(set(times)) != len(times):
-        raise ValueError(f"Time coordinate conflicts with daily filename: {path.name}")
-    return times
+    return tuple(prepare(path, version).times)
 
 
 def boundaries(centers: np.ndarray) -> np.ndarray:
@@ -79,6 +75,7 @@ class Grid:
     path: Path | None = None
     available_times: tuple = ()
     selected_time: str = ""
+    direct: bool = False
 
     @property
     def dataset_id(self):
@@ -112,6 +109,14 @@ class Grid:
             threshold = nominal * (9 if previous_scale >= nominal else 11) / 10
         return OVERVIEW_FACTOR if degrees_per_pixel >= threshold else 1
 
+    def select_blocks(self, bbox, degrees_per_pixel, previous_scale, max_native_blocks=None):
+        factor = self.sampling_factor(degrees_per_pixel, previous_scale)
+        blocks = list(self.blocks(factor, bbox))
+        if factor == 1 and max_native_blocks is not None and len(blocks) > max_native_blocks:
+            factor = OVERVIEW_FACTOR
+            blocks = list(self.blocks(factor, bbox))
+        return factor, blocks
+
     def block(self, factor, row, col):
         height, width = self.shape
         y, x = row * BLOCK * factor, col * BLOCK * factor
@@ -136,13 +141,6 @@ class Grid:
                     w + shift < east and e + shift > west for shift in (-360, 0, 360)
                 ):
                     yield block
-
-
-def read_window(field, t, z, start, stop, left, right):
-    height = field.sizes["latitude"]
-    window = field.isel(time=t, depth=z, latitude=slice(height-stop, height-start),
-                        longitude=slice(left, right))
-    return window.transpose("latitude", "longitude").values[::-1]
 
 
 def ordered_field(ds, variable):
@@ -192,100 +190,160 @@ def validate_field(ds, variable):
     return field
 
 
-def overview_path(grid, t, z, factor):
-    return CACHE / grid.dataset_id / grid.version / f"{grid.variable}-{t}-{z}-{factor}.npy"
-
-
-def write_overview(field, grid, t, z, factor):
-    path = overview_path(grid, t, z, factor)
-    if path.is_file():
-        return
-    height, width = grid.shape
-    lat_weight = -np.diff(np.sin(np.deg2rad(grid.lat)))
-    lon_weight = np.diff(np.deg2rad(grid.lon))
-    columns = np.arange(0, width, factor)
-    output = np.full((ceil(height/factor), len(columns)), np.nan, dtype="<f4")
-    # Each band ends on an aggregation boundary, including the last partial group.
-    for start in range(0, height, 64 * factor):
-        stop = min(start + 64 * factor, height)
-        values = read_window(field, t, z, start, stop, 0, width)
-        weights = lat_weight[start:stop, None] * lon_weight
-        valid = np.isfinite(values)
-        rows = np.arange(0, stop-start, factor)
-
-        def group_sum(array):
-            return np.add.reduceat(np.add.reduceat(array, columns, axis=1), rows, axis=0)
-
-        numerator = group_sum(np.where(valid, values, 0) * weights)
-        denominator = group_sum(np.where(valid, weights, 0))
-        target = output[start//factor:start//factor+len(rows)]
-        np.divide(numerator, denominator, out=target, where=denominator > 0)
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = NamedTemporaryFile(dir=path.parent, delete=False)
-    staging_path = Path(temporary.name)
-    try:
-        with temporary:
-            np.save(temporary, output, allow_pickle=False)
-        staging_path.replace(path)
-    finally:
-        staging_path.unlink(missing_ok=True)
-
-
 class SourceChanged(Exception):
     pass
 
 
+# Separate from the NetCDF4 writer lock. Only the final rename must wait for
+# a published HDF5 reader on Windows. No handles survive a request.
+PUBLISH_LOCK = RLock()
+BLOCKS = BlockCache(0, 0, 60)
+
+
+@contextmanager
+def open_field(path):
+    """Use h5netcdf for published NetCDF4 files; retain classic NC support."""
+    with PUBLISH_LOCK:
+        if h5py.is_hdf5(path):
+            with xr.open_dataset(path, engine="h5netcdf", cache=False) as ds:
+                yield ds
+            return
+    with IO_LOCK, xr.open_dataset(path, engine="netcdf4", cache=False) as ds:
+        yield ds
+
+
 @lru_cache(maxsize=32)
 def prepare(path, version):
-    with xr.open_dataset(path, engine="netcdf4", cache=False) as ds:
+    with open_field(path) as ds:
         variable = FIELD_TYPES[path.parent.name].variable
-        field = ordered_field(ds, variable)
+        field = validate_field(ds, variable)
         lon = boundaries(field.longitude.values)
         if np.isclose(lon[-1] - lon[0], 360):
             lon[-1] = lon[0] + 360
         lat = boundaries(field.latitude.values)[::-1].clip(-90, 90)
-        grid = Grid(version, [np.datetime_as_string(t, unit="s") + "Z" for t in ds.time.values],
-                    field.depth.values.tolist(), field.attrs.get("units", ""), lon, lat, path)
+        times = [np.datetime_as_string(t, unit="s") + "Z" for t in field.time.values]
+        day = DAY_SUFFIX.search(path.name)[1].replace("_", "-")
+        if any(t[:10] != day for t in times):
+            raise ValueError(f"Time coordinate conflicts with daily filename: {path.name}")
+        grid = Grid(version, times, field.depth.values.tolist(), field.attrs.get("units", ""),
+                    lon, lat, path, direct=direct_layout(ds, field))
     if source_version(path) != version:
         raise SourceChanged
     return grid
 
 
+def direct_layout(ds, field):
+    """Only bypass CF decoding for the writer's canonical unpacked, NaN-filled layout."""
+    original = ds[field.name]
+    encoding = original.encoding
+    return (original.dims == ("time", "depth", "latitude", "longitude")
+            and np.dtype(encoding["dtype"]).kind == "f"
+            and encoding.get("_FillValue") is not None and np.isnan(encoding["_FillValue"])
+            and not {"scale_factor", "add_offset", "missing_value"}.intersection(encoding)
+            and encoding.get("chunksizes") is not None
+            and all(np.array_equal(original[k].values, field[k].values)
+                    for k in ("latitude", "longitude")))
+
+
+class Catalog:
+    def __init__(self):
+        self.lock = RLock()
+        self.index = {}
+        self.times = ()
+        self.checked = 0
+        self.modified = None
+
+    def lookup(self, dataset_id, time):
+        folder = SOURCE / dataset_id
+        with self.lock:
+            modified = folder.stat().st_mtime_ns
+            selected = time or (self.times[-1] if self.times else None)
+            cached = self.index.get(selected)
+            refresh = modified != self.modified or monotonic() - self.checked >= 5
+            if cached and not refresh:
+                try:
+                    refresh = source_version(cached[0]) != cached[1]
+                except FileNotFoundError:
+                    refresh = True
+            if refresh:
+                index = {}
+                days = set()
+                for path, version, stamps in available_files(dataset_id):
+                    day = DAY_SUFFIX.search(path.name)[1]
+                    if day in days:
+                        raise ValueError(f"Multiple files for {dataset_id} on {day}")
+                    days.add(day)
+                    for stamp in stamps:
+                        index[stamp] = (path, version)
+                self.index = index
+                self.times = tuple(sorted(index))
+                self.modified = modified
+                self.checked = monotonic()
+            if not self.times:
+                raise FileNotFoundError(f"No daily files for {dataset_id}")
+            selected = self.times[-1] if time is None else time
+            path, version = self.index[selected]
+            times = self.times
+        return replace(prepare(path, version), available_times=times, selected_time=selected)
+
+
+@lru_cache(maxsize=32)
+def catalog(folder):
+    return Catalog()
+
+
 def current_grid(dataset_id, time=None):
-    with IO_LOCK:
-        index = {}
-        days = set()
-        for path, version, stamps in available_files(dataset_id):
-            day = DAY_SUFFIX.search(path.name)[1]
-            if day in days:
-                raise ValueError(f"Multiple files for {dataset_id} on {day}")
-            days.add(day)
-            for stamp in stamps:
-                index[stamp] = (path, version)
-        if not index:
-            raise FileNotFoundError(f"No daily files for {dataset_id}")
-        times = tuple(sorted(index))
-        selected = times[-1] if time is None else time
-        return replace(prepare(*index[selected]), available_times=times, selected_time=selected)
+    return catalog(SOURCE / dataset_id).lookup(dataset_id, time)
 
 
-def block_bytes(grid, t, z, factor, row, col):
+def read_cells(path, variable, direct, t, z, rows, cols):
+    """Read south-first file coordinates without retaining a file descriptor."""
+    if direct:
+        with PUBLISH_LOCK, h5py.File(path, "r") as nc:
+            return nc[variable][t, z, rows, cols]
+    with open_field(path) as ds:
+        field = validate_field(ds, variable)
+        return field.isel(time=t, depth=z, latitude=rows, longitude=cols).values
+
+
+def weighted(values, grid, y, x, factor):
+    height, width = values.shape
+    lat_weight = -np.diff(np.sin(np.deg2rad(grid.lat[y:y+height+1])))
+    lon_weight = np.diff(np.deg2rad(grid.lon[x:x+width+1]))
+    weights = lat_weight[:, None] * lon_weight
+    valid = np.isfinite(values)
+    columns = np.arange(0, width, factor)
+    rows = np.arange(0, height, factor)
+
+    def group_sum(array):
+        return np.add.reduceat(np.add.reduceat(array, columns, axis=1), rows, axis=0)
+
+    numerator = group_sum(np.where(valid, values, 0) * weights)
+    denominator = group_sum(np.where(valid, weights, 0))
+    output = np.full(numerator.shape, np.nan, dtype="<f4")
+    np.divide(numerator, denominator, out=output, where=denominator > 0)
+    return output
+
+
+def block_bytes(grid, t, z, factor, row, col, *, compressed=False):
     block = grid.block(factor, row, col)
-    if factor == 1:
+    key = (grid.path, grid.version, t, z, factor, row, col)
+
+    def read():
         y, x = block["source_row_start"], block["source_col_start"]
-        with IO_LOCK, xr.open_dataset(grid.path, engine="netcdf4", cache=False) as ds:
-            values = read_window(ordered_field(ds, grid.variable), t, z, y, y+block["height"], x, x+block["width"])
-            if source_version(grid.path) != grid.version:
-                raise SourceChanged
-    else:
-        path = overview_path(grid, t, z, factor)
-        if not path.is_file():
-            with IO_LOCK, xr.open_dataset(grid.path, engine="netcdf4", cache=False) as ds:
-                if source_version(grid.path) != grid.version:
-                    raise SourceChanged
-                write_overview(ordered_field(ds, grid.variable), grid, t, z, factor)
-        layer = np.load(path, mmap_mode="r", allow_pickle=False)
-        y, x = row * BLOCK, col * BLOCK
-        values = layer[y:y+block["height"], x:x+block["width"]]
-    return np.ascontiguousarray(values, dtype="<f4").tobytes()
+        stop = grid.shape[0] - y
+        values = read_cells(grid.path, grid.variable, grid.direct, t, z,
+                            slice(stop - block["source_height"], stop),
+                            slice(x, x + block["source_width"]))[::-1]
+        if source_version(grid.path) != grid.version:
+            raise SourceChanged
+        if factor > 1:
+            values = weighted(values, grid, y, x, factor)
+        return np.ascontiguousarray(values, dtype="<f4").tobytes()
+
+    def encode():
+        return gzip.compress(BLOCKS.get(key, read), compresslevel=1, mtime=0)
+
+    if source_version(grid.path) != grid.version:
+        raise SourceChanged
+    return BLOCKS.get((*key, "gzip"), encode) if compressed else BLOCKS.get(key, read)

@@ -41,7 +41,8 @@ ocean-temp-salinity/
 │   │   │   ├── salinity.py        # 实用盐度
 │   │   │   ├── temperature.py     # 海水位温
 │   │   │   └── __init__.py        # 显式导入并注册各类型
-│   │   ├── service.py              # 全球网格校验、选层、空间切片与采样
+│   │   ├── service.py              # 全球网格校验、目录索引、空间切片与采样
+│   │   ├── cache.py                # 进程内数值块与 gzip 缓存
 │   │   ├── import_raw.py           # 本地 NC 导入命令
 │   │   ├── preprocess.py           # 按日拆分、同日补层与发布
 │   │   ├── forecast_storage.py     # 预报分类目录与批次定位
@@ -81,7 +82,7 @@ ocean-temp-salinity/
     ├── downloading/                # 上传请求独占的临时文件
     ├── raw/                        # 按温度、盐度分类的外部原件
     ├── source/                     # 通过全球网格校验、按 UTC 日发布的 NC
-    ├── derived/                    # 从已发布日文件生成的概览缓存
+    ├── derived/                    # 旧版概览目录，在线读取不再依赖
     └── forecasts/                  # 每个分类下按 <方法>/<UTC批次日期>/ 存放日文件
         ├── copernicusmarine/       # 官方预报，方法为 operational
         │   ├── global-temperature/
@@ -115,8 +116,11 @@ ocean-temp-salinity/
 
 ## 依赖与配置
 
-- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。新增直接依赖时更新 [requirements.txt](requirements.txt)。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
+- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。新增直接依赖时更新 [requirements.txt](requirements.txt)。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
 - 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。
+
+- 已发布的标准日文件通过 h5netcdf 校验坐标、通过 h5py 读取数值窗口。外部原件继续经过 netCDF4 解码和预处理。发布时在 `PUBLISH_LOCK` 下原子替换，成功后使源目录索引失效。不能持有发布锁等待写入锁。
+- 原生块、面积加权块及其 gzip 表示共用 `cache.max_mib` 的内存预算。缓存键包含文件路径、版本、时次、层、采样档和块坐标。禁止跨版本复用或缓存已打开的文件句柄。元数据索引、处理中间数组、并发响应和运行时对象另计。
 
 ## 文件操作
 

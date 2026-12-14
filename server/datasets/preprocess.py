@@ -153,7 +153,10 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False):
                         staged.append((staging, target))
         # If the multi-day input already has a final daily name, consume it last.
         for staging, target in sorted(staged, key=lambda pair: pair[1] == path):
-            staging.replace(target)
+            with service.PUBLISH_LOCK:
+                staging.replace(target)
+            if batch is None:
+                service.catalog.cache_clear()
     return targets
 
 

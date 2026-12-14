@@ -14,6 +14,8 @@ from fastapi.responses import FileResponse, RedirectResponse
 from server.api.errors import register_error_handlers
 from server.api.router import API_PREFIX, router
 from server.config import ConfigError, startup_settings
+from server.datasets import service
+from server.datasets.cache import BlockCache
 from server.datasets.forecast_storage import ensure_forecast_directories
 from server.datasets.preprocess import process_pending
 from server.datasets.sync import synchronize
@@ -23,9 +25,14 @@ try:
 except ConfigError as exc:
     raise SystemExit(str(exc)) from None
 
+
 @asynccontextmanager
 async def lifespan(app):
+    settings = startup_settings()
+    cache = settings.cache
+    service.BLOCKS = BlockCache(cache.min_mib << 20, cache.max_mib << 20, cache.idle_seconds)
     ensure_forecast_directories()
+
     async def process(one=False):
         try:
             await asyncio.to_thread(process_pending, one=one)
@@ -34,6 +41,7 @@ async def lifespan(app):
 
     await process()
     stop = asyncio.Event()
+
     async def idle_worker():
         while not stop.is_set():
             try:
@@ -42,8 +50,16 @@ async def lifespan(app):
                 if app.state.requests == 0 and monotonic() - app.state.last_request >= 5:
                     await process(one=True)
 
+    async def trim_cache():
+        while not stop.is_set():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=min(5, cache.idle_seconds))
+            except TimeoutError:
+                service.BLOCKS.trim()
+
+    trimmer = asyncio.create_task(trim_cache())
     worker = asyncio.create_task(idle_worker())
-    sync_config = startup_settings().copernicus
+    sync_config = settings.copernicus
     stopping = Event()
 
     async def sync_worker():
@@ -63,9 +79,11 @@ async def lifespan(app):
     finally:
         stopping.set()
         stop.set()
+        await trimmer
         await worker
         if sync_task is not None:
             await sync_task
+        service.BLOCKS.clear()
 
 
 app = FastAPI(
