@@ -206,6 +206,154 @@ curl.exe "$api/datasets/global-salinity/metadata"
 
 按清单中的 `url` 请求。客户端通过 `Accept-Encoding: gzip` 接受无损压缩，服务返回 `Content-Encoding: gzip`。省略该请求头或指定 `gzip;q=0` 时返回未压缩数据。两种响应均包含 `Vary: Accept-Encoding`。浏览器 `fetch().arrayBuffer()` 自动解压，命令行可用 `curl --compressed`。HTTP 200 解压后的正文为裸字节，无文件头，长度为 `width × height × 4`。局部输出格第 `r` 行、第 `c` 列的字节偏移为 `4 × (r × width + c)`。用小端 IEEE 754 Float32 解码，按行从北向南排列，NaN 代表缺测。压缩时不要使用传输层的 `Content-Length` 推断格点数。响应头为 `Cache-Control: private, max-age=31536000, immutable`，缓存应使用带版本、时次、深度与档位的完整 URL。
 
+## 预测批次（前后端对接）
+
+预测算法位于 `server/forecasting/`，三个模型：`persistence`（持续性基线）、`damped_trend`（阻尼趋势）、`ar1`（逐格一阶自回归）。预测结果作为**只读网格源**发布，与标准 CMEMS 日文件走相同的元数据 → 清单 → 分块链路。
+
+> **集成现状（重要）**：`/api/v1/forecast/runs` 系列接口由 `server/api/forecasts.py` 提供，当前 main 的 `server/api/router.py` 尚未挂载该路由，需补回后前端才能查询批次列表；批次详情仍可直接读 `run.json`。
+>
+> 另外 main 新增的 `server/datasets/forecast_storage.py` 期望预测文件位于 `data/forecasts/{copernicus|algorithm|model}/<dataset>/<method>/<date>/*.nc`，与本模块当前输出的 `data/forecasts/<run_id>/field.nc` 布局不同，接入点位时间序列前需要对齐目录规范或做一层转换。
+
+### 链路总览
+
+```
+NetCDF 源文件
+  │  forecasting/service.py :: load_history(path)
+  ▼
+FieldHistory (time, depth, lat 北→南, lon 西→东, float32, NaN=缺测)
+  │  persistence.predict() / damped_trend.predict() / ar1.predict()
+  ▼
+Forecast (horizon, depth, lat, lon)
+  │  forecasting/publish.py :: _write_field() + run.json
+  ▼
+data/forecasts/<run_id>/field.nc  +  run.json
+  │  api/datasets.py :: published_grid()  识别 run_id 不在 FIELD_TYPES 中
+  ▼
+/api/v1/datasets/{run_id}/metadata  →  与标准场同结构
+/api/v1/field?dataset_id={run_id}&... →  与标准场同结构
+```
+
+### 批次 ID 格式
+
+`fc-{variable}-{model}-{起报日期}-{发布时间}`，例：`fc-so-damped_trend-20261208-20261210T021156`。
+
+这个字符串同时作为 `run_id`、`dataset_id` 和 `version` 传入所有后续接口。同一起报日期可以反复生成不同时效或不同模型的批次，互不覆盖。
+
+### 发布命令（后端/算法侧）
+
+```powershell
+.\.venv\Scripts\python.exe -m server.forecasting.publish --nc data/raw/regional-so-2026-11-19-2026-12-08.nc --model damped_trend --horizon 3
+.\.venv\Scripts\python.exe -m server.forecasting.publish --nc data/raw/regional-so-2026-11-19-2026-12-08.nc --model damped_trend --horizon 3 --register
+```
+
+第一条只写 `data/forecasts/<run_id>/`，第二条额外登记 PostgreSQL 的 `forecast_runs` 表。**未登记数据库的批次前端一样能读**，接口以 `run.json` 为准。
+
+### run.json 结构
+
+前端可以直接 `GET /api/v1/forecast/runs/{run_id}` 拿到这份 JSON（路由挂载后），同时也作为文件落在批次目录里。关键字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `run_id` | string | 批次 ID，前端调用时的主键 |
+| `dataset_id` | string | 同 `run_id`，直接作为 `/datasets/{id}` 和 `/field` 的 `dataset_id` 参数 |
+| `variable` | string | `so` 或 `thetao` |
+| `model` | string | `persistence` / `damped_trend` / `ar1` |
+| `params` | object | 模型超参数，例如 `{"window":10,"phi":0.5,"smooth_cells":8}` |
+| `init_time` | string | 起报时刻（UTC），历史场的最后一个有效时次 |
+| `horizon` | integer | 预报时效天数 |
+| `times` | string[] | 各预报时效的有效时刻，长度 = `horizon`，依次为起报 + 1 至 + `horizon` 天 |
+| `depths_m` | number[] | 层深数组，下标即 `depth_index` |
+| `width` / `height` | integer | 网格列数、行数 |
+| `created_at` | string | 发布时间（ISO 8601） |
+| `metrics` | object | 按模型 → 时效（`"0"` 表示汇总）→ `{rmse, mae, bias, n, weight}` 的面积加权误差 |
+| `skill` | object | 相对持续性的技能分数，正数表示优于基线，`null` 表示不可比 |
+| `fallback_cells` | object | 按模型累计的 fallback 格点数，即模型拟合失败退回持续性的格点总数 |
+| `origins` | integer | 回测的起报点数量 |
+
+### 与标准场的差异（前端注意）
+
+| 维度 | 标准 CMEMS 日文件 | 预测批次 |
+| --- | --- | --- |
+| `available_factors` | `[1, 3]` | **固定 `[1]`**，不生成 3×3 概览 |
+| `times` 含义 | 该目录下所有日文件的有效时间 | 各预报时效的有效时间，**不包含初始场** |
+| `selected_time` 取最新时 | 最新发布日期 | `times[0]`（起报 + 1 天，第 1 个预报时效） |
+| `degrees_per_pixel` 行为 | 影响档位选择（factor 1 或 3） | **不影响档位**，只影响取块范围 |
+| `version` | 含 `daily1-` 前缀的不透明版本号 | 与 `run_id` 相同 |
+| 前端渲染 | 同上 | 同上，但可以结合 `run.json.metrics` 展示置信度 |
+
+### 前后端契约要点（按对接时容易踩坑的顺序排列）
+
+#### 1. 初始场不在预测输出里
+
+`forecast.values[0]` 是起报 + **1 天**的预测，不是起报当天的观测值。如果前端要画对比图（预测 vs 初始场），初始场需要从历史 CMEMS 日文件读取，使用相同的 `dataset_id`（`global-temperature` 或 `global-salinity`）并指定 `time=init_time`。
+
+#### 2. 纬度方向：元数据里北在前
+
+`metadata()` 返回的 `latitude_edges` 是**北 → 南递减**，块内字节按 `row_order=north_to_south` 排列，前端渲染 `row=0` 时对应最北那一行。**不要直接读取 field.nc**，publish 写盘时把纬度翻成了升序（内部实现），但通过 API 读出来已经统一成降序了。
+
+#### 3. NaN 代表缺测
+
+块内 float32 NaN 是合法值，前端渲染时必须跳过 NaN 格点，不要把缺测当 0 画出来。`dtype` 字段为 `"float32"`，`nodata` 为 `"NaN"` 字符串。
+
+#### 4. run_id 不能包含路径穿越
+
+`load_run()` 内部会检查 `Path(run_id).name != run_id`，含 `../` 的请求直接返回 `null`，不会落盘也不会报错。前端不需要自己处理，但调试时如果 404 要先确认 ID 格式是否干净。
+
+#### 5. fallback 格点不写入 field.nc
+
+模型拟合失败退回持续性的格点只在 `run.json` 的 `fallback_cells` 里以**汇总计数**形式出现，不单独写回 field.nc。如果未来前端需要画"哪些格点用了 fallback"的热图，需要后端扩展 publish.py 把 `fallback` 数组也写入 NetCDF。
+
+#### 6. field.nc 不参与 git 版本管理
+
+`data/forecasts/` 目录在 `.gitignore` 里，所有批次都是本地生成的运行时产物，前端演示环境需要后端先 `python -m server.forecasting.publish` 生成批次。
+
+### 前端对接示例
+
+```powershell
+$api = 'http://127.0.0.1:7891/api/v1'
+
+# 1. 拿到批次列表（需先挂载 forecast 路由）
+curl.exe "$api/forecast/runs"
+
+# 2. 批次详情（含指标和技能分数）
+curl.exe "$api/forecast/runs/fc-so-damped_trend-20261208-20261210T021156"
+
+# 3. 把 run_id 直接当 dataset_id 取元数据（times, depths_m, 坐标）
+curl.exe "$api/datasets/fc-so-damped_trend-20261208-20261210T021156/metadata"
+
+# 4. 取分块清单；注意 available_factors 固定只有 [1]
+curl.exe "$api/field?dataset_id=fc-so-damped_trend-20261208-20261210T021156&version=fc-so-damped_trend-20261208-20261210T021156&time=2026-12-09T00:00:00Z&depth_index=0&degrees_per_pixel=0.1&bbox=100,0,125,25"
+```
+
+### 算法输入/输出契约（后端内部，前端可跳过）
+
+```python
+# 输入契约：FieldHistory
+FieldHistory(
+    values: np.ndarray,   # shape (time, depth, lat, lon), float32, NaN=缺测
+    times:  np.ndarray,   # 严格逐日递增 datetime64[s]，至少 2 天
+    depths_m: np.ndarray, # 向下为正的层深
+    latitude: np.ndarray, # 北 → 南严格递减
+    longitude: np.ndarray,# 西 → 东严格递增
+    variable: str,        # "so" 或 "thetao"
+    units: str,
+)
+
+# 输出契约：Forecast
+Forecast(
+    values: np.ndarray,   # shape (horizon, depth, lat, lon), float32
+    lead_days: np.ndarray,# [1, 2, 3, ..., horizon]
+    init_time: np.datetime64,
+    variable: str,
+    units: str,
+    model: str,
+    params: dict,
+    fallback: np.ndarray | None,  # shape (depth, lat, lon), True=退回持续性
+)
+```
+
+入口函数 `server.forecasting.service.load_history(path)` 自动纠正坐标顺序，但调用方可通过 `bbox`、`depth_indices`、`max_days` 做裁剪。
+
 ## 完整用例：同一位置的概览与原生盐度
 
 在服务可访问时，以下 Python 3 示例仅使用标准库。它从数据集列表获取 ID，读取元数据，模拟放大后重复查询同一位置，按清单下载块并解码。示例选择 2026-12-09 表层的 **16.5°W、11.41667°N**，不需要预先知道版本、块行列或块内偏移。
