@@ -208,122 +208,109 @@ curl.exe "$api/datasets/global-salinity/metadata"
 
 ## 预测批次（前后端对接）
 
-预测算法位于 `server/forecasting/`，三个模型：`persistence`（持续性基线）、`damped_trend`（阻尼趋势）、`ar1`（逐格一阶自回归）。预测结果作为**只读网格源**发布，与标准 CMEMS 日文件走相同的元数据 → 清单 → 分块链路。
+预测算法位于 `server/forecasting/`，三个模型：`persistence`（持续性基线）、`damped_trend`（阻尼趋势）、`ar1`（逐格一阶自回归）。输出按平台预测规范发布到 `data/forecasts/algorithm/`，由点位时间序列接口统一读取。
 
-> **集成现状（重要）**：`/api/v1/forecast/runs` 系列接口由 `server/api/forecasts.py` 提供，当前 main 的 `server/api/router.py` 尚未挂载该路由，需补回后前端才能查询批次列表；批次详情仍可直接读 `run.json`。
->
-> 另外 main 新增的 `server/datasets/forecast_storage.py` 期望预测文件位于 `data/forecasts/{copernicus|algorithm|model}/<dataset>/<method>/<date>/*.nc`，与本模块当前输出的 `data/forecasts/<run_id>/field.nc` 布局不同，接入点位时间序列前需要对齐目录规范或做一层转换。
-
-### 链路总览
+### 目录与批次
 
 ```
-NetCDF 源文件
-  │  forecasting/service.py :: load_history(path)
-  ▼
-FieldHistory (time, depth, lat 北→南, lon 西→东, float32, NaN=缺测)
-  │  persistence.predict() / damped_trend.predict() / ar1.predict()
-  ▼
-Forecast (horizon, depth, lat, lon)
-  │  forecasting/publish.py :: _write_field() + run.json
-  ▼
-data/forecasts/<run_id>/field.nc  +  run.json
-  │  api/datasets.py :: published_grid()  识别 run_id 不在 FIELD_TYPES 中
-  ▼
-/api/v1/datasets/{run_id}/metadata  →  与标准场同结构
-/api/v1/field?dataset_id={run_id}&... →  与标准场同结构
+data/forecasts/
+├── copernicusmarine/<dataset>/operational/<批次日>/   # 官方预报（sync.py 下载）
+├── algorithm/<dataset>/<方法名>/<批次日>/            # 本模块输出
+└── model/<dataset>/<方法名>/<批次日>/                # 预留
 ```
 
-### 批次 ID 格式
-
-`fc-{variable}-{model}-{起报日期}-{发布时间}`，例：`fc-so-damped_trend-20261208-20261210T021156`。
-
-这个字符串同时作为 `run_id`、`dataset_id` 和 `version` 传入所有后续接口。同一起报日期可以反复生成不同时效或不同模型的批次，互不覆盖。
+- **批次日** = 历史场最后一个有效时次的 UTC 日期（即 `init_time` 的日期部分）
+- **方法名**即模型名：`persistence` / `damped_trend` / `ar1`
+- 每个预报时效单独一个日文件，文件名沿用 `cmems_mod_glo_phy-<var>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc`
+- 有效日期必须在**批次日 +1 至 +7 天**（`horizon` 取值 1～7）
+- 批次目录内同时写一份 `run.json`（回测指标、技能分数、文件清单），不参与读取链路
 
 ### 发布命令（后端/算法侧）
 
 ```powershell
-.\.venv\Scripts\python.exe -m server.forecasting.publish --nc data/raw/regional-so-2026-11-19-2026-12-08.nc --model damped_trend --horizon 3
-.\.venv\Scripts\python.exe -m server.forecasting.publish --nc data/raw/regional-so-2026-11-19-2026-12-08.nc --model damped_trend --horizon 3 --register
+.\.venv\Scripts\python.exe -m server.forecasting.publish --nc data/raw/<global>.nc --model damped_trend --horizon 3
 ```
 
-第一条只写 `data/forecasts/<run_id>/`，第二条额外登记 PostgreSQL 的 `forecast_runs` 表。**未登记数据库的批次前端一样能读**，接口以 `run.json` 为准。
+要求输入为**完整全球 1/12° CMEMS 网格**（`service.validate_field` 会校验经纬度坐标），区域子集无法发布。发布由 `server.datasets.preprocess.publish_days` 完成拆日、压缩和批次属性写入。
+
+### 输出文件规范（publish_days 强制）
+
+| 项 | 要求 |
+| --- | --- |
+| 变量 | 与源场同名（`so` / `thetao`），沿用单位、坐标与缺测掩膜 |
+| 维度 | `(time, depth, latitude, longitude)`，每个文件只含一个有效日期 |
+| 属性 | 必须 `available_at`（带时区）；可选 `run_time`（不得晚于 available_at）、`source_dataset` |
+| 压缩 | `zlib=True`、`shuffle=True`、`complevel=1`，chunks `(1, 1, min(256,H), min(256,W))` |
+| 校验 | 编码或属性不符时被 `is_published_forecast` 判为未完成格式，点位接口会跳过该文件 |
 
 ### run.json 结构
 
-前端可以直接 `GET /api/v1/forecast/runs/{run_id}` 拿到这份 JSON（路由挂载后），同时也作为文件落在批次目录里。关键字段：
+写在批次目录下（`data/forecasts/algorithm/<dataset>/<method>/<批次日>/run.json`），关键字段：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `run_id` | string | 批次 ID，前端调用时的主键 |
-| `dataset_id` | string | 同 `run_id`，直接作为 `/datasets/{id}` 和 `/field` 的 `dataset_id` 参数 |
+| `run_id` | string | 批次 ID，格式 `fc-{variable}-{model}-{起报日期}-{发布时间}` |
+| `dataset_id` | string | 标准数据集 ID（`global-salinity` / `global-temperature`） |
 | `variable` | string | `so` 或 `thetao` |
+| `provider` / `method` | string | 固定 `algorithm`，以及模型名 |
 | `model` | string | `persistence` / `damped_trend` / `ar1` |
 | `params` | object | 模型超参数，例如 `{"window":10,"phi":0.5,"smooth_cells":8}` |
-| `init_time` | string | 起报时刻（UTC），历史场的最后一个有效时次 |
-| `horizon` | integer | 预报时效天数 |
-| `times` | string[] | 各预报时效的有效时刻，长度 = `horizon`，依次为起报 + 1 至 + `horizon` 天 |
+| `init_time` | string | 起报时刻（UTC），历史场最后一个有效时次 |
+| `batch_date` | string | 批次日（目录名） |
+| `horizon` | integer | 预报时效天数，1～7 |
+| `times` | string[] | 各时效有效时刻，起报 +1 至 +`horizon` 天 |
 | `depths_m` | number[] | 层深数组，下标即 `depth_index` |
 | `width` / `height` | integer | 网格列数、行数 |
-| `created_at` | string | 发布时间（ISO 8601） |
-| `metrics` | object | 按模型 → 时效（`"0"` 表示汇总）→ `{rmse, mae, bias, n, weight}` 的面积加权误差 |
-| `skill` | object | 相对持续性的技能分数，正数表示优于基线，`null` 表示不可比 |
-| `fallback_cells` | object | 按模型累计的 fallback 格点数，即模型拟合失败退回持续性的格点总数 |
-| `origins` | integer | 回测的起报点数量 |
+| `path` | string | 批次目录相对 `data/forecasts/` 的路径 |
+| `files` | string[] | 本次发布的日文件名列表 |
+| `metrics` | object | 按模型 → 时效（`"0"` 为汇总）→ `{rmse, mae, bias, n, weight}` |
+| `skill` | object | 相对持续性的技能分数，正数优于基线，`null` 表示不可比 |
+| `fallback_cells` | object | 模型拟合失败退回持续性的格点累计数（仅在汇总中） |
+| `origins` | integer | 回测起报点数量 |
 
-### 与标准场的差异（前端注意）
+### 前端如何读取
 
-| 维度 | 标准 CMEMS 日文件 | 预测批次 |
+统一定位到点位时间序列接口 **`GET /api/v1/field/timeseries`**：
+
+- 返回历史 7 天、基准日，以及各来源未来 7 天预报
+- 本模块批次表现为 `provider=algorithm`、`method=damped_trend`、`batch_date=2026-12-09`
+- 与 `provider=copernicus` 的官方预报并列展示，前端按来源/方法分色即可
+- **注意**：`/api/v1/forecast/runs` 系列接口尚未实现；需要批次元数据时直接读批次目录下的 `run.json`
+
+### 与标准源场的差异（前端注意）
+
+| 维度 | 标准 CMEMS 日文件 | 算法预测日文件 |
 | --- | --- | --- |
-| `available_factors` | `[1, 3]` | **固定 `[1]`**，不生成 3×3 概览 |
-| `times` 含义 | 该目录下所有日文件的有效时间 | 各预报时效的有效时间，**不包含初始场** |
-| `selected_time` 取最新时 | 最新发布日期 | `times[0]`（起报 + 1 天，第 1 个预报时效） |
-| `degrees_per_pixel` 行为 | 影响档位选择（factor 1 或 3） | **不影响档位**，只影响取块范围 |
-| `version` | 含 `daily1-` 前缀的不透明版本号 | 与 `run_id` 相同 |
-| 前端渲染 | 同上 | 同上，但可以结合 `run.json.metrics` 展示置信度 |
+| 时间含义 | 观测/分析有效日 | 预报时效有效日，**不含初始场** |
+| `run_time` | 无 | 起报时刻，同一批次所有文件相同 |
+| 缺测 | NaN 表示陆地 | 同上；初始场缺测在预测中保持 NaN |
+| 其它 | — | 变量、坐标、压缩编码与源场完全一致 |
 
-### 前后端契约要点（按对接时容易踩坑的顺序排列）
+### 前后端契约要点
 
 #### 1. 初始场不在预测输出里
 
-`forecast.values[0]` 是起报 + **1 天**的预测，不是起报当天的观测值。如果前端要画对比图（预测 vs 初始场），初始场需要从历史 CMEMS 日文件读取，使用相同的 `dataset_id`（`global-temperature` 或 `global-salinity`）并指定 `time=init_time`。
+起报当天的观测需从 `data/source/<dataset>/` 的日文件读取（`init_time` 那天），预测文件从起报 +1 天开始。
 
-#### 2. 纬度方向：元数据里北在前
+#### 2. 纬度方向
 
-`metadata()` 返回的 `latitude_edges` 是**北 → 南递减**，块内字节按 `row_order=north_to_south` 排列，前端渲染 `row=0` 时对应最北那一行。**不要直接读取 field.nc**，publish 写盘时把纬度翻成了升序（内部实现），但通过 API 读出来已经统一成降序了。
+日文件沿用源场布局（纬度升序），读取链路通过 `service.validate_field` 与 `direct_layout` 统一处理方向，前端不需要关心文件内部方向。
 
 #### 3. NaN 代表缺测
 
-块内 float32 NaN 是合法值，前端渲染时必须跳过 NaN 格点，不要把缺测当 0 画出来。`dtype` 字段为 `"float32"`，`nodata` 为 `"NaN"` 字符串。
+预测文件中陆地与缺测均为 float32 NaN，前端绘图必须跳过，勿当 0 处理。
 
-#### 4. run_id 不能包含路径穿越
+#### 4. horizon 只能是 1～7
 
-`load_run()` 内部会检查 `Path(run_id).name != run_id`，含 `../` 的请求直接返回 `null`，不会落盘也不会报错。前端不需要自己处理，但调试时如果 404 要先确认 ID 格式是否干净。
+`publish_days` 拒绝超出批次日 +7 天的有效日期，`publish()` 在入口处也会给出明确报错。
 
-#### 5. fallback 格点不写入 field.nc
+#### 5. fallback 格点不写入文件
 
-模型拟合失败退回持续性的格点只在 `run.json` 的 `fallback_cells` 里以**汇总计数**形式出现，不单独写回 field.nc。如果未来前端需要画"哪些格点用了 fallback"的热图，需要后端扩展 publish.py 把 `fallback` 数组也写入 NetCDF。
+模型拟合失败退回持续性的格点只在 `run.json.fallback_cells` 汇总计数，不单独成文件。需要格点级标记时再扩展发布逻辑。
 
-#### 6. field.nc 不参与 git 版本管理
+#### 6. data/forecasts 不参与版本管理
 
-`data/forecasts/` 目录在 `.gitignore` 里，所有批次都是本地生成的运行时产物，前端演示环境需要后端先 `python -m server.forecasting.publish` 生成批次。
-
-### 前端对接示例
-
-```powershell
-$api = 'http://127.0.0.1:7891/api/v1'
-
-# 1. 拿到批次列表（需先挂载 forecast 路由）
-curl.exe "$api/forecast/runs"
-
-# 2. 批次详情（含指标和技能分数）
-curl.exe "$api/forecast/runs/fc-so-damped_trend-20261208-20261210T021156"
-
-# 3. 把 run_id 直接当 dataset_id 取元数据（times, depths_m, 坐标）
-curl.exe "$api/datasets/fc-so-damped_trend-20261208-20261210T021156/metadata"
-
-# 4. 取分块清单；注意 available_factors 固定只有 [1]
-curl.exe "$api/field?dataset_id=fc-so-damped_trend-20261208-20261210T021156&version=fc-so-damped_trend-20261208-20261210T021156&time=2026-12-09T00:00:00Z&depth_index=0&degrees_per_pixel=0.1&bbox=100,0,125,25"
-```
+`/data` 在 `.gitignore` 中，预报批次是本地运行时产物，演示环境需先运行发布命令生成。
 
 ### 算法输入/输出契约（后端内部，前端可跳过）
 
