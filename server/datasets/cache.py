@@ -37,7 +37,7 @@ class BlockCache:
             self.hits = self.misses = 0
             self.size = 0
 
-    def get(self, key, load):
+    def get(self, key, load, *, spare_only=False):
         # Concurrent misses share one result. Never hold the LRU lock during I/O.
         with self._lock:
             entry = self._entries.pop(key, None)
@@ -58,7 +58,8 @@ class BlockCache:
         try:
             data = load()
             with self._lock:
-                if 0 < len(data) <= self.maximum:
+                room = self.size + len(data) <= self.maximum and len(self._entries) < 8192
+                if 0 < len(data) <= self.maximum and (room or not spare_only):
                     # Cap key overhead even with many tiny point samples.
                     while self.size + len(data) > self.maximum or len(self._entries) >= 8192:
                         self._evict()

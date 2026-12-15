@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, ValidationError, field_validator, model_validator
 from server.datasets.field_types import FIELD_TYPES
+from server.forecasting.algorithms import ALGORITHMS
 
 
 CONFIG_FILE = Path(__file__).resolve().parents[1] / "config.yaml"
@@ -90,6 +91,21 @@ class CopernicusSettings(ConfigSection):
         return value
 
 
+class ForecastSettings(ConfigSection):
+    enabled: bool
+    idle_seconds: int = Field(strict=True, ge=1)
+    horizon_days: int = Field(strict=True, ge=1, le=7)
+    algorithms: dict[str, list[str]]
+
+    @field_validator("algorithms")
+    @classmethod
+    def registered_methods(cls, methods):
+        for dataset, names in methods.items():
+            if dataset not in FIELD_TYPES or len(names) != len(set(names)) or not set(names) <= ALGORITHMS.keys():
+                raise ValueError("Expected registered datasets and unique forecast methods")
+        return methods
+
+
 class Settings(ConfigSection):
     server: ServerSettings
     cache: CacheSettings
@@ -97,6 +113,7 @@ class Settings(ConfigSection):
     database: DatabaseSettings
     assistant: AssistantSettings
     copernicus: CopernicusSettings
+    forecasting: ForecastSettings
 
 
 class ConfigError(ValueError):

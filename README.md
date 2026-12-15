@@ -36,8 +36,10 @@
 
 额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 默认 0，可设为 1–7 回补历史，或运行 `python -m server.datasets.sync --date YYYY-MM-DD` 单独补一天。格点查询始终返回 UTC 前七天、基准日及后七天的日期，缺测留空。[API 文档](API.md)
 
+**本地预测。** 默认在连续空闲 30 秒后，按 `config.yaml` 的 `forecasting` 设置从已发布源场生成算法预报，按日存为压缩 NC。设置 `enabled: false` 可关闭。计算在后台运行，无新增接口，与官方预报下载开关独立。[配置与回测](docs/内部预测服务与回测.md)
+
 **预报存储。** `data/forecasts/` 下按来源分为 `copernicusmarine/`（官方同步）、`algorithm/`（算法预测）和 `model/`（模型预测）。各来源沿用 `<温盐分类>/<方法>/<UTC批次日期>/` 目录。算法和模型将完整的 `.nc` 放入对应批次目录，可一次提交多日。服务按有效日归档。三类预报保留 UTC 前七天、当天及后七天，启动及每小时清理更早的已归档预报。
 
 源场和预报都按 `cmems_mod_glo_phy-<变量>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc` 命名，温盐变量使用 `zlib + shuffle` 一级无损压缩。算法和模型沿用源场的网格、深度、单位和缺测掩膜，更新数值及预测有效日。[预测日文件格式](API.md)
 
-后端接口在 `server/api/`，数据处理在 `server/datasets/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[协作规范](AGENT.md)和[工程验收复测](docs/工程验收优化与复测.md)。
+后端接口在 `server/api/`，数据处理在 `server/datasets/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[协作规范](AGENT.md)。

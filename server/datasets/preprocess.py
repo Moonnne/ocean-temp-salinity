@@ -227,6 +227,12 @@ def _scan_lock(filename=".preprocess.lock"):
         # Closing the handle also releases the OS lock after a failed run.
 
 
+def preprocessing_lock():
+    """Share the publication lock with internal writers and the local CLI."""
+    service.RAW.mkdir(parents=True, exist_ok=True)
+    return _scan_lock()
+
+
 def _pending_inputs():
     for dataset in FIELD_TYPES:
         for path in sorted((service.RAW / dataset).iterdir()):
@@ -244,7 +250,7 @@ def process_pending(one=False):
     """Consume complete inputs after publication; leave conflicting inputs for inspection."""
     for dataset_id in FIELD_TYPES:
         (service.RAW / dataset_id).mkdir(parents=True, exist_ok=True)
-    with _scan_lock() as acquired:
+    with preprocessing_lock() as acquired:
         if not acquired:
             return
         unseen = set(_seen_inputs)

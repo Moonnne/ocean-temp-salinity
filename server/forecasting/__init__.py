@@ -1,1 +1,1 @@
-"""海洋温盐场的 CPU 短期预测模块。"""
+"""Internal forecasts for the idle worker. No HTTP routes or import-time jobs."""

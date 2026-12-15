@@ -25,7 +25,7 @@ async def lifespan(app):
     cache = settings.cache
     service.BLOCKS = BlockCache(cache.min_mib << 20, cache.max_mib << 20, cache.idle_seconds)
     try:
-        async with background_tasks(app.state, settings.copernicus):
+        async with background_tasks(app.state, settings):
             yield
     finally:
         service.BLOCKS.clear()

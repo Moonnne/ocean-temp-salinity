@@ -24,6 +24,14 @@ database:
 assistant:
   api_key: ""
 
+forecasting:
+  enabled: true         # local CPU only, independent of Copernicus downloads
+  idle_seconds: 30     # no active request or recent business traffic
+  horizon_days: 7      # valid days after initialization, 1..7
+  algorithms:          # persistence, damped_trend, recent_change. [] disables a dataset
+    global-temperature: [damped_trend]
+    global-salinity: [recent_change]
+
 copernicus:
   auto_sync: false
   sync_forecasts: false  # also download the next seven UTC days during automatic sync

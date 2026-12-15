@@ -61,6 +61,7 @@ class DailyFieldTests(unittest.TestCase):
               patch("server.main.startup_settings", return_value=SimpleNamespace(
                   upload=SimpleNamespace(max_concurrent=2),
                   cache=SimpleNamespace(min_mib=0, max_mib=1, idle_seconds=1),
+                  forecasting=SimpleNamespace(enabled=False),
                   copernicus=SimpleNamespace(auto_sync=False))),
               patch("sqlalchemy.engine.Engine.connect", side_effect=AssertionError("Unexpected DB access")),
               patch.object(pipeline, "preprocess", wraps=pipeline.preprocess) as process_file):
