@@ -3,16 +3,18 @@
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 import errno
+import json
 import logging
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import monotonic
 
 from netCDF4 import Dataset
 import numpy as np
 import xarray as xr
 
-from server.datasets import service
+from server.datasets import service, uploads
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.forecast_storage import generated_inputs
 
@@ -23,17 +25,45 @@ _seen_inputs = {}
 
 def validate_upload(path, dataset_id):
     with service.IO_LOCK, xr.open_dataset(path, engine="netcdf4", cache=False) as ds:
-        service.validate_field(ds, FIELD_TYPES[dataset_id].variable)
+        validate_source_days(service.validate_field(ds, FIELD_TYPES[dataset_id].variable))
 
 
-def write_day(path, new, old, *, appendable_depth=False):
+def validate_source_days(field):
+    if field.time.values.max().astype("datetime64[D]").item() > datetime.now(UTC).date():
+        raise ValueError("Future dates require a forecast batch")
+
+
+def layer_publications(attrs, nt, nz):
+    """Read UTC publication times aligned with the daily (time, depth) axes."""
+    default = attrs["available_at"]
+    if "layer_available_at" not in attrs:
+        return [[default] * nz for _ in range(nt)]
+    matrix = json.loads(attrs["layer_available_at"])
+    if len(matrix) != nt or any(len(row) != nz for row in matrix):
+        raise ValueError("Invalid layer publication timestamps")
+    return matrix
+
+
+def align_depths(new, old):
+    levels = []
+    for depth in new.depth.values:
+        index = service.layer_index(old.depth.values, depth)
+        levels.append(float(depth if index is None else old.depth.values[index]))
+    if len(set(levels)) != len(levels):
+        raise ValueError("Ambiguous depth supplement")
+    return new.assign_coords(depth=levels)
+
+
+def write_day(path, new, old, *, appendable_depth=False, refresh=False, attrs=None, previous=None):
     """Return whether publication would add any data; reject conflicting full planes."""
+    if old is not None:
+        new = align_depths(new, old)
     fields = [new] if old is None else [old, new]
     if old is not None and old.attrs.get("units") != new.attrs.get("units"):
         raise ValueError("Existing and incoming variable units differ")
     times = np.unique(np.concatenate([f.time.values for f in fields]))
     depths = np.unique(np.concatenate([f.depth.values for f in fields]))
-    changed = old is None or len(times) != old.sizes["time"] or len(depths) != old.sizes["depth"]
+    changed = refresh or old is None or len(times) != old.sizes["time"] or len(depths) != old.sizes["depth"]
     with Dataset(path, "w") as nc:
         for key, values, units in (
             ("time", times.astype("datetime64[s]").astype("int64"), "seconds since 1970-01-01"),
@@ -55,6 +85,7 @@ def write_day(path, new, old, *, appendable_depth=False):
         for key in ("units", "standard_name", "long_name", "cell_methods", "unit_long"):
             if key in new.attrs:
                 var.setncattr(key, new.attrs[key])
+        published = [[None] * len(depths) for _ in times] if attrs else None
         for i, time in enumerate(times):
             for j, depth in enumerate(depths):
                 plane = None
@@ -62,15 +93,27 @@ def write_day(path, new, old, *, appendable_depth=False):
                     if time not in f.time.values or depth not in f.depth.values:
                         continue
                     data = f.sel(time=time, depth=depth).transpose("latitude", "longitude").values
-                    if plane is None:
-                        plane = data
-                    elif np.isnan(plane).all():
-                        changed |= not np.isnan(data).all()
-                        plane = data
-                    elif not np.isnan(data).all() and not np.array_equal(plane, data, equal_nan=True):
-                        raise ValueError(f"Conflicting values at {time}, depth {depth}")
+                    if plane is not None:
+                        if not np.isfinite(data).any() or np.array_equal(plane, data, equal_nan=True):
+                            continue
+                        if not refresh and np.isfinite(plane).any():
+                            raise ValueError(f"Conflicting values at {time}, depth {depth}")
+                        changed = True
+                    plane = data
+                    if attrs:
+                        if f is old:
+                            t = old.get_index("time").get_loc(time)
+                            z = old.get_index("depth").get_loc(depth)
+                            published[i][j] = previous[t][z]
+                        else:
+                            published[i][j] = attrs["available_at"]
                 if plane is not None:
                     var[i, j] = plane
+        if attrs:
+            nc.setncatts(attrs)
+            nc.ots_layout = "forecast-v1"
+            nc.layer_available_at = json.dumps(published)
+            nc.available_at = min(stamp for row in published for stamp in row if stamp)
     return changed
 
 
@@ -94,8 +137,8 @@ def is_published_forecast(ds, field, day):
     )
 
 
-def _forecast_attrs(ds):
-    attrs = {key: ds.attrs[key] for key in ("available_at", "run_time", "source_dataset") if key in ds.attrs}
+def forecast_attrs(metadata):
+    attrs = {key: metadata[key] for key in ("available_at", "run_time", "source_dataset") if key in metadata}
     attrs.setdefault("available_at", datetime.now(UTC).isoformat())
     for key in ("available_at", "run_time"):
         if key in attrs:
@@ -119,7 +162,9 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False):
         with xr.open_dataset(path, engine="netcdf4", cache=False) as ds:
             field = service.validate_field(ds, variable)
             days = field.time.values.astype("datetime64[D]")
-            attrs = _forecast_attrs(ds) if batch is not None else {}
+            if batch is None:
+                validate_source_days(field)
+            attrs = forecast_attrs(ds.attrs) if batch is not None else {}
             if batch is not None and (days.min().item() <= batch or days.max().item() > batch + timedelta(days=7)):
                 raise ValueError("Forecast valid dates must be within batch day +1 through +7")
             for day in np.unique(days):
@@ -132,24 +177,23 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False):
                 cleanup.callback(staging.unlink, missing_ok=True)
                 with ExitStack() as opened:
                     old = None
-                    day_attrs = dict(attrs)
+                    prior_layers = None
                     normalize_existing = False
-                    if target.is_file() and target != path and not refresh:
+                    if target.is_file() and target != path:
                         existing = opened.enter_context(xr.open_dataset(target, engine="netcdf4"))
                         old = service.validate_field(existing, variable)
                         if not np.all(old.time.values.astype("datetime64[D]") == day):
                             raise ValueError(f"Published date mismatch: {target.name}")
                         if batch is not None:
                             normalize_existing = not is_published_forecast(existing, old, day)
-                            previous = _forecast_attrs(existing)
+                            previous = forecast_attrs(existing.attrs)
                             if previous.get("run_time") != attrs.get("run_time"):
                                 raise ValueError("Cannot merge different forecast runs")
-                            day_attrs["available_at"] = max(
-                                datetime.fromisoformat(meta["available_at"]) for meta in (previous, attrs)).isoformat()
-                    if write_day(staging, field.isel(time=np.flatnonzero(days == day)), old) or normalize_existing:
-                        if day_attrs:
-                            with Dataset(staging, "a") as nc:
-                                nc.setncatts(day_attrs)
+                            prior_layers = layer_publications({**existing.attrs, **previous},
+                                                              old.sizes["time"], old.sizes["depth"])
+                    daily = field.isel(time=np.flatnonzero(days == day))
+                    if write_day(staging, daily, old, refresh=refresh, attrs=attrs,
+                                 previous=prior_layers) or normalize_existing:
                         staged.append((staging, target))
         # If the multi-day input already has a final daily name, consume it last.
         for staging, target in sorted(staged, key=lambda pair: pair[1] == path):
@@ -157,6 +201,8 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False):
                 staging.replace(target)
             if batch is None:
                 service.catalog.cache_clear()
+            else:
+                service.forecast_revision += 1
     return targets
 
 
@@ -201,28 +247,47 @@ def process_pending(one=False):
     with _scan_lock() as acquired:
         if not acquired:
             return
+        unseen = set(_seen_inputs)
         for dataset_id, path, batch in _pending_inputs():
+            unseen.discard(path)
             try:
                 signature = _signature(path)
+            except OSError:
+                continue
+            start = monotonic()
+            try:
                 if _seen_inputs.get(path) == signature:
                     continue
                 if batch is None:
+                    uploads.update(path, "processing")
                     targets = preprocess(path, dataset_id)
                 else:
                     targets = publish_days(path, dataset_id, path.parent, batch=batch)
                 if path not in targets and _signature(path) == signature:
                     path.unlink()
+                    uploads.update(path, "published")
                 _seen_inputs.pop(path, None)
+                if path not in targets:
+                    log.info("job=publish dataset=%s batch=%s days=%d elapsed_s=%.3f",
+                             dataset_id, batch, len(targets), monotonic() - start)
                 if batch is not None:
                     for target in targets:
+                        unseen.discard(target)
                         _seen_inputs[target] = _signature(target)
             except FileNotFoundError:
+                uploads.update(path, "failed", "Input or destination unavailable")
                 continue
             except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
                 if isinstance(exc, OSError) and exc.errno and exc.errno > 0:
-                    log.warning("Cannot process %s, will retry: %s", path, exc)
+                    uploads.update(path, "queued")
+                    log.warning("job=publish dataset=%s retry_errno=%s", dataset_id, exc.errno)
                     continue
-                log.warning("Rejected %s: %s", path, exc)
+                reason = "Conflicting data" if "Conflicting" in str(exc) else "Invalid or incompatible NetCDF"
+                log.warning("job=publish dataset=%s input=%r rejected=%s detail=%s", dataset_id,
+                            path.name, reason, str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+                uploads.update(path, "failed", reason)
                 _seen_inputs[path] = signature
             if one:
                 return
+        for previous in unseen:
+            _seen_inputs.pop(previous, None)

@@ -19,6 +19,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 278px;gap:16px;padding:0 3
 .frame{overflow:hidden}#pointMarker{position:absolute;pointer-events:none;width:14px;height:14px;border:3px solid white;border-radius:50%;background:#172e3e;box-shadow:0 0 0 2px #172e3e;transform:translate(-50%,-50%)}
 #seriesPanel{padding:14px 16px;border-top:1px solid #ccd7d5}#seriesPanel header{padding:0;gap:10px}#seriesStatus{font-size:14px}
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:18px}.charts section{min-width:0}.charts h3{font-size:15px;margin:8px 0}.charts svg{display:block;width:100%;height:auto}.charts p,.charts details{font-size:13px}.charts details{overflow:auto}.charts table{border-collapse:collapse}.charts td,.charts th{padding:3px 8px;text-align:right;white-space:nowrap}
+#comparison{display:block;overflow:auto}#comparison:empty{display:none}#comparison table{width:100%}
+#coverage,#updates{color:#42656a;font-size:13px}#forecastControls{min-width:0}#refresh{margin-top:8px}
 aside{padding:18px}h2{font-size:16px;margin:0 0 12px}label{display:block;font-size:13px;color:#425e60;margin:10px 0 4px}
 input,select,button{font:inherit}select,input[type=number]{width:100%;padding:6px;border:1px solid #bcccca;border-radius:5px;background:white}
 button{border:1px solid #a7bcba;border-radius:5px;padding:5px 10px;background:#fff;color:#164a4c;cursor:pointer}
@@ -32,7 +34,7 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
 </style>
 </head>
 <body>
-<header><h1>全球海洋温盐图</h1><small>Copernicus Marine · EPSG:4326</small></header>
+<header><h1>全球海洋温盐图</h1><small>全球原生网格 · EPSG:4326</small></header>
 <main>
 <section class="panel" aria-label="海洋温盐地图">
   <div class="bar"><strong id="layer">当前图层</strong><span id="message" role="status">正在读取全球网格…</span></div>
@@ -40,6 +42,7 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
   <div class="timeline">
     <header><label for="timeline">时间轴 · UTC</label><output id="frameTime" for="timeline"></output>
       <button type="button" id="play" disabled>播放</button></header>
+    <div id="coverage"></div>
     <input id="timeline" type="range" min="0" max="0" step="1" value="0" disabled>
   </div>
   <div class="legend"><div class="ramp" id="ramp"></div><div id="ticks" class="ticks"></div></div>
@@ -49,11 +52,19 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
     <p id="seriesStatus" role="status"></p>
     <div class="charts"><section><h3>前七天历史</h3><div id="historyChart"></div></section>
       <section><h3>后七天预测</h3><div id="forecastChart"></div></section></div>
+    <div id="comparison" class="charts"></div>
   </section>
 </section>
 <aside aria-label="参数设置">
   <h2>图层参数</h2>
   <div><label for="dataset">数据集</label><select id="dataset"></select></div>
+  <div><label for="mode">时间轴内容</label><select id="mode"></select></div>
+  <div id="forecastControls" hidden>
+    <label for="provider">预报来源</label><select id="provider"></select>
+    <label for="method">预报方法</label><select id="method"></select>
+    <label for="batch">预报批次 · UTC</label><select id="batch"></select>
+  </div>
+  <div><button type="button" id="refresh">刷新目录</button> <span role="status" id="updates"></span></div>
   <div><label for="date">有效时间 · UTC</label><select id="date"></select></div>
   <div><label for="depth">原生深度 · 米</label><select id="depth"></select></div>
   <hr class="line">
@@ -121,7 +132,13 @@ function loadPalette(name) {
 }
 let meta, map, view, active, generation = 0, frame = 0, pinned, hover;
 let pointRequest;
-let samplingOrder = [], previousScale;
+let samplingOrder = [], previousScale, scaleFactor;
+function rememberScale(factor,scale){
+  if(scaleFactor!==factor){scaleFactor=factor;previousScale=scale;}
+}
+function matchDepth(levels,depth){
+  return levels.findIndex(z=>Math.abs(z-depth)<=0.0001);
+}
 let colorTable, appliedPalette, minimum, maximum;
 const tiles = new Map();
 let cachedBytes = 0;
@@ -144,7 +161,19 @@ el('upload').onsubmit=async event=>{
     const response=await fetch(API+'/datasets/uploads',{method:'POST',body:data});
     const result=await response.json();
     if(!response.ok || result.code!==0)throw Error(result.message || '上传失败');
-    el('uploadStatus').textContent=result.data.original_filename+' 已加入预处理队列';
+    const {upload_id,original_filename}=result.data;
+    el('uploadStatus').textContent=original_filename+' 已加入预处理队列';
+    for(let i=0;i<60;i++){
+      await new Promise(resolve=>setTimeout(resolve,2000));
+      const task=await request(API+'/datasets/uploads/'+upload_id);
+      if(task.status==='failed')throw Error(task.reason || '预处理失败');
+      if(task.status==='published'){
+        el('uploadStatus').textContent=original_filename+' 已发布，请刷新目录。';
+        return;
+      }
+      el('uploadStatus').textContent=task.status==='processing'?'正在预处理…':'等待预处理…';
+    }
+    el('uploadStatus').textContent='任务仍在执行，查询编号 '+upload_id;
   } catch(error) {
     el('uploadStatus').textContent=error.message;
   } finally {
@@ -156,6 +185,7 @@ async function request(url, signal, binary=false) {
   const res = await fetch(url,{signal});
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
+    if((res.status===409 || res.status===404) && url.includes('forecast_id='))throw Error('预报已更新或过期，请刷新目录');
     throw Error(body.message || ('HTTP ' + res.status));
   }
   if (binary) {
@@ -175,7 +205,7 @@ function readPrefs() {
 function savePrefs() {
   if (!view || !meta) return;
   const prefs = {center:view.getCenter(), zoom:view.getZoom(), dataset:el('dataset').value, time:el('date').value,
-    colorDataset:meta.dataset_id, point:pinned,
+    colorDataset:meta.dataset_id, point:pinned, mode:el('mode').value, forecastId:chosen?.forecast_id,
     depth:depthMetres, cmoceanPalette:appliedPalette,
     minimum, maximum, steps:el('steps').value, opacity:el('opacity').value, lines:el('lines').checked};
   document.cookie = settingsKey+'='+encodeURIComponent(JSON.stringify(prefs))+'; Path=/; Max-Age=31536000; SameSite=Lax';
@@ -462,6 +492,7 @@ function paint() {
   showProbe();
 }
 function showProbe() {
+  if(position<0){el('probe').textContent='当前时次无数据';return;}
   const p=pinned||hover;
   if(!p) {el('probe').textContent='移动鼠标查看格点，点击查看该点的时间序列。';return;}
   const c=column(p[0]), r=cell(meta.latitude_edges,p[1],false);
@@ -478,9 +509,10 @@ function showProbe() {
 }
 function clearTiles() {
   active?.abort(); generation++;tiles.clear();cachedBytes=0;
-  samplingOrder=[];previousScale=undefined;redraw();
+  samplingOrder=[];redraw();
 }
 async function loadView() {
+  if(position<0)return;
   clearTimeout(viewTimer);
   if(timelineMode){timeFrames.clear();return startTime(position,playing);}
   active?.abort();
@@ -492,13 +524,14 @@ async function loadView() {
   const scale=view.getResolution();
   const params=new URLSearchParams({dataset_id:meta.dataset_id,version:meta.version,variable:meta.variable,
     time:el('date').value,depth_index:el('depth').value,degrees_per_pixel:scale,bbox:bounds.join(',')});
+  if(meta.forecast_id)params.set('forecast_id',meta.forecast_id);
   if(previousScale!==undefined)params.set('previous_scale',previousScale);
   el('layer').textContent='自动采样 · '+Number(meta.depths_m[+el('depth').value]).toFixed(3)+' m';
   el('message').textContent='正在读取当前视野…';
   try {
     const {blocks,factor}=await request(API+'/field?'+params,signal);
     if(seq!==generation)return;
-    if(factor!==samplingOrder[0])previousScale=scale;
+    rememberScale(factor,scale);
     const levels=meta.available_factors;
     samplingOrder=[factor,...levels.filter(f=>f>factor),...levels.filter(f=>f<factor).reverse()];
     el('layer').textContent+=' · 目标 '+factor+'×'+factor+' · '+scale.toPrecision(4)+'°/CSS px';
@@ -547,17 +580,23 @@ function decodeBlock(block,buffer,factor){
 async function timeFrame(index,signal){
   if(timeFrames.has(index))return timeFrames.get(index);
   const time=times[index], dataset=el('dataset').value;
-  const m=meta.selected_time===time?meta:await request(API+'/datasets/'+dataset+'/metadata?'+new URLSearchParams({time}),signal);
-  const depthIndex=m.depths_m.findIndex(z=>Math.abs(z-depthMetres)<=0.0001);
+  const m=await metadataFor(time,signal);
+  signal.throwIfAborted();
+  const depthIndex=matchDepth(m.depths_m,depthMetres);
   const field={metadata:m,tiles:new Map(),factor:1,depthIndex};
   const [w,s,e,n]=mapExtent();
   const bbox=[Math.max(-180,w),Math.max(-90,s),Math.min(180,e),Math.min(90,n)];
   if(depthIndex>=0 && bbox[0]<bbox[2] && bbox[1]<bbox[3]){
+    const scale=view.getResolution();
     const params=new URLSearchParams({dataset_id:dataset,version:m.version,variable:m.variable,
-      time,depth_index:depthIndex,bbox:bbox.join(','),degrees_per_pixel:view.getResolution()});
+      time,depth_index:depthIndex,bbox:bbox.join(','),degrees_per_pixel:scale});
     if(previousScale!==undefined)params.set('previous_scale',previousScale);
+    if(m.forecast_id)params.set('forecast_id',m.forecast_id);
     if(previewBudget)params.set('max_native_blocks',previewBudget);
-    const {factor,blocks}=await request(API+'/field?'+params,signal);
+    const {factor,blocks,scale_factor}=await request(API+'/field?'+params,signal);
+    signal.throwIfAborted();
+    rememberScale(scale_factor,scale);
+    field.preview=factor!==scale_factor;
     field.factor=factor;
     let cursor=0;
     async function loadBlocks(){
@@ -587,24 +626,28 @@ function displayTime(left,right,index,weight){
   const m=left.metadata, start=Date.parse(times[index]);
   const end=right?Date.parse(times[index+1]):start;
   const gap=weight>0 && end-start>86400000;
-  const changed=meta!==m || el('date').value!==times[index];
+  const changed=el('depth').disabled || meta!==m || el('date').value!==times[index];
   meta=m;
   if(changed){
+    el('depth').disabled=false;
     el('date').value=times[index];
     el('depth').replaceChildren(...m.depths_m.map((z,i)=>new Option(z.toFixed(3)+' m',i)));
     if(left.depthIndex<0)el('depth').add(new Option(depthMetres.toFixed(3)+' m · 缺层',-1));
     el('depth').value=left.depthIndex;
-    el('unit').textContent=el('dataset').selectedOptions[0].text+' · '+m.units;
+    el('unit').textContent=el('dataset').selectedOptions[0].text+' · '+(m.units||'单位未提供');
   }
   const mismatch=weight>0 && right.metadata.units!==m.units;
-  blend={left,right,weight:gap||mismatch?0:weight};
+  const missing=left.depthIndex<0 || (weight>0 && right.depthIndex<0);
+  blend={left,right,weight:gap||mismatch||missing?0:weight};
   position=index+weight;
   el('timeline').value=index;
-  const missing=left.depthIndex<0 || (blend.weight>0 && right.depthIndex<0);
-  const caption=utcLabel(start+(end-start)*blend.weight)+(gap?' · 跨缺日，保留起始帧':
-    mismatch?' · 单位不同，保留起始帧':blend.weight?' · 时间插值':' · 源场');
+  if(changed)el('date').querySelector('option:disabled')?.remove();
+  const transition=blend.weight && !m.forecast_id && right.metadata.forecast_id;
+  const label=transition?'源场 → '+frameName(times[index+1]):frameName(times[index]);
+  const caption=utcLabel(start+(end-start)*blend.weight)+' · '+label+
+    (gap?' · 跨缺日，保留起始帧':mismatch?' · 单位不同，保留起始帧':blend.weight?' · 时间插值':'');
   el('frameTime').textContent=caption+(missing?' · 所选深度缺层':'');
-  el('timeline').setAttribute('aria-valuetext',utcLabel(start));
+  el('timeline').setAttribute('aria-valuetext',utcLabel(start)+' · '+frameName(times[index]));
   el('layer').textContent=depthMetres.toFixed(3)+' m · '+left.factor+'×'+left.factor;
   if(changed){savePrefs();if(pinned)loadPoint();}
   redraw();
@@ -618,7 +661,7 @@ async function startTime(cursor,autoplay){
   if(budget!==previewBudget){
     for(const [index,field] of timeFrames){
       // Keep native frames that already fit the preview budget.
-      if(budget ? field.factor===1 && field.tiles.size>budget : field.factor===3)
+      if(budget ? field.factor===1 && field.tiles.size>budget : field.preview)
         timeFrames.delete(index);
     }
   }
@@ -635,7 +678,7 @@ async function startTime(cursor,autoplay){
     signal.throwIfAborted();
     if(offset===0)displayTime(left,null,index,0);
     if(index===times.length-1 || (!autoplay && !offset)){
-      if(autoplay && left.factor>1 && view.getResolution()<11/60)return startTime(index,false);
+      if(autoplay && left.preview)return startTime(index,false);
       stopClock();el('message').textContent='已就绪';return;
     }
     const right=prefetched?await prefetched:await timeFrame(index+1,signal);
@@ -660,7 +703,11 @@ async function startTime(cursor,autoplay){
   }
   function failed(error){
     if(signal.aborted)return;
-    stopClock();el('message').textContent='时间帧加载失败：'+error.message;
+    stopClock();blend=null;timeFrames.clear();clearTiles();
+    pointRequest?.abort();el('seriesPanel').hidden=true;
+    el('depth').disabled=true;
+    el('frameTime').textContent='时间帧不可用';
+    el('message').textContent='时间帧加载失败：'+error.message;
   }
   await segment(Math.floor(cursor),cursor%1,null).catch(failed);
 }
@@ -728,25 +775,157 @@ function positionMarker(){
 async function loadPoint(){
   pointRequest?.abort();
   positionMarker();showProbe();
-  el('seriesPanel').hidden=!pinned;
+  el('seriesPanel').hidden=!pinned || position<0 || el('depth').disabled;
   el('historyChart').replaceChildren();el('forecastChart').replaceChildren();
-  if(!pinned)return;
+  el('comparison').replaceChildren();
+  if(!pinned || position<0 || el('depth').disabled)return;
   const controller=new AbortController();pointRequest=controller;
   const params=new URLSearchParams({dataset_id:meta.dataset_id,base_date:el('date').value.slice(0,10),
     longitude:pinned[0],latitude:pinned[1],depth_m:depthMetres});
+  if(el('mode').value!=='source'){
+    params.set('forecast_id',chosen.forecast_id);
+    if(meta.forecast_id)params.set('base_date',chosen.batch_date);
+  }
   el('seriesStatus').textContent='正在查询选中格点…';
   try{
     const data=await request(API+'/field/timeseries?'+params,controller.signal);
     if(controller.signal.aborted)return;
+    drawComparison(data.comparison);
     const unit=data.units??'', [lon,lat]=data.cell.center;
     const value=data.baseline.value;
-    el('seriesStatus').textContent=el('dataset').selectedOptions[0].text+' · 经度 '+lon.toFixed(3)+'° · 纬度 '+lat.toFixed(3)+'° · '+data.depth_m+' m · 基准日 '+data.baseline.date+'（UTC） '+(Number.isFinite(value)?value.toFixed(4)+' '+unit:'缺测');
+    el('seriesStatus').textContent=el('dataset').selectedOptions[0].text+' · 经度 '+lon.toFixed(3)+'° · 纬度 '+lat.toFixed(3)+'° · '+data.depth_m+' m · 基准日 '+data.baseline.date+'（UTC） '+(Number.isFinite(value)?value.toFixed(4)+' '+unit:'缺测')+' · 多时次日取 UTC 00:00';
     drawSeries(el('historyChart'),data.history.dates,[{name:'历史源场',values:data.history.values}],unit);
     drawSeries(el('forecastChart'),data.forecast.dates,data.forecast.series.map(s=>({
       name:s.provider+' / '+s.method+' · '+(s.run_time??s.batch_date),values:s.values})),unit);
   }catch(error){
     if(!controller.signal.aborted)el('seriesStatus').textContent='点位查询失败：'+error.message;
   }
+}
+let sourceMeta, batches=[], chosen, forecastTimes=new Set();
+const providerNames={copernicus:'Copernicus',algorithm:'算法',model:'模型'};
+function frameName(time){
+  return forecastTimes.has(time)?'预报 · '+providerNames[chosen.provider]+' / '+chosen.method+' · '+chosen.batch_date+' 批次':'源场';
+}
+function selectBatch(preferred){
+  const options=batches.filter(b=>b.provider===el('provider').value && b.method===el('method').value);
+  el('batch').replaceChildren(...options.map(b=>new Option(
+    b.batch_date+(b.run_time?' / '+utcLabel(Date.parse(b.run_time)):'')+' · '+b.times.length+' 帧',b.forecast_id)));
+  chosen=options.find(b=>b.forecast_id===preferred)
+    ??options.find(b=>b.batch_date===chosen?.batch_date)??options[0];
+  if(chosen)el('batch').value=chosen.forecast_id;
+}
+function selectMethod(preferred){
+  const methods=new Set(batches.filter(b=>b.provider===el('provider').value).map(b=>b.method));
+  el('method').replaceChildren(...Array.from(methods,name=>new Option(name,name)));
+  const method=preferred?.method??chosen?.method;
+  if(methods.has(method))el('method').value=method;
+  selectBatch(preferred?.forecast_id);
+}
+function configureLayers(prefs){
+  const modes=[];
+  if(sourceMeta && batches.length)modes.push(new Option('源场 + 预报','combined'));
+  if(sourceMeta)modes.push(new Option('仅源场','source'));
+  if(batches.length)modes.push(new Option('仅预报','forecast'));
+  el('mode').replaceChildren(...modes);
+  if(modes.some(o=>o.value===prefs.mode))el('mode').value=prefs.mode;
+  const providers=new Set(batches.map(b=>b.provider));
+  el('provider').replaceChildren(...Array.from(providers,p=>new Option(providerNames[p],p)));
+  const saved=batches.find(b=>b.forecast_id===prefs.forecastId);
+  const preferred=saved??batches.find(b=>b.provider==='copernicus')??batches[0];
+  if(preferred)el('provider').value=preferred.provider;
+  if(prefs.forecastId && !saved && prefs.colorDataset===el('dataset').value)
+    el('updates').textContent='原批次已不可用，已重新选择，请核对批次。';
+  selectMethod(preferred);
+}
+function buildTimeline(wanted,keepMissing=false){
+  const mode=el('mode').value;
+  el('forecastControls').hidden=mode==='source';
+  const source=mode==='forecast'?[]:sourceMeta.times;
+  const last=source.at(-1)?.slice(0,10)??'';
+  const future=mode==='source'?[]:chosen.times.filter(t=>t.slice(0,10)>last);
+  forecastTimes=new Set(future);
+  times=source.concat(future);
+  const date=el('date'), slider=el('timeline');
+  date.replaceChildren(...times.map(t=>new Option(t.slice(0,19).replace('T',' ')+(forecastTimes.has(t)?' · 预报':' · 源场'),t)));
+  position=times.indexOf(wanted);
+  if(position<0 && !keepMissing)position=Math.max(0,source.length-1);
+  if(position<0){
+    const missing=new Option(utcLabel(Date.parse(wanted))+' · 缺测',wanted);
+    missing.disabled=true;date.add(missing);
+  }
+  date.value=times[position]??wanted;
+  slider.max=times.length-1;slider.value=Math.max(0,position);
+  slider.disabled=el('play').disabled=times.length<2;
+  el('coverage').textContent=[
+    source.length?'源场 '+source.length+' 帧':'',
+    !batches.length?'该数据集暂无已发布预报':mode==='source'?'':'预报 '+future.length+' 帧',
+    mode==='combined' && !future.length?'选择“仅预报”回看重叠时次':''
+  ].filter(Boolean).join(' · ');
+  slider.setAttribute('aria-valuetext',utcLabel(Date.parse(date.value)));
+}
+async function metadataFor(time,signal){
+  const id=forecastTimes.has(time)?chosen.forecast_id:undefined;
+  const expected=id?chosen.versions[time]:undefined;
+  if(meta?.selected_time===time && meta.forecast_id===id && (!id || meta.version===expected))return meta;
+  const params=new URLSearchParams({time});
+  if(meta?.grid_id)params.set('include_grid','false');
+  if(id)params.set('forecast_id',id);
+  const endpoint=API+'/datasets/'+el('dataset').value+'/metadata?';
+  let result=await request(endpoint+params,signal);
+  signal?.throwIfAborted();
+  if(!result.longitude_edges){
+    if(result.grid_id===meta.grid_id){
+      result.longitude_edges=meta.longitude_edges;
+      result.latitude_edges=meta.latitude_edges;
+    }else{
+      params.delete('include_grid');
+      result=await request(endpoint+params,signal);
+    }
+  }
+  if(id && result.version!==expected)throw Error('预报已更新，请刷新目录后重试');
+  return result;
+}
+function switchTimeline(control){
+  const wanted=el('date').value;
+  stopClock();clearTimeout(viewTimer);pointRequest?.abort();
+  blend=null;timeFrames.clear();clearTiles();
+  el('seriesPanel').hidden=true;
+  if(control==='provider')selectMethod();
+  if(control==='method')selectBatch();
+  if(control==='batch')chosen=batches.find(b=>b.forecast_id===el('batch').value);
+  buildTimeline(wanted,control!=='mode');
+  el('depth').disabled=true;
+  el('unit').textContent='';
+  el('layer').textContent='当前图层';
+  el('frameTime').textContent=utcLabel(Date.parse(el('date').value));
+  if(position<0){
+    el('message').textContent='所选批次缺少该时次，请选择其他日期或批次';
+    showProbe();return;
+  }
+  startTime(position,false);
+}
+function drawComparison(data){
+  const box=el('comparison');
+  if(!data)return;
+  if(data.rows.some(row=>chosen.versions[row.time]!==row.version) || data.rows.length!==chosen.times.length){
+    box.textContent='预报已更新，请刷新目录后重新比较。';return;
+  }
+  const fmt=n=>Number.isFinite(n)?n.toFixed(4):'—';
+  const title=document.createElement('h3'), info=document.createElement('p');
+  title.textContent='所选批次与源场对比 · '+providerNames[data.provider]+' / '+data.method+' · '+data.batch_date;
+  info.textContent=data.count?'有效配对 '+data.count+' 个 · MAE '+fmt(data.mae)+' · RMSE '+fmt(data.rmse)+' '+data.units:
+    '暂无可计算误差的同周期源场配对。';
+  const table=document.createElement('table');
+  const header=table.insertRow();
+  for(const name of ['有效时间 UTC','预报','源场','误差','单位']){
+    const th=document.createElement('th');th.textContent=name;header.append(th);
+  }
+  for(const row of data.rows){
+    const tr=table.insertRow();
+    for(const text of [row.time.slice(0,16).replace('T',' '),fmt(row.prediction),fmt(row.reference),
+                       row.available_at?(row.on_time?fmt(row.error):'迟发，不计'):'缺层',row.units])tr.insertCell().textContent=text;
+  }
+  box.append(title,info,table);
 }
 function changeLayer(){
   depthMetres=meta.depths_m[+el('depth').value]??depthMetres;
@@ -758,29 +937,36 @@ async function init(){
   el('submitUpload').disabled=types.length===0;
   if(!window.ol)throw Error('OpenLayers 加载失败，请检查 CDN 连接并刷新。');
   const prefs=readPrefs()||{};
-  const entries=await request(API+'/datasets');
-  if(!entries.length)throw Error('没有可用的按日数据文件');
-  for(const entry of entries)el('dataset').add(layerOption(entry));
-  if(entries.some(e=>e.dataset_id===prefs.dataset))el('dataset').value=prefs.dataset;
-  const endpoint=API+'/datasets/'+el('dataset').value+'/metadata';
-  meta=await request(endpoint);
-  if(meta.times.includes(prefs.time) && prefs.time!==meta.selected_time){
-    meta=await request(endpoint+'?'+new URLSearchParams({time:prefs.time}));
-  }
-  el('unit').textContent=el('dataset').selectedOptions[0].text+' · '+meta.units;
+  el('refresh').onclick=()=>location.reload();
+  const [sources,catalog]=await Promise.all([request(API+'/datasets'),fetch(API+'/forecasts')]);
+  const directory=await catalog.json();
+  if(!catalog.ok || directory.code!==0)throw Error(directory.message || '预报目录不可用');
+  const all=directory.data, tag=catalog.headers.get('ETag');
+  const entries=new Map([...sources,...all].map(e=>[e.dataset_id,e]));
+  if(!entries.size)throw Error('没有可用的源场或预报，发布后请刷新目录');
+  for(const entry of entries.values())el('dataset').add(layerOption(entry));
+  if(entries.has(prefs.dataset))el('dataset').value=prefs.dataset;
+  const dataset=el('dataset').value;
+  batches=all.filter(b=>b.dataset_id===dataset);
+  if(sources.some(s=>s.dataset_id===dataset))sourceMeta=await request(API+'/datasets/'+dataset+'/metadata');
+  configureLayers(prefs);
+  buildTimeline(prefs.time);
+  meta=sourceMeta;
+  meta=await metadataFor(times[position]);
+  el('unit').textContent=el('dataset').selectedOptions[0].text+' · '+(meta.units||'单位未提供');
   const [low,high]=layerStyles[meta.variable]?.range ?? [0,1];
   el('low').value=low;el('high').value=high;
-  for(const t of meta.times) el('date').add(new Option(t.replace('T',' ').replace('Z',''),t));
-  el('date').value=meta.selected_time;
   meta.depths_m.forEach((z,i)=>el('depth').add(new Option(z.toFixed(3)+' m',i)));
-  el('depth').value=Math.max(0,meta.depths_m.indexOf(prefs.depth));
-  depthMetres=meta.depths_m[+el('depth').value];
-  times=meta.times;
-  position=times.indexOf(meta.selected_time);
+  const desired=Number.isFinite(prefs.depth)?prefs.depth:meta.depths_m[0];
+  const z=matchDepth(meta.depths_m,desired);
+  depthMetres=meta.depths_m[z]??desired;
+  if(z<0){
+    el('depth').add(new Option(desired.toFixed(3)+' m · 缺层',-1));
+    timelineMode=true;
+  }
+  el('depth').value=z;
   const slider=el('timeline');
-  slider.max=times.length-1;slider.value=position;
-  slider.disabled=el('play').disabled=times.length<2;
-  el('frameTime').textContent=utcLabel(Date.parse(meta.selected_time))+(times.length<2?' · 仅一个时次':' · 源场');
+  el('frameTime').textContent=utcLabel(Date.parse(meta.selected_time))+' · '+frameName(meta.selected_time);
   slider.setAttribute('aria-valuetext',el('frameTime').textContent);
   el('palette').value=prefs.colorDataset===meta.dataset_id && Array.from(el('palette').options).some(o=>o.value===prefs.cmoceanPalette)
     ? prefs.cmoceanPalette : layerStyles[meta.variable]?.palette ?? 'gray';
@@ -810,11 +996,22 @@ async function init(){
   map.on('pointermove',e=>{hover=e.coordinate;showProbe();});
   map.on('singleclick',e=>{pinned=e.coordinate;hover=e.coordinate;savePrefs();loadPoint();});
   el('clearPoint').onclick=()=>{pinned=null;savePrefs();loadPoint();};
-  el('dataset').onchange=()=>{stopClock();savePrefs();location.reload();};
+  for(const control of ['mode','provider','method','batch'])el(control).onchange=()=>switchTimeline(control);
+  el('refresh').onclick=el('dataset').onchange=()=>{stopClock();savePrefs();location.reload();};
+  // Never replace the selected run in the middle of a playback.
+  setInterval(async()=>{
+    if(document.hidden)return;
+    try{
+      const latest=await fetch(API+'/forecasts',{headers:tag?{'If-None-Match':tag}:{}});
+      if(latest.status===304)return;
+      if(!latest.ok)throw Error();
+      if(latest.headers.get('ETag')!==tag)el('updates').textContent='预报有更新，可刷新目录。';
+    }catch{el('updates').textContent='预报目录暂不可用';}
+  },60000);
   el('date').onchange=()=>{const i=times.indexOf(el('date').value);slider.value=i;startTime(i,false);};
   el('play').onclick=()=>{
     if(playing){startTime(Math.floor(position),false);return;}
-    startTime(position>=times.length-1?0:position,true);
+    startTime(position<0 || position>=times.length-1?0:position,true);
   };
   slider.oninput=()=>{
     stopClock();

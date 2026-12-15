@@ -8,6 +8,12 @@ cache:
   max_mib: 256      # per process, set both sizes to 0 to disable
   idle_seconds: 60  # trim inactive blocks, expire after five intervals
 
+upload:
+  max_mib: 2048          # maximum multipart request size
+  reserve_mib: 512       # free space to preserve on the staging volume
+  max_concurrent: 2
+  timeout_seconds: 1800  # overall transfer deadline, also subject to a 60 s idle timeout
+
 database:
   host: ""
   port: 5432

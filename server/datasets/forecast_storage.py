@@ -1,6 +1,6 @@
 """Directory layout shared by forecast synchronization and point queries."""
 
-from datetime import date, timedelta
+from datetime import date
 
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
@@ -32,19 +32,3 @@ def generated_inputs():
                     continue
                 if batch.isoformat() == path.parent.name and path.resolve() == path.absolute() and path.is_file():
                     yield dataset, path, batch
-
-
-def forecast_batches(dataset, base, cutoff):
-    """Group eligible snapshots by provider and method, newest first."""
-    root = service.DATA / "forecasts"
-    for category, provider in PROVIDERS.items():
-        for method in sorted((root / category / dataset).glob("*")):
-            if not method.is_dir():
-                continue
-            batches = []
-            for offset in range(7):
-                day = base - timedelta(days=offset)
-                folder = method / day.isoformat()
-                if day <= cutoff.date() and folder.is_dir():
-                    batches.append((day, folder))
-            yield provider, method.name, batches

@@ -1,21 +1,23 @@
 # 海洋温盐平台 HTTP API · v1
 
-当前服务提供数据库检查、NetCDF 上传和全球温盐数据读取，共 8 个业务接口。上传使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
+当前服务提供数据库检查、NetCDF 上传和全球温盐数据读取，共 10 个业务接口。上传使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
 
 ## 接口索引
 
 | 方法 | 完整路径 | 成功结果 |
 | --- | --- | --- |
 | GET | `/api/v1/health` | PostgreSQL 可用性检查结果 |
-| GET | `/api/v1/datasets` | 已发布的数据集列表 |
+| GET | `/api/v1/datasets` | 已发布的源场数据集列表 |
+| GET | `/api/v1/forecasts` | 预报来源、方法、批次、有效时次和分时版本 |
 | GET | `/api/v1/datasets/types` | 可上传的数据集 ID 及其 NC 变量名 |
-| POST | `/api/v1/datasets/uploads` | HTTP 202，已接收并排队的文件名 |
+| POST | `/api/v1/datasets/uploads` | HTTP 202，已接收并排队的文件名和任务 ID |
+| GET | `/api/v1/datasets/uploads/{upload_id}` | 查询预处理进度和结果 |
 | GET | `/api/v1/datasets/{dataset_id}/metadata` | 数据集版本、时间、层深、坐标和编码 |
 | GET | `/api/v1/field` | 视野对应的采样档位与数值块下载清单 |
 | GET | `/api/v1/field/block` | 一个块的小端 Float32 二进制数据 |
 | GET | `/api/v1/field/timeseries` | 原生格点的历史七天、基准日及分来源的未来七天预报 |
 
-服务另提供 `GET /api/gui`（温盐地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
+`/docs`、`/redoc` 和 `/docs/oauth2-redirect` 均已关闭。服务另提供 `GET /api/gui`（温盐地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
 
 ## 响应约定
 
@@ -23,19 +25,97 @@ JSON 使用 `application/json`。查询成功返回 HTTP 200，上传已接收�
 
 | HTTP | 业务码 | 含义和处理 |
 | ---: | ---: | --- |
-| 404 | 1000 | 未知数据集、块坐标越界或路径不存在。检查 ID 或使用最新清单中的块 URL。 |
+| 400 | 1000 | 上传表单格式错误、字段重复或传输不完整。 |
+| 404 | 1000 | 未知或已过期的上传 ID、未知数据集、块坐标越界或路径不存在。检查 ID 或使用最新清单中的块 URL。 |
 | 405 | 1000 | 请求方法不受支持。 |
+| 408 | 1000 | 上传空闲或超过传输总时限。 |
 | 409 | 1000 | 源版本已变化。重新读取元数据，重新选择有效日期和深度并获取清单。 |
+| 413 | 1000 | 上传请求或表单文本超过限额。 |
+| 415 | 1000 | 上传需要 multipart/form-data。 |
 | 422 | 1001 | 缺少必填参数、类型错误，或违反数值约束，例如负的块行号。 |
 | 422 | 1000 | 参数通过类型校验，但日期、层索引、变量、聚合因子或 bbox 不可用。 |
-| 503 | 2001 | 数据库配置或连接不可用，或数据源、概览存储不可读写。具体原因见 `message`。 |
+| 429 | 1000 | 上传并发已满，请稍后重试。 |
+| 503 | 2001 | 数据库或数据文件不可用，上传暂存区不可写或可用空间不足。具体原因见 `message`。 |
 | 500 | 2000 | 未处理的服务端异常。 |
+
+## 预报目录与地图
+
+`GET /api/v1/forecasts` 返回已发布且当前可用的预报批次，按批次日期、起报时间降序排列。所有查询参数均可省略，多个条件同时生效。
+
+| 参数 | 类型 | 含义 |
+| --- | --- | --- |
+| `dataset_id` | string | 已注册的温盐分类。未知分类返回 404 |
+| `provider` | string | `copernicus`、`algorithm` 或 `model` |
+| `method` | string | 方法目录名，区分大小写，例如 `operational` |
+| `batch_date` | date | UTC 批次日期 YYYY-MM-DD，格式错误返回 422 |
+
+首次请求保留响应头 `ETag`。用同一组查询参数再次请求时，可通过 `If-None-Match` 原样回传该值。目录未变返回 HTTP 304，无正文，客户端继续使用上一次结果。进程内发布主动刷新目录，外部变动通常在下一次 5 秒检查时可见。
+
+没有匹配项时返回空数组。仅有预报的分类也会列出，前端可对两个目录的 `dataset_id` 取并集。以下展示一个只有一天可用的批次，ID 和版本为示意值。
+
+```json
+{
+  "code": 0,
+  "message": "Success",
+  "data": [{
+    "dataset_id": "global-salinity", "variable": "so",
+    "provider": "copernicus", "method": "operational",
+    "batch_date": "2026-12-11", "run_time": null,
+    "forecast_id": "fc_20261211_12345678901234567890_0123456789abcdef",
+    "times": ["2026-12-12T00:00:00Z"],
+    "versions": {"2026-12-12T00:00:00Z": "fc_20261211_12345678901234567890_0123456789abcdef-daily2-2026_12_12-1234567890abcdef12345678"}
+  }]
+}
+```
+
+- `batch_date` 标识保存批次，`run_time` 是已知的起报时刻，未知时为 `null`。同一批次内不同起报时刻分开返回。`times` 仅含实际存在的 UTC 有效时次。`versions` 将各时次映射到读取所需的版本。
+- `forecast_id` 是后端返回的不透明标识。元数据、视野清单和块请求均可带此参数。省略时只读源场。传入时仅访问对应数据集的指定批次。批次过期或与数据集不符返回 404，批次缺少指定时次返回 422，版本冲突返回 409。遇到更新应重新获取目录和元数据。
+- 设 T 为 UTC 今天。目录展示有效日在 T−7 至 T+7 之间的预报，含两端。服务启动、之后每小时及自动同步时，逐文件清理三类来源中有效日早于 T−7 的已归档预报，独立于下载开关。T−14 批次的第七日仍可保留。源场及未发布的输入不参与清理。
+- `/api/gui` 将源场最后一个 UTC 日期之后的所选批次接到同一时间轴。优先选择最新官方批次，否则选择可用的最新批次。要查看重叠日期，切换至“仅预报”。播放期间固定批次与各帧版本，目录变化后手动刷新。切换方法若缺少同一时次或深度，页面提示缺测。
+
+### 读取一个预报块并对比原生格点
+
+以下示例在浏览器的同源页面运行。它使用目录中的真实标识、有效时次和深度，并检查首个块的解码长度。
+
+```javascript
+async function readForecast() {
+  const api = '/api/v1';
+  async function get(path, params = {}) {
+    const response = await fetch(api + path + '?' + new URLSearchParams(params));
+    const result = await response.json();
+    if (!response.ok || result.code !== 0) throw Error(result.message);
+    return result.data;
+  }
+  const [batch] = await get('/forecasts', {dataset_id: 'global-salinity'});
+  if (!batch) return '暂无盐度预报';
+  const {dataset_id, forecast_id, batch_date, times, versions} = batch;
+  const time = times[0];
+  const frame = {dataset_id, forecast_id, time};
+  const meta = await get('/datasets/' + dataset_id + '/metadata', {forecast_id, time});
+  if (versions[time] !== meta.version) throw Error('请刷新批次目录');
+  const manifest = await get('/field', {
+    ...frame, version: meta.version, depth_index: 0,
+    bbox: '149,14,151,16', degrees_per_pixel: 0.01
+  });
+  const block = manifest.blocks[0];
+  const response = await fetch(block.url);
+  if (!response.ok) throw Error((await response.json()).message);
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength !== block.width * block.height * 4) throw Error('块长度错误');
+  const point = await get('/field/timeseries', {
+    dataset_id, forecast_id, base_date: batch_date,
+    longitude: 150, latitude: 15, depth_m: meta.depths_m[0]
+  });
+  return {firstCell: new DataView(bytes).getFloat32(0, true), comparison: point.comparison};
+}
+readForecast().then(console.log).catch(console.error);
+```
 
 ## 点位时间序列
 
 **地图测试入口**：在 `/api/gui` 单击地图选点。悬停显示当前地图采样值；选点查询独立使用原生 1×1 格、所选 UTC 日期和实际层深。历史与预测分别绘图，基准日单列，预测按来源、方法和批次标识。缺测处断线；没有预测批次时显示空状态。再次点击可换点，“清除选点”关闭时间序列。
 
-`GET /api/v1/field/timeseries` 的五个查询参数均必填：`dataset_id`、UTC 日期 `base_date`（YYYY-MM-DD）、`longitude`（−180～180）、`latitude`（−90～90，且在产品覆盖区内）、`depth_m`（从日元数据选择实际层深，匹配容差 0.0001 m）。即使地图显示 3×3 概览，响应也取点击位置所属的原生格。示例中的深度为表层实际深度。
+`GET /api/v1/field/timeseries` 需要五个参数，包括`dataset_id`、UTC 日期 `base_date`（YYYY-MM-DD）、`longitude`（−180～180）、`latitude`（−90～90，且在产品覆盖区内）、`depth_m`（从日元数据选择实际层深，匹配容差 0.0001 m）。即使地图显示 3×3 概览，响应也取点击位置所属的原生格。示例中的深度为表层实际深度。
 
 ```powershell
 curl.exe "http://127.0.0.1:7891/api/v1/field/timeseries?dataset_id=global-temperature&base_date=2026-12-11&longitude=150&latitude=15&depth_m=0.494025"
@@ -50,11 +130,23 @@ curl.exe "http://127.0.0.1:7891/api/v1/field/timeseries?dataset_id=global-temper
   "history":{"dates":["2026-12-04","2026-12-05","2026-12-06","2026-12-07","2026-12-08","2026-12-09","2026-12-10"],"values":[null,27.3,27.4,null,27.2,27.1,27.2]},
   "baseline":{"date":"2026-12-11","value":27.1},
   "forecast":{"dates":["2026-12-12","2026-12-13","2026-12-14","2026-12-15","2026-12-16","2026-12-17","2026-12-18"],
-    "series":[{"provider":"copernicus","method":"operational","batch_date":"2026-12-11","run_time":null,"values":[27.2,27.4,null,27.5,27.3,27.1,null]}]}
+    "series":[{"forecast_id":"fc_20261211_98765432109876543210_0123456789abcdef","provider":"copernicus","method":"operational","batch_date":"2026-12-11","run_time":null,"values":[27.2,27.4,null,27.5,27.3,27.1,null]}]}
 }}
 ```
 
-日期与数值按下标对应。历史和基准值来自本地已发布源场；一天有多个时次时取 UTC 00:00，缺少该时次则留空。缺日、缺层、陆地、单位缺失或与所用序列单位不一致均返回 `null`。查询只读取本地数据，`copernicus.sync_forecasts` 仅控制自动下载。基准日当时没有可用预报快照时，`forecast.dates` 仍包含七个日期，`forecast.series` 为 `[]`；已有批次缺某天则对应值为 `null`。绘图时各来源独立成线。过期预报清理后不保证历史预报回放。未知分类返回 404，无效参数或超出网格返回 422。
+日期与数值按下标对应。历史和基准值来自本地已发布源场；一天有多个时次时取 UTC 00:00，缺少该时次则留空。缺日、缺层、陆地、单位缺失或与所用序列单位不一致均返回 `null`。查询只读取本地数据，`copernicus.sync_forecasts` 仅控制自动下载。基准日当时没有可用预报快照时，`forecast.dates` 仍包含七个日期，`forecast.series` 为 `[]`；已有批次缺某天则对应值为 `null`。每种来源和方法只选一个在基准日 UTC 日末与当前时刻两者较早者之前或当时已有该层数据的最新批次。先按批次日再按起报时刻选取，`forecast_id` 与地图目录对应，缺日不从其他批次拼接。过期预报清理后不保证历史预报回放。未知分类返回 404，无效参数或超出网格返回 422。
+
+### 可选的历史批次对比
+
+给 `/field/timeseries` 增加 `forecast_id` 时，响应的 `data` 额外包含 `comparison`。既有 `history`、`baseline` 和多来源 `forecast` 仍以 `base_date` 为准。对比表独立覆盖所选批次在保留窗口内的全部已发布时次。GUI 在预报帧用批次日作为折线图的基准日，在源场帧用所选有效日。
+
+| 字段 | 说明 |
+| --- | --- |
+| `forecast_id`、`provider`、`method`、`batch_date`、`run_time`、`dataset_id`、`variable` | 与预报目录中的标识一致 |
+| `rows[]` | 按有效时次升序，含 `time`、`version`、`units`、预测值 `prediction`、同一时次的源场值 `reference`、该层的发布时间 `available_at`（缺层为 `null`）、是否提前发布 `on_time` 与有符号误差 `error` |
+| `count`、`units`、`mae`、`rmse` | 有效配对数、统计单位、平均绝对误差和均方根误差。零配对时后三项均为 `null` |
+
+仅使用同网格、同一原生层深、相同 UTC 时次且单位一致的配对。未来时次的源场值留空。`available_at` 必须严格早于有效时刻才参与统计。误差等于预报值减去源场值，缺测、迟发或不同于首个有效配对单位的行不计入统计，误差为 `null`。源场可能包含模式分析值，这些指标衡量与源场的一致性。
 
 **接入预测结果。** 日文件放在 `data/forecasts/<来源目录>/<dataset_id>/<method>/<UTC批次日期>/`。每个来源目录均包含 `global-temperature` 和 `global-salinity`。
 
@@ -75,7 +167,7 @@ curl.exe "http://127.0.0.1:7891/api/v1/field/timeseries?dataset_id=global-temper
 
 例如 `data/forecasts/model/global-salinity/lstm/2026-12-11/cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m_2026_12_12.nc` 表示 12 月 11 日批次对 12 月 12 日的盐度预测。文件名与 `source` 同日同变量的文件一致。每个批次按 D+1 至 D+7 的实际有效日切片，允许缺日和补层。源场及预报的温盐变量均采用 NetCDF4 内部的 zlib 一级无损压缩与 shuffle，按单时次、单深度和最大 256×256 空间网格分块。
 
-算法和模型可先写入批次目录内的 `.part` 临时文件，关闭后原子改名为 `.nc`（如 `result.nc`）交给预处理。启动或空闲扫描会按文件内部的 UTC 时间拆分并发布；成功后移除对应的临时输入，冲突或越出七天窗口时保留输入并记录原因。输入可提供带时区的 ISO 全局属性 `available_at` 和已知的 `run_time`；省略 `available_at` 时由预处理记录当前 UTC 时间。点查询按来源、方法和批次读取当时可用的日文件，缺失起报时间返回 `null`。
+算法和模型可先写入批次目录内的 `.part` 临时文件，关闭后原子改名为 `.nc`（如 `result.nc`）交给预处理。启动或空闲扫描会按文件内部的 UTC 时间拆分并发布；成功后移除对应的临时输入，冲突或越出七天窗口时保留输入并记录原因。输入可提供带时区的 ISO 全局属性 `available_at` 和已知的 `run_time`；省略 `available_at` 时由预处理记录当前 UTC 时间。归档时服务写入 `layer_available_at`，以 JSON 字符串保存按时间、深度排列的发布时间矩阵。补层保留原层发布时间，官方刷新保留未请求的层，不同起报时刻不能合入同一日文件。旧日文件缺少矩阵时按文件级 `available_at` 读取。缺失起报时间返回 `null`。
 
 ## 数据库可用性检查
 
@@ -109,7 +201,27 @@ $file = Get-Item -LiteralPath '.\temperature.nc'
 curl.exe -i -F "dataset_id=global-temperature" --form-string "filename=$($file.Name)" -F "file=@$($file.FullName)" "$api/datasets/uploads"
 ```
 
-成功为 HTTP 202，例如 `{"code":0,"message":"Success","data":{"dataset_id":"global-temperature","original_filename":"temperature.nc","filename":"f39cbbcd8a44462c8562430254ff03ac.nc","status":"queued"}}`。响应中的 `original_filename` 回显原名，`filename` 是 raw 中的临时存储名。服务按 NetCDF 内容校验并按 UTC 日期归档，成功后删除该 raw 文件，可通过元数据接口查看已发布日期。缺少必填字段、内容无效、覆盖范围、分辨率或变量不符返回 422，未知分类返回 404，请求未使用 multipart/form-data 返回 415，传输不完整返回 400，连续 60 秒未收到数据返回 408。
+成功为 HTTP 202，例如 `{"code":0,"message":"Success","data":{"dataset_id":"global-temperature","upload_id":"f39cbbcd8a44462c8562430254ff03ac","original_filename":"temperature.nc","filename":"f39cbbcd8a44462c8562430254ff03ac.nc","status":"queued"}}`。响应中的 `original_filename` 回显原名，`filename` 是 raw 中的临时存储名。服务按内容校验并按 UTC 日期归档，成功后删除对应 raw 文件。202 只表示已入队。
+
+普通上传和本地 raw 接收 UTC 当天及以前的全球 1/12° 文件。若文件包含未来日期，整份拒绝，预报应走批次目录。深度必须有实际坐标，非负、向下、以米计，层间距须大于 0.0001 m。声明的变量单位须符合[温盐变量定义](server/datasets/field_types/)，例如位温使用 `degrees_C`，不自动将 K 换算为摄氏度。未提供变量单位的本地数据不参与点值序列或误差计算。
+
+默认 `upload.max_mib=2048` 限制整个 multipart 请求体，文本字段各限 4096 字节。`reserve_mib=512` 为暂存盘预留空间，`max_concurrent=2` 限制每进程并发，`timeout_seconds=1800` 为传输总时限，连续 60 秒没有新数据也会超时。各字段只提交一次。
+
+### 查询上传结果
+
+`GET /api/v1/datasets/uploads/{upload_id}` 接收上传响应中的 UUID。保留返回的 32 位十六进制字符串即可。
+
+```powershell
+curl.exe "$api/datasets/uploads/f39cbbcd8a44462c8562430254ff03ac"
+```
+
+```json
+{"code":0,"message":"Success","data":{"upload_id":"f39cbbcd8a44462c8562430254ff03ac","dataset_id":"global-temperature","status":"published","reason":null}}
+```
+
+`queued` 表示等待处理，`processing` 表示正在预处理。`published` 和 `failed` 为终态，成功后可刷新数据集目录，失败时读取 `reason`，例如 `Conflicting data`。任务查询成功均返回 HTTP 200。状态保存在当前服务进程，保留待处理任务和最近 1024 条终态，重启后原 ID 可能返回 404，留在 raw 的文件会继续参与扫描。无效 UUID 返回 422。
+
+### 类型与已发布源场
 
 **`GET /api/v1/datasets/types`** 无参数。即使尚未发布任何日期，也返回已注册类型。上传表单使用 `dataset_id` 指定分类，`variable` 是对应的 NC 数据变量名。显示名称和色标由前端决定，物理单位取自当天的元数据。
 
@@ -121,7 +233,7 @@ curl.exe "$api/datasets/types"
 {"code":0,"message":"Success","data":[{"dataset_id":"global-salinity","variable":"so"},{"dataset_id":"global-temperature","variable":"thetao"}]}
 ```
 
-**`GET /api/v1/datasets`** 无参数。返回至少有一份通过校验的按日 NC 的分类。均为空时返回空数组。
+**`GET /api/v1/datasets`** 无参数。返回至少有一份通过校验的源场按日 NC 的分类。均为空时返回空数组。
 
 ```powershell
 curl.exe "$api/datasets"
@@ -132,30 +244,34 @@ curl.exe "$api/datasets/global-salinity/metadata"
 {"code":0,"message":"Success","data":[{"dataset_id":"global-salinity","variable":"so"},{"dataset_id":"global-temperature","variable":"thetao"}]}
 ```
 
-**`GET /api/v1/datasets/{dataset_id}/metadata`** 接受可选查询参数 `time`（`times` 中的 UTC 字符串），默认选择最新时次。例如 `GET /api/v1/datasets/global-temperature/metadata?time=2026-12-01T00:00:00Z`。未知 ID 返回 404，不存在的时间返回 422。客户端换日期时重新获取当日版本、深度和坐标，供后续清单与下载使用。
+**`GET /api/v1/datasets/{dataset_id}/metadata`** 可传 `forecast_id` 和 `time`（`times` 中的 UTC 字符串）。省略 `time` 时，源场默认最新时次，预报默认该批次最早可用时次。例如 `GET /api/v1/datasets/global-temperature/metadata?time=2026-12-01T00:00:00Z`。未知 ID 返回 404，不存在的时间返回 422。首次获取完整元数据，换日时可加 `include_grid=false` 省略两个边界数组。仅在 `grid_id` 相同时复用已缓存的边界，否则重新请求完整元数据。日期、版本和层深仍应逐次读取。
 
 | 字段 | JSON 类型 | 含义或当前样本值 |
 | --- | --- | --- |
 | `dataset_id`、`variable` | string | `global-salinity` / `so`（实用盐度）或 `global-temperature` / `thetao`（位温） |
-| `version` | string | 不透明的源版本。后续请求原样回传，文件替换后可能变化。 |
-| `times` | string[] | 该目录所有日文件的 UTC 有效时间，升序 |
+| `data_type` | string | `source` 或 `forecast`。预报另含目录中的身份字段及所选时次各层中最早的发布时间 `available_at` |
+| `layer_available_at` | (string 或 null)[] | 仅预报，所选时次每层的发布时间，与 `depths_m` 对齐，无对应层时为 `null` |
+| `grid_id` | string | 标识规范化后的全球网格，地图与点查共用格边界 |
+| `version` | string | 不透明的日文件版本。后续请求原样回传，文件替换后可能变化。 |
+| `times` | string[] | 源场或所选预报批次的 UTC 有效时间，升序 |
 | `selected_time` | string | 本次元数据对应的时次 |
-| `depths_m` | number[] | 向下为正的原生层深，每个日期独立；当前盐度样本约 0.494025、1.541375、2.645669 m，温度样本只有表层；数组下标即 `depth_index` |
+| `depths_m` | number[] | 向下为正的原生层深，每个日期独立；2026-12-09 本地温盐样本约 0.494025、186.125595、1245.291016 m；数组下标即 `depth_index` |
 | `units` | string | 盐度 `1e-3`，位温 `degrees_C`。保留源文件数值与单位，显示时无需再乘 0.001。 |
 | `width`、`height` | integer | 原生格列数 4320、行数 2041 |
-| `longitude_edges`、`latitude_edges` | number[] | 格的外沿。经度西→东递增，共 4321 项；纬度北→南递减，共 2042 项。全球经度接缝处的外沿可略小于 −180°。 |
+| `longitude_edges`、`latitude_edges` | number[] | 仅 `include_grid=true`（默认）返回。经度西→东递增，共 4321 项；纬度北→南递减，共 2042 项。全球经度接缝处的外沿可略小于 −180°。 |
 | `available_factors`、`block_size` | integer[]、integer | `[1,3]`；标准块边长为 256 个**输出格**，边缘块可更小 |
 | `crs` | string | `EPSG:4326`，地理坐标按经度、纬度使用 |
 | `dtype`、`byte_order`、`nodata` | string | `float32`、`little`、`NaN`。元数据中的 `"NaN"` 是字符串，块内的缺测值是浮点 NaN。 |
 | `row_order`、`col_order` | string | `north_to_south`、`west_to_east` |
 
-## 盐度清单与下载参数
+## 温盐场清单与下载参数
 
-以下参数均位于查询字符串。两个接口共用前五项；另外的参数按表中接口传入。
+以下参数均位于查询字符串。两个接口共用前六项，其余参数按表中接口传入。
 
 | 接口 | 参数 | 类型与必填性 | 取值、默认与单位 |
 | --- | --- | --- | --- |
 | 两者 | `dataset_id` | string，必填 | 列表返回的 ID |
+| 两者 | `forecast_id` | string，可选 | 原样传入预报目录中的标识。预报清单及其块 URL 已包含该参数 |
 | 两者 | `version` | string，必填 | 当前元数据版本 |
 | 两者 | `time` | string，必填 | 与 `times` 中某项完全相同，例如 `2026-12-09T00:00:00Z` |
 | 两者 | `depth_index` | integer，必填 | 从 0 开始，小于 `depths_m` 长度。传索引，不传米数。 |
@@ -171,7 +287,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
 
 后端根据比例尺选级。首次请求在 `degrees_per_pixel < 1/6` 时选 1×1，否则选 3×3。提供历史比例尺时，从 3×3 放大到低于 0.15 才切至 1×1；从 1×1 缩小到达到 11/60（约 0.18333）才切回 3×3。相同切片、档位和块坐标具有稳定的下载 URL。块按整块返回，可以超出请求范围；无交集时 `blocks` 为 `[]`。
 
-若传入 `max_native_blocks`，当比例尺选中 1×1 且原生块数**超过**该值时，服务返回同一视野的 3×3 清单。预算仅针对原生块，响应中的 `factor` 和 `aggregation` 表示实际结果。测试页自动播放时传入 `max_native_blocks=32`，暂停和拖动到真实时次时恢复正常比例尺选级。选点时间序列始终读取原生值。
+若传入 `max_native_blocks`，当比例尺选中 1×1 且原生块数**超过**该值时，服务返回同一视野的 3×3 清单。`scale_factor` 是应用预算前按比例尺选出的档位。仅在它变化时更新下一次请求的 `previous_scale`，避免把预览降档当作缩放。响应中的 `factor` 和 `aggregation` 表示实际结果。测试页自动播放时传入 `max_native_blocks=32`，暂停和拖动到真实时次时恢复正常比例尺选级。选点时间序列始终读取原生值。
 
 以下是一份局部请求的完整响应示例。示例版本来自本地样本，实际请求应从元数据获取。请求使用 `bbox=-16.51,11.40,-16.49,11.42`、`degrees_per_pixel=0.05`、表层和样本唯一时次。
 
@@ -181,11 +297,12 @@ curl.exe "$api/datasets/global-salinity/metadata"
   "message": "Success",
   "data": {
     "dataset_id": "global-salinity",
-    "version": "daily1-2026_12_09-64f179b-18ef71e367c966b0",
+    "version": "daily2-2026_12_09-99e3f428f292f24d4dd92e28",
     "variable": "so",
     "time": "2026-12-09T00:00:00Z",
     "depth_index": 0,
     "factor": 1,
+    "scale_factor": 1,
     "depth_m": 0.49402499198913574,
     "aggregation": "native",
     "blocks": [{
@@ -193,8 +310,8 @@ curl.exe "$api/datasets/global-salinity/metadata"
       "source_row_start": 768, "source_col_start": 1792,
       "source_width": 256, "source_height": 256,
       "width": 256, "height": 256,
-      "bbox": [-30.708325386047363, 4.708333253860474, -9.374990463256836, 26.041666984558105],
-      "url": "/api/v1/field/block?dataset_id=global-salinity&version=daily1-2026_12_09-64f179b-18ef71e367c966b0&variable=so&time=2026-12-09T00%3A00%3A00Z&depth_index=0&factor=1&row=3&col=7"
+      "bbox": [-30.70833333333333, 4.708333333333336, -9.375, 26.041666666666664],
+      "url": "/api/v1/field/block?dataset_id=global-salinity&version=daily2-2026_12_09-99e3f428f292f24d4dd92e28&variable=so&time=2026-12-09T00%3A00%3A00Z&depth_index=0&factor=1&row=3&col=7"
     }]
   }
 }
@@ -205,141 +322,6 @@ curl.exe "$api/datasets/global-salinity/metadata"
 ### GET /api/v1/field/block
 
 按清单中的 `url` 请求。客户端通过 `Accept-Encoding: gzip` 接受无损压缩，服务返回 `Content-Encoding: gzip`。省略该请求头或指定 `gzip;q=0` 时返回未压缩数据。两种响应均包含 `Vary: Accept-Encoding`。浏览器 `fetch().arrayBuffer()` 自动解压，命令行可用 `curl --compressed`。HTTP 200 解压后的正文为裸字节，无文件头，长度为 `width × height × 4`。局部输出格第 `r` 行、第 `c` 列的字节偏移为 `4 × (r × width + c)`。用小端 IEEE 754 Float32 解码，按行从北向南排列，NaN 代表缺测。压缩时不要使用传输层的 `Content-Length` 推断格点数。响应头为 `Cache-Control: private, max-age=31536000, immutable`，缓存应使用带版本、时次、深度与档位的完整 URL。
-
-## 预测批次（前后端对接）
-
-预测算法位于 `server/forecasting/`，三个模型：`persistence`（持续性基线）、`damped_trend`（阻尼趋势）、`ar1`（逐格一阶自回归）。输出按平台预测规范发布到 `data/forecasts/algorithm/`，由点位时间序列接口统一读取。
-
-### 目录与批次
-
-```
-data/forecasts/
-├── copernicusmarine/<dataset>/operational/<批次日>/   # 官方预报（sync.py 下载）
-├── algorithm/<dataset>/<方法名>/<批次日>/            # 本模块输出
-└── model/<dataset>/<方法名>/<批次日>/                # 预留
-```
-
-- **批次日** = 历史场最后一个有效时次的 UTC 日期（即 `init_time` 的日期部分）
-- **方法名**即模型名：`persistence` / `damped_trend` / `ar1`
-- 每个预报时效单独一个日文件，文件名沿用 `cmems_mod_glo_phy-<var>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc`
-- 有效日期必须在**批次日 +1 至 +7 天**（`horizon` 取值 1～7）
-- 批次目录内同时写一份 `run.json`（回测指标、技能分数、文件清单），不参与读取链路
-
-### 发布命令（后端/算法侧）
-
-```powershell
-.\.venv\Scripts\python.exe -m server.forecasting.publish --nc data/raw/<global>.nc --model damped_trend --horizon 3
-```
-
-要求输入为**完整全球 1/12° CMEMS 网格**（`service.validate_field` 会校验经纬度坐标），区域子集无法发布。发布由 `server.datasets.preprocess.publish_days` 完成拆日、压缩和批次属性写入。
-
-### 输出文件规范（publish_days 强制）
-
-| 项 | 要求 |
-| --- | --- |
-| 变量 | 与源场同名（`so` / `thetao`），沿用单位、坐标与缺测掩膜 |
-| 维度 | `(time, depth, latitude, longitude)`，每个文件只含一个有效日期 |
-| 属性 | 必须 `available_at`（带时区）；可选 `run_time`（不得晚于 available_at）、`source_dataset` |
-| 压缩 | `zlib=True`、`shuffle=True`、`complevel=1`，chunks `(1, 1, min(256,H), min(256,W))` |
-| 校验 | 编码或属性不符时被 `is_published_forecast` 判为未完成格式，点位接口会跳过该文件 |
-
-### run.json 结构
-
-写在批次目录下（`data/forecasts/algorithm/<dataset>/<method>/<批次日>/run.json`），关键字段：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `run_id` | string | 批次 ID，格式 `fc-{variable}-{model}-{起报日期}-{发布时间}` |
-| `dataset_id` | string | 标准数据集 ID（`global-salinity` / `global-temperature`） |
-| `variable` | string | `so` 或 `thetao` |
-| `provider` / `method` | string | 固定 `algorithm`，以及模型名 |
-| `model` | string | `persistence` / `damped_trend` / `ar1` |
-| `params` | object | 模型超参数，例如 `{"window":10,"phi":0.5,"smooth_cells":8}` |
-| `init_time` | string | 起报时刻（UTC），历史场最后一个有效时次 |
-| `batch_date` | string | 批次日（目录名） |
-| `horizon` | integer | 预报时效天数，1～7 |
-| `times` | string[] | 各时效有效时刻，起报 +1 至 +`horizon` 天 |
-| `depths_m` | number[] | 层深数组，下标即 `depth_index` |
-| `width` / `height` | integer | 网格列数、行数 |
-| `path` | string | 批次目录相对 `data/forecasts/` 的路径 |
-| `files` | string[] | 本次发布的日文件名列表 |
-| `metrics` | object | 按模型 → 时效（`"0"` 为汇总）→ `{rmse, mae, bias, n, weight}` |
-| `skill` | object | 相对持续性的技能分数，正数优于基线，`null` 表示不可比 |
-| `fallback_cells` | object | 模型拟合失败退回持续性的格点累计数（仅在汇总中） |
-| `origins` | integer | 回测起报点数量 |
-
-### 前端如何读取
-
-统一定位到点位时间序列接口 **`GET /api/v1/field/timeseries`**：
-
-- 返回历史 7 天、基准日，以及各来源未来 7 天预报
-- 本模块批次表现为 `provider=algorithm`、`method=damped_trend`、`batch_date=2026-12-09`
-- 与 `provider=copernicus` 的官方预报并列展示，前端按来源/方法分色即可
-- **注意**：`/api/v1/forecast/runs` 系列接口尚未实现；需要批次元数据时直接读批次目录下的 `run.json`
-
-### 与标准源场的差异（前端注意）
-
-| 维度 | 标准 CMEMS 日文件 | 算法预测日文件 |
-| --- | --- | --- |
-| 时间含义 | 观测/分析有效日 | 预报时效有效日，**不含初始场** |
-| `run_time` | 无 | 起报时刻，同一批次所有文件相同 |
-| 缺测 | NaN 表示陆地 | 同上；初始场缺测在预测中保持 NaN |
-| 其它 | — | 变量、坐标、压缩编码与源场完全一致 |
-
-### 前后端契约要点
-
-#### 1. 初始场不在预测输出里
-
-起报当天的观测需从 `data/source/<dataset>/` 的日文件读取（`init_time` 那天），预测文件从起报 +1 天开始。
-
-#### 2. 纬度方向
-
-日文件沿用源场布局（纬度升序），读取链路通过 `service.validate_field` 与 `direct_layout` 统一处理方向，前端不需要关心文件内部方向。
-
-#### 3. NaN 代表缺测
-
-预测文件中陆地与缺测均为 float32 NaN，前端绘图必须跳过，勿当 0 处理。
-
-#### 4. horizon 只能是 1～7
-
-`publish_days` 拒绝超出批次日 +7 天的有效日期，`publish()` 在入口处也会给出明确报错。
-
-#### 5. fallback 格点不写入文件
-
-模型拟合失败退回持续性的格点只在 `run.json.fallback_cells` 汇总计数，不单独成文件。需要格点级标记时再扩展发布逻辑。
-
-#### 6. data/forecasts 不参与版本管理
-
-`/data` 在 `.gitignore` 中，预报批次是本地运行时产物，演示环境需先运行发布命令生成。
-
-### 算法输入/输出契约（后端内部，前端可跳过）
-
-```python
-# 输入契约：FieldHistory
-FieldHistory(
-    values: np.ndarray,   # shape (time, depth, lat, lon), float32, NaN=缺测
-    times:  np.ndarray,   # 严格逐日递增 datetime64[s]，至少 2 天
-    depths_m: np.ndarray, # 向下为正的层深
-    latitude: np.ndarray, # 北 → 南严格递减
-    longitude: np.ndarray,# 西 → 东严格递增
-    variable: str,        # "so" 或 "thetao"
-    units: str,
-)
-
-# 输出契约：Forecast
-Forecast(
-    values: np.ndarray,   # shape (horizon, depth, lat, lon), float32
-    lead_days: np.ndarray,# [1, 2, 3, ..., horizon]
-    init_time: np.datetime64,
-    variable: str,
-    units: str,
-    model: str,
-    params: dict,
-    fallback: np.ndarray | None,  # shape (depth, lat, lon), True=退回持续性
-)
-```
-
-入口函数 `server.forecasting.service.load_history(path)` 自动纠正坐标顺序，但调用方可通过 `bbox`、`depth_indices`、`max_days` 做裁剪。
 
 ## 完整用例：同一位置的概览与原生盐度
 
@@ -360,7 +342,7 @@ def get_data(path):
 
 datasets = get_data(api + "/datasets")
 dataset = next(item for item in datasets if item["variable"] == "so")
-meta = get_data(f"{api}/datasets/{dataset['dataset_id']}/metadata")
+meta = get_data(f"{api}/datasets/{dataset['dataset_id']}/metadata?time=2026-12-09T00:00:00Z")
 lon, lat = -16.5, 11.41667
 xs, ys = meta["longitude_edges"], meta["latitude_edges"]
 col = next(i for i in range(meta["width"]) if xs[i] <= lon < xs[i + 1])
@@ -386,6 +368,6 @@ for scale in (0.25, 0.05):
     query["previous_scale"] = scale  # 本例的两次请求分别选中不同档位
 ```
 
-当前样本预期输出为两行，分别是 `3×3  area_weighted_mean  32.174614` 和 `1×1  native  32.150967`。二进制块会将加权结果舍入为 Float32。
+当前样本预期输出为两行，分别是 `3×3  area_weighted_mean  32.172375` 和 `1×1  native  32.166519`。二进制块会将加权结果舍入为 Float32。
 
 **错误用例。** 在已发布样本可用时，执行 `curl.exe -i "$api/datasets/unknown/metadata"`，返回 HTTP 404，正文为 `{"code":1000,"message":"Unknown dataset.","data":null}`。执行 `curl.exe -i "$api/field?dataset_id=global-salinity"` 可查看缺少清单参数时的 HTTP 422，正文为 `{"code":1001,"message":"Request validation failed.","data":null}`。

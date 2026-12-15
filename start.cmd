@@ -23,7 +23,7 @@ if not exist "%VENV_PYTHON%" (
 "%VENV_PYTHON%" -c "import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 'Expected Python 3.12 in .venv.')" || exit /b 1
 
 echo Installing and checking backend dependencies...
-uv pip install --python "%VENV_PYTHON%" -r requirements.txt || exit /b 1
+uv pip install --python "%VENV_PYTHON%" -r requirements.txt -c requirements.lock || exit /b 1
 uv pip check --python "%VENV_PYTHON%" || exit /b 1
 "%VENV_PYTHON%" -m server.main
 exit /b %errorlevel%

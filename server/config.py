@@ -36,6 +36,13 @@ class CacheSettings(ConfigSection):
         return self
 
 
+class UploadSettings(ConfigSection):
+    max_mib: int = Field(strict=True, ge=1)
+    reserve_mib: int = Field(strict=True, ge=0)
+    max_concurrent: int = Field(strict=True, ge=1)
+    timeout_seconds: int = Field(strict=True, ge=1)
+
+
 class DatabaseSettings(ConfigSection):
     host: str
     port: int = Field(strict=True, ge=1, le=65535)
@@ -86,6 +93,7 @@ class CopernicusSettings(ConfigSection):
 class Settings(ConfigSection):
     server: ServerSettings
     cache: CacheSettings
+    upload: UploadSettings
     database: DatabaseSettings
     assistant: AssistantSettings
     copernicus: CopernicusSettings
