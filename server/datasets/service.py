@@ -76,10 +76,15 @@ class Grid:
     available_times: tuple = ()
     selected_time: str = ""
     direct: bool = False
+    forecast: dict | None = None
 
     @property
     def dataset_id(self):
-        return self.path.parent.name
+        return self.forecast["dataset_id"] if self.forecast else self.path.parent.name
+
+    @property
+    def public_version(self):
+        return self.forecast["forecast_id"] + "-" + self.version if self.forecast else self.version
 
     @property
     def variable(self):
@@ -91,7 +96,8 @@ class Grid:
 
     def metadata(self):
         height, width = self.shape
-        return dict(dataset_id=self.dataset_id, version=self.version, variable=self.variable,
+        return dict(self.forecast or {}, data_type="forecast" if self.forecast else "source",
+                    dataset_id=self.dataset_id, version=self.public_version, variable=self.variable,
                     times=list(self.available_times), selected_time=self.selected_time,
                     depths_m=self.depths, units=self.units,
                     width=width, height=height, longitude_edges=self.lon.tolist(),
@@ -213,9 +219,9 @@ def open_field(path):
 
 
 @lru_cache(maxsize=32)
-def prepare(path, version):
+def prepare(path, version, dataset_id=None):
     with open_field(path) as ds:
-        variable = FIELD_TYPES[path.parent.name].variable
+        variable = FIELD_TYPES[dataset_id or path.parent.name].variable
         field = validate_field(ds, variable)
         lon = boundaries(field.longitude.values)
         if np.isclose(lon[-1] - lon[0], 360):

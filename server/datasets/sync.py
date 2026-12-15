@@ -16,6 +16,7 @@ import xarray as xr
 from server.config import DepthRange, startup_settings
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
+from server.datasets.forecast_catalog import expire_forecasts
 from server.datasets.forecast_storage import official_method_dir
 from server.datasets.preprocess import _scan_lock, process_pending, publish_days, write_day
 
@@ -36,30 +37,6 @@ def select_depths(native_depths, selections):
         else:
             selected.add(float(levels[np.abs(levels - item).argmin()]))
     return sorted(selected)
-
-
-def expire_forecasts(today): 
-    """Only remove our valid-day NCs; uploaded source and other producers are separate."""
-    for dataset, spec in FIELD_TYPES.items():
-        for path in official_method_dir(dataset).glob("*/*_????_??_??.nc"):
-            _expire_day(path, spec.variable, today)
-
-
-def _expire_day(path, variable, today):
-    suffix = service.DAY_SUFFIX.search(path.name)
-    if suffix is None or path.resolve() != path.absolute():
-        return
-    try:
-        date.fromisoformat(path.parent.name)
-        valid = date.fromisoformat(suffix[1].replace("_", "-"))
-    except ValueError:
-        return
-    if valid <= today and path.name == service.daily_name(variable, valid):
-        with service.PUBLISH_LOCK:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                log.warning("Expiry deferred for %s (%s)", path.name, type(exc).__name__)
 
 
 @contextmanager

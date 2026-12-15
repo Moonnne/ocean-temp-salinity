@@ -1,5 +1,6 @@
 """FastAPI application entry point."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 import asyncio
 from contextlib import asynccontextmanager
@@ -18,7 +19,7 @@ from server.datasets import service
 from server.datasets.cache import BlockCache
 from server.datasets.forecast_storage import ensure_forecast_directories
 from server.datasets.preprocess import process_pending
-from server.datasets.sync import synchronize
+from server.datasets.sync import expire_forecasts, synchronize
 
 try:
     listener = startup_settings().server
@@ -39,14 +40,25 @@ async def lifespan(app):
         except OSError as exc:
             logging.getLogger(__name__).warning("Local preprocessing unavailable: %s", exc)
 
+    async def cleanup():
+        try:
+            await asyncio.to_thread(expire_forecasts, datetime.now(UTC).date())
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Forecast cleanup deferred: %s", exc)
+
     await process()
+    await cleanup()
     stop = asyncio.Event()
 
     async def idle_worker():
+        next_cleanup = monotonic() + 3600
         while not stop.is_set():
             try:
                 await asyncio.wait_for(stop.wait(), timeout=5)
             except TimeoutError:
+                if monotonic() >= next_cleanup:
+                    await cleanup()
+                    next_cleanup = monotonic() + 3600
                 if app.state.requests == 0 and monotonic() - app.state.last_request >= 5:
                     await process(one=True)
 

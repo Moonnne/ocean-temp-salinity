@@ -11,11 +11,13 @@ import yaml
 from netCDF4 import Dataset
 from pydantic import ValidationError
 
-from server.api.datasets import timeseries
+from fastapi import HTTPException
+
+from server.api.datasets import datasets, forecasts, published_grid, published_slice, selection, timeseries
 from server.config import CONFIG_TEMPLATE, CopernicusSettings
 from server.datasets import service
 from server.datasets.forecast_storage import ensure_forecast_directories
-from server.datasets.preprocess import process_pending
+from server.datasets.preprocess import process_pending, publish_days
 from server.datasets.sync import expire_forecasts, synchronize
 
 
@@ -68,7 +70,7 @@ class SyncTests(unittest.TestCase):
         unrelated = batch / "manual.nc"
         unrelated.touch()
         synchronize(self.config)
-        self.assertFalse(expired.exists())
+        self.assertTrue(expired.exists())  # An unpublished file outside the batch is untouched.
         self.assertTrue(unrelated.exists())
         updated = timeseries(self.key, self.today, 0., 1., 195.).data
         self.assertEqual(updated["baseline"]["value"], 24.)
@@ -91,6 +93,100 @@ class SyncTests(unittest.TestCase):
         self.offline = True
         self.assertEqual(synchronize(self.config), 1)
         self.assertEqual(timeseries(self.key, self.today, 0., 1., 195.).data["forecast"]["series"], both)
+
+    def snapshot(self, category, batch, valid, *, late=False, run=None):
+        folder = service.DATA / "forecasts" / category / self.key / "test" / batch.isoformat()
+        path = service.DATA / "incoming.nc"
+        with self.remote(variables=["so"]) as ds:
+            stamp = valid if late else batch
+            attrs = dict(available_at=f"{stamp}T00:00:00+00:00")
+            if run is not None:
+                attrs["run_time"] = run
+            ds.isel(time=[2]).assign_coords(time=[np.datetime64(valid, "ns")]).assign_attrs(attrs).to_netcdf(path)
+        return publish_days(path, self.key, folder, batch=batch)[0]
+
+    def test_forecast_only_map_and_version_isolation(self):
+        day = self.today + timedelta(days=1)
+        for category in ("algorithm", "model"):
+            self.snapshot(category, self.today, day)
+        self.assertEqual(datasets().data, [])
+        entries = forecasts(self.key, method="test", batch_date=self.today).data
+        self.assertEqual(len(entries), 2)
+        stamp = f"{day}T00:00:00Z"
+        grids = []
+        for item in entries:
+            self.assertEqual(forecasts(provider=item["provider"]).data, [item])
+            grid = published_grid(self.key, stamp, item["forecast_id"])
+            self.assertEqual(grid.metadata()["times"], [stamp])
+            self.assertEqual(grid.metadata()["version"], item["versions"][stamp])
+            self.assertEqual(grid.metadata()["data_type"], "forecast")
+            grid_selection = selection(grid, grid.public_version, stamp, 2)
+            self.assertEqual(grid_selection.depth_index, 2)
+            block = service.block_bytes(grid, 0, 2, 1, 0, 0)
+            self.assertEqual(np.frombuffer(block, dtype="<f4").tolist(), [40., 41., 42., 43.])
+            comparison = timeseries(self.key, self.today, 0, 1, 195, item["forecast_id"]).data["comparison"]
+            self.assertIsNone(comparison["mae"])
+            self.assertEqual(comparison["rows"][0]["prediction"], 40.)
+            grids.append(grid)
+        with self.assertRaises(HTTPException) as error:
+            selection(grids[0], grids[1].public_version, stamp, 2)
+        self.assertEqual(error.exception.status_code, 409)
+        current = grids[0]
+        identifier = current.forecast["forecast_id"]
+        published_slice(self.key, stamp, current.public_version, identifier)
+        os.utime(current.path, (100000, 100000))
+        with self.assertRaises(HTTPException) as stale:
+            published_slice(self.key, stamp, current.public_version, identifier)
+        self.assertEqual(stale.exception.status_code, 409)
+        fresh = published_grid(self.key, stamp, identifier)
+        self.assertNotEqual(fresh.public_version, current.public_version)
+        for key, identifier in ((self.key, "../bad"), ("global-temperature", entries[0]["forecast_id"])):
+            with self.assertRaises(HTTPException) as error:
+                published_grid(key, stamp, identifier)
+            self.assertEqual(error.exception.status_code, 404)
+
+    def test_missing_layers_and_different_runs_never_mix(self):
+        yesterday = self.today - timedelta(days=1)
+        for lead in (1, 2):
+            self.snapshot("model", self.today, self.today + timedelta(days=lead),
+                          run=f"{yesterday}T0{lead}:00:00Z")
+        first, second = forecasts(self.key, "model").data
+        self.assertNotEqual(first["forecast_id"], second["forecast_id"])
+        self.assertEqual(len(first["times"]), 1)
+        with self.assertRaises(HTTPException) as missing:
+            published_grid(self.key, second["times"][0], first["forecast_id"])
+        self.assertEqual(missing.exception.status_code, 422)
+        comparison = timeseries(self.key, self.today, 0, 1, 200, first["forecast_id"]).data["comparison"]
+        self.assertIsNone(comparison["rows"][0]["prediction"])
+        self.assertEqual(comparison["count"], 0)
+        self.assertIsNone(comparison["rmse"])
+
+    def test_retention_by_valid_day_and_historical_comparison(self):
+        week = timedelta(days=7)
+        boundary = self.today - week
+        past = self.today - timedelta(days=2)
+        for category in ("algorithm", "model", "copernicusmarine"):
+            old = self.snapshot(category, boundary - week, boundary - timedelta(days=1))
+            retained = self.snapshot(category, boundary - week, boundary)
+            self.assertEqual(forecasts(self.key, batch_date=boundary - week).data[0]["times"],
+                             [f"{boundary}T00:00:00Z"])
+            expire_forecasts(self.today)
+            self.assertFalse(old.exists())
+            self.assertTrue(retained.exists())
+        self.config.history_lookback_days = 7
+        synchronize(self.config)
+        for late in (False, True):
+            batch = past - timedelta(days=1 + int(late))
+            self.snapshot("model", batch, past, late=late)
+            item, = forecasts(self.key, "model", "test", batch).data
+            result = timeseries(self.key, self.today, 0, 1, 195, item["forecast_id"]).data
+            comparison = result["comparison"]
+            self.assertEqual(comparison["rows"][0]["reference"], 8.)
+            self.assertEqual(comparison["count"], 0 if late else 1)
+            self.assertEqual(comparison["mae"], None if late else 32.)
+            self.assertEqual(comparison["rmse"], None if late else 32.)
+            self.assertEqual(comparison["rows"][0]["on_time"], not late)
+        self.assertNotIn("comparison", timeseries(self.key, self.today, 0, 1, 195).data)
 
     def test_all_producers_publish_compressed_daily_fields(self):
         self.config.sync_forecasts = True

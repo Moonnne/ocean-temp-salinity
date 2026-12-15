@@ -31,9 +31,8 @@ ocean-temp-salinity/
 │   │   ├── responses.py            # 统一 JSON 响应模型与成功响应
 │   │   ├── errors.py               # 异常到 HTTP 和业务错误的映射
 │   │   ├── health.py               # PostgreSQL 可用性检查
-│   │   ├── datasets.py             # 类型目录、上传、元数据、视野清单与分块下载
+│   │   ├── datasets.py             # 类型、上传、源场与预报目录、地图与点位查询
 │   │   ├── analysis.py             # 规划：统计分析
-│   │   ├── forecasts.py            # 规划：预测批次
 │   │   └── assistant.py            # 规划：对话入口
 │   ├── datasets/
 │   │   ├── field_types/
@@ -46,8 +45,9 @@ ocean-temp-salinity/
 │   │   ├── import_raw.py           # 本地 NC 导入命令
 │   │   ├── preprocess.py           # 按日拆分、同日补层与发布
 │   │   ├── forecast_storage.py     # 预报分类目录与批次定位
+│   │   ├── forecast_catalog.py     # 已发布预报的目录、批次标识、版本与有效日清理
 │   │   ├── sync.py                 # Copernicus 源场和官方预报同步
-│   │   ├── timeseries.py           # 逐日原生格点与多来源预报查询
+│   │   ├── timeseries.py           # 逐日原生格点、多来源预报和同批次误差统计
 │   │   └── register.py             # 本地预处理命令、可选的已发布日文件索引
 │   ├── analysis/
 │   │   ├── service.py              # 规划：分析流程
@@ -110,6 +110,7 @@ ocean-temp-salinity/
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
 - 新增同一全球网格上的标量数据时，在 `server/datasets/field_types/` 定义数据集 ID 与 NC 变量名，并在该包的 `__init__.py` 注册。显示名称和默认色标范围由前端维护。
 - **数据访问与算法**按职责放置。有元数据读写时，在所属模块的 `repository.py` 中组织 SQL，复用 `server/db.py` 的连接逻辑。预测算法接收带坐标的温盐数据及预测时效，返回预测结果；读取输入文件和登记批次由预测 Service 负责。
+- **预报地图**复用元数据、清单与分块接口，携带 `/api/v1/forecasts` 返回的 `forecast_id`。按 UTC 有效日保留前七天、当天及后七天。清理范围只包括已归档的过期预报。
 - **预测文件**由预处理按有效日输出为 `.nc`，与 `source` 共用日文件名和 zlib 一级加 shuffle 的无损编码。算法和模型将完整 NetCDF 交付到对应的批次目录，沿用源场的变量、坐标、数据类型、单位与缺测掩膜，只更新预测值、有效日期和批次属性。[预测日文件格式](API.md)
 
 例如，新增区域均值功能时，请求参数校验放在 `server/api/analysis.py`，统计逻辑放在 `server/analysis/`。侧栏请求同一统计量时，直接复用分析 Service。变更接口时，用同一个样本核对 API 响应中的单位、实际深度及缺测值与源数据一致。

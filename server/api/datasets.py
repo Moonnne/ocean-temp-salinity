@@ -13,7 +13,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from server.api.responses import ApiResponse, success
-from server.datasets import service
+from server.datasets import forecast_catalog, service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.field_types.base import FieldType
 from server.datasets.preprocess import validate_upload
@@ -112,11 +112,25 @@ async def upload(request: Request) -> ApiResponse[dict]:
         staging.unlink(missing_ok=True)
 
 
-def published_grid(dataset_id: str, time: str | None = None) -> service.Grid:
+@router.get("/forecasts")
+def forecasts(dataset_id: str | None = None, provider: str | None = None,
+              method: str | None = None, batch_date: date | None = None) -> ApiResponse[list[dict]]:
+    if dataset_id is not None and dataset_id not in FIELD_TYPES:
+        raise HTTPException(404, "Unknown dataset.")
+    return success(forecast_catalog.list_batches(dataset_id, provider, method, batch_date))
+
+
+def _grid(dataset_id, time, forecast_id, version=None):
     if dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
     try:
+        if forecast_id is not None:
+            if version is not None:
+                return forecast_catalog.field_grid(dataset_id, forecast_id, time, version)
+            return forecast_catalog.grid_for(dataset_id, forecast_id, time)
         return service.current_grid(dataset_id, time)
+    except forecast_catalog.UnknownBatch:
+        raise HTTPException(404, "Forecast batch unavailable. Refresh the forecast list.") from None
     except KeyError:
         raise HTTPException(422, "Unknown time or missing NetCDF coordinate.") from None
     except ValueError as exc:
@@ -127,17 +141,31 @@ def published_grid(dataset_id: str, time: str | None = None) -> service.Grid:
         raise HTTPException(503, "Global NetCDF or its overview storage is unavailable.") from None
 
 
-Grid = Annotated[service.Grid, Depends(published_grid)]
+def published_grid(dataset_id: str, time: str | None = None,
+                   forecast_id: str | None = None) -> service.Grid:
+    return _grid(dataset_id, time, forecast_id)
+
+
+def published_slice(dataset_id: str, time: str, version: str,
+                    forecast_id: str | None = None) -> service.Grid:
+    return _grid(dataset_id, time, forecast_id, version)
 
 
 @router.get("/field/timeseries")
 def timeseries(dataset_id: str, base_date: date, longitude: Annotated[float, Query(ge=-180, le=180)],
                latitude: Annotated[float, Query(ge=-90, le=90)],
-               depth_m: Annotated[float, Query(ge=0, allow_inf_nan=False)]) -> ApiResponse[dict]:
+               depth_m: Annotated[float, Query(ge=0, allow_inf_nan=False)],
+               forecast_id: str | None = None) -> ApiResponse[dict]:
     if dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
     try:
-        return success(point_series(dataset_id, base_date, longitude, latitude, depth_m))
+        return success(point_series(dataset_id, base_date, longitude, latitude, depth_m, forecast_id))
+    except forecast_catalog.UnknownBatch:
+        raise HTTPException(404, "Forecast batch unavailable.") from None
+    except service.SourceChanged:
+        raise HTTPException(409, "Data changed. Refresh the forecast list.") from None
+    except OSError:
+        raise HTTPException(503, "Point data unavailable. Refresh the forecast list.") from None
     except (ValueError, OverflowError) as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -156,7 +184,7 @@ def dataset_types() -> ApiResponse[list[FieldType]]:
 
 
 @router.get("/datasets/{dataset_id}/metadata")
-def metadata(grid: Grid) -> ApiResponse[dict]:
+def metadata(grid: Annotated[service.Grid, Depends(published_grid)]) -> ApiResponse[dict]:
     return success(grid.metadata())
 
 
@@ -167,9 +195,9 @@ class Selection:
     depth_index: int
 
 
-def selection(grid: Grid, version: str, time: str, depth_index: int,
+def selection(grid: Annotated[service.Grid, Depends(published_slice)], version: str, time: str, depth_index: int,
               variable: str | None = None) -> Selection:
-    if version != grid.version:
+    if version != grid.public_version:
         raise HTTPException(409, "Dataset changed. Refresh metadata.")
     if variable is not None and variable != grid.variable:
         raise HTTPException(422, "Variable does not match the dataset.")
@@ -205,8 +233,10 @@ def manifest(request: Request, field: Field,
     grid = field.grid
     factor, blocks = grid.select_blocks(parse_bbox(bbox), degrees_per_pixel, previous_scale, max_native_blocks)
     time = grid.times[field.time_index]
-    params = dict(dataset_id=grid.dataset_id, version=grid.version, variable=grid.variable,
+    params = dict(dataset_id=grid.dataset_id, version=grid.public_version, variable=grid.variable,
                   time=time, depth_index=field.depth_index, factor=factor)
+    if grid.forecast:
+        params["forecast_id"] = grid.forecast["forecast_id"]
     base = request.url_for("field_block").path
     for block in blocks:
         query = urlencode(dict(params, row=block["block_row"], col=block["block_col"]))
