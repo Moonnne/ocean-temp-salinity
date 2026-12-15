@@ -7,3 +7,4 @@ class FieldType:
 
     dataset_id: str
     variable: str
+    units: tuple[str, ...] = ()

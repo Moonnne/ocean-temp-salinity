@@ -7,6 +7,7 @@ from functools import lru_cache
 import logging
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import monotonic
 from uuid import uuid4
 
 from netCDF4 import Dataset
@@ -25,6 +26,20 @@ WEEK = timedelta(days=7)
 # A local subset cannot tell us which remote levels are nearest. Remember only
 # the last verified source-only selection per variable for this UTC window.
 _source_checks = {}
+# Only successfully read all-NaN planes are deferred. Failed reads retry on the next pass.
+_empty_until = {}
+EMPTY_RECHECK_SECONDS = 6 * 3600
+
+
+def missing_layers(path, targets, present, manual=False):
+    missing = []
+    version = service.source_version(path) if path.is_file() else None
+    for z in targets:
+        if service.layer_index(present, z) is not None:
+            continue
+        if manual or _empty_until.get((path, version, z), 0) <= monotonic():
+            missing.append(z)
+    return missing
 
 
 def select_depths(native_depths, selections):
@@ -63,7 +78,7 @@ def present_layers(path, version, variable, stamp, targets):
         height = field.sizes["latitude"]
     found = []
     for i, z in enumerate(levels):
-        if not np.isclose(targets, z, atol=1e-4, rtol=0).any():
+        if not np.isclose(targets, z, atol=service.DEPTH_ATOL, rtol=0).any():
             continue
         # An empty polar strip does not imply an empty layer. Stop at the
         # first finite value, reading at most one chunk-high strip at a time.
@@ -80,13 +95,16 @@ def present_layers(path, version, variable, stamp, targets):
 def download_layers(staging, remote, stamp, selected):
     """Stage one global plane at a time; a failed layer can be retried independently."""
     count = 0
-    valid = set()
+    valid, empty = set(), set()
     for depth in selected:
+        started = monotonic()
         try:
             plane = remote.sel(time=[stamp], depth=[depth]).load()
         except Exception as exc:
             log.warning("Layer unavailable: %s %s %s m (%s)", remote.name, stamp, depth, type(exc).__name__)
             continue
+        log.debug("job=download variable=%s time=%s depth_m=%s elapsed_s=%.3f",
+                  remote.name, stamp, depth, monotonic() - started)
         with service.IO_LOCK:
             if count == 0:
                 write_day(staging, plane, None, appendable_depth=True)
@@ -97,18 +115,20 @@ def download_layers(staging, remote, stamp, selected):
         count += 1
         if np.isfinite(plane.values).any():
             valid.add(depth)
+        else:
+            empty.add(depth)
     if count == 0:
         raise OSError("No requested layer could be downloaded")
-    return valid
+    return valid, empty
 
 
-def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_hours):
+def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_hours, manual=False):
     variable = FIELD_TYPES[key].variable
     times = remote.time.values
     indices = np.flatnonzero(times.astype("datetime64[D]") == np.datetime64(day))
     if len(indices) != 1:
         log.info("Unavailable or ambiguous daily time: %s %s", key, day)
-        return
+        return "unavailable"
     stamp = times[indices[0]]
     name = service.daily_name(variable, day)
     if forecast:
@@ -120,16 +140,16 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
     if path.is_file():
         existing = present_layers(path, service.source_version(path), variable, stamp, tuple(targets))
         refresh = forecast and datetime.now(UTC).timestamp()-path.stat().st_mtime >= refresh_hours*3600
-    missing = [z for z in targets if not np.isclose(existing, z, atol=1e-4, rtol=0).any()]
+    missing = missing_layers(path, targets, existing, manual)
     selected = targets if refresh else missing
     if not selected:
-        return
+        return "complete" if len(existing) == len(targets) else "deferred"
 
     with temporary_nc() as staging:
-        valid = download_layers(staging, remote, stamp, selected)
-        if refresh and not set(existing).issubset(valid):
+        valid, empty = download_layers(staging, remote, stamp, selected)
+        if refresh and any(service.layer_index(tuple(valid), z) is None for z in existing):
             log.info("Incomplete forecast refresh for %s %s; keeping previous snapshot", key, day)
-            return
+            return "partial"
         with service.IO_LOCK:
             if forecast:
                 with Dataset(staging, "a") as nc:
@@ -143,22 +163,39 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
         if not forecast:
             process_pending()
 
+    if not path.is_file():
+        return "unpublished"
+    version = service.source_version(path)
+    published = present_layers(path, version, variable, stamp, tuple(targets))
+    for z in empty:
+        if service.layer_index(published, z) is None:
+            _empty_until[path, version, z] = monotonic() + EMPTY_RECHECK_SECONDS
+    gaps = [z for z in targets if service.layer_index(published, z) is None]
+    if gaps:
+        log.warning("Missing published depths %s %s: %s", key, day, gaps)
+        return "partial" if published else "empty"
+    return "complete"
 
-def sources_complete(key, selection, first, last):
+
+def local_status(key, selection, first, last):
+    """Return None for a required remote pass, otherwise the count of deferred days."""
+    deferred = 0
     previous = _source_checks.get(key)
     if not previous or previous[0] != selection:
-        return False
+        return None
     _, targets, stamps = previous
     variable = FIELD_TYPES[key].variable
     for offset in range((last-first).days + 1):
         day = first + timedelta(days=offset)
         path = service.SOURCE / key / service.daily_name(variable, day)
         if day not in stamps or not path.is_file():
-            return False
+            return None
         levels = present_layers(path, service.source_version(path), variable, stamps[day], targets)
-        if any(not np.isclose(levels, z, atol=1e-4, rtol=0).any() for z in targets):
-            return False
-    return True
+        if missing_layers(path, targets, levels):
+            return None
+        if len(levels) != len(targets):
+            deferred += 1
+    return deferred
 
 
 def synchronize(config, requested=None, stopping=lambda: False):
@@ -174,19 +211,28 @@ def synchronize(config, requested=None, stopping=lambda: False):
     service.RAW.mkdir(parents=True, exist_ok=True)
     with _scan_lock(".copernicus-sync.lock") as acquired:
         if not acquired:
-            return
+            log.warning("Synchronization already running")
+            return 1
+        for key, deadline in list(_empty_until.items()):
+            if deadline <= monotonic():
+                del _empty_until[key]
         if requested is None:
             expire_forecasts(today)
         failures = 0
         for key, remote_id in config.variables.items():
             if stopping():
-                return
+                return failures + 1
             variable = FIELD_TYPES[key].variable
             try:
                 source_only = requested is None and not config.sync_forecasts
                 selection = (service.SOURCE, remote_id, first, last, config.model_dump_json(include={"depths_m"}))
-                if source_only and sources_complete(key, selection, first, last):
-                    continue
+                if source_only:
+                    pending = local_status(key, selection, first, last)
+                    if pending is not None:
+                        failures += pending
+                        if pending:
+                            log.info("Deferring %d empty-layer days for %s", pending, key)
+                        continue
                 with copernicusmarine.open_dataset(
                     dataset_id=remote_id, variables=[variable], username=config.username,
                     password=config.password.get_secret_value(), start_datetime=first.isoformat(),
@@ -197,6 +243,7 @@ def synchronize(config, requested=None, stopping=lambda: False):
                     remote = service.validate_field(ds, variable)
                     targets = select_depths(remote.depth.values, config.depths_m)
                     if not targets:
+                        failures += 1
                         log.warning("No native depth matches the configured ranges for %s", key)
                         continue
                     log.info("Sync %s native depths (m): %s", key, targets)
@@ -209,10 +256,13 @@ def synchronize(config, requested=None, stopping=lambda: False):
                         _source_checks[key] = selection, tuple(targets), verified
                     for day in sorted(days, key=lambda d: (d < today, abs(d-today))):
                         if stopping() or datetime.now(UTC).date() != today:
-                            return
+                            return failures + 1
                         try:
-                            sync_day(remote, key, remote_id, day, today, targets, day > today,
-                                     config.forecast_refresh_hours)
+                            status = sync_day(remote, key, remote_id, day, today, targets, day > today,
+                                              config.forecast_refresh_hours, manual=requested is not None)
+                            if status != "complete":
+                                failures += 1
+                                log.warning("Sync %s %s: %s", key, day, status)
                         except Exception as exc:
                             failures += 1
                             log.warning("Sync failed for %s %s (%s)", key, day, type(exc).__name__)

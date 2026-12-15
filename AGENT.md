@@ -12,15 +12,17 @@ ocean-temp-salinity/
 ├── README.md
 ├── .gitignore
 ├── requirements.txt
+├── requirements.lock              # 启动脚本使用的依赖版本约束
 ├── start.cmd
 ├── start.sh
-├── config.yaml                     # 首次后启动生成，本地配置
+├── config.yaml                     # 首次启动生成，本地配置
 ├── .venv/                          # 本地 Python 3.12 环境
 ├── docs/
 │   └── ocean-temperature-salinity-platform-plan.md
 ├── server/
 │   ├── __init__.py
 │   ├── main.py                     # 应用入口、挂载路由、首页跳转
+│   ├── workers.py                  # 后台扫描、预报清理、同步和缓存回收
 │   ├── config.py
 │   ├── config.example.yaml         # 首次启动时复制的模板
 │   ├── db.py                       # PostgreSQL 连接与环境检查
@@ -28,10 +30,12 @@ ocean-temp-salinity/
 │   │   ├── __init__.py
 │   │   ├── router.py               # 声明版本前缀，注册各 Controller
 │   │   ├── dependencies.py
+│   │   ├── schemas.py              # 业务响应结构
+│   │   ├── uploads.py              # 流式接收、请求限额、查询上传状态
 │   │   ├── responses.py            # 统一 JSON 响应模型与成功响应
 │   │   ├── errors.py               # 异常到 HTTP 和业务错误的映射
 │   │   ├── health.py               # PostgreSQL 可用性检查
-│   │   ├── datasets.py             # 类型、上传、源场与预报目录、地图与点位查询
+│   │   ├── datasets.py             # 类型、源场与预报目录、地图与点位查询
 │   │   ├── analysis.py             # 规划：统计分析
 │   │   └── assistant.py            # 规划：对话入口
 │   ├── datasets/
@@ -41,7 +45,9 @@ ocean-temp-salinity/
 │   │   │   ├── temperature.py     # 海水位温
 │   │   │   └── __init__.py        # 显式导入并注册各类型
 │   │   ├── service.py              # 全球网格校验、目录索引、空间切片与采样
-│   │   ├── cache.py                # 进程内数值块与 gzip 缓存
+│   │   ├── cache.py                # 进程内数值块、gzip 与点值缓存
+│   │   ├── uploads.py              # 本地暂存、入队、任务回执
+│   │   ├── repository.py           # 可选 PostgreSQL 日文件索引 SQL
 │   │   ├── import_raw.py           # 本地 NC 导入命令
 │   │   ├── preprocess.py           # 按日拆分、同日补层与发布
 │   │   ├── forecast_storage.py     # 预报分类目录与批次定位
@@ -72,6 +78,8 @@ ocean-temp-salinity/
 │       ├── assistant/
 │       └── api/                    # 客户端统一设置 API 基址
 ├── tests/
+│   ├── test_contracts.py           # ASGI 接口与索引隔离测试
+│   ├── benchmark_forecasts.py      # 临时合成预报目录基准
 │   ├── fixtures/
 │   ├── datasets/
 │   ├── analysis/
@@ -108,7 +116,7 @@ ocean-temp-salinity/
 
 - **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
-- 新增同一全球网格上的标量数据时，在 `server/datasets/field_types/` 定义数据集 ID 与 NC 变量名，并在该包的 `__init__.py` 注册。显示名称和默认色标范围由前端维护。
+- 新增同一全球网格上的标量数据时，在 `server/datasets/field_types/` 定义数据集 ID、NC 变量名与支持的物理单位，并在该包的 `__init__.py` 注册。显示名称和默认色标范围由前端维护。
 - **数据访问与算法**按职责放置。有元数据读写时，在所属模块的 `repository.py` 中组织 SQL，复用 `server/db.py` 的连接逻辑。预测算法接收带坐标的温盐数据及预测时效，返回预测结果；读取输入文件和登记批次由预测 Service 负责。
 - **预报地图**复用元数据、清单与分块接口，携带 `/api/v1/forecasts` 返回的 `forecast_id`。按 UTC 有效日保留前七天、当天及后七天。清理范围只包括已归档的过期预报。
 - **预测文件**由预处理按有效日输出为 `.nc`，与 `source` 共用日文件名和 zlib 一级加 shuffle 的无损编码。算法和模型将完整 NetCDF 交付到对应的批次目录，沿用源场的变量、坐标、数据类型、单位与缺测掩膜，只更新预测值、有效日期和批次属性。[预测日文件格式](API.md)
@@ -117,11 +125,14 @@ ocean-temp-salinity/
 
 ## 依赖与配置
 
-- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。新增直接依赖时更新 [requirements.txt](requirements.txt)。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
+- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
 - 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。
 
 - 已发布的标准日文件通过 h5netcdf 校验坐标、通过 h5py 读取数值窗口。外部原件继续经过 netCDF4 解码和预处理。发布时在 `PUBLISH_LOCK` 下原子替换，成功后使源目录索引失效。不能持有发布锁等待写入锁。
-- 原生块、面积加权块及其 gzip 表示共用 `cache.max_mib` 的内存预算。缓存键包含文件路径、版本、时次、层、采样档和块坐标。禁止跨版本复用或缓存已打开的文件句柄。元数据索引、处理中间数组、并发响应和运行时对象另计。
+- 原生点值、原生块、面积加权块及其 gzip 表示共用 `cache.max_mib` 的内存预算。缓存键包含文件路径、版本、时次、层、采样档和块坐标。禁止跨版本复用或缓存已打开的文件句柄。元数据索引、处理中间数组、并发响应和运行时对象另计。
+
+- 本地预处理不依赖数据库。仅显式调用 `python -m server.datasets.register --index-source` 更新已发布源场索引，可用 `--dataset global-salinity` 限定分类。扫描失败或分类为空时保留既有索引。
+- 采用单进程部署。配置在启动时读取，修改后重启服务。预报按时次和深度记录发布时间。不得用补层时间重写未修改层的历史时间，也不得跨起报时刻拼接单条曲线。
 
 ## 文件操作
 

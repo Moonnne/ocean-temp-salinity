@@ -3,11 +3,11 @@
 import argparse
 from pathlib import Path
 import shutil
-from uuid import uuid4
 
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.preprocess import validate_upload
+from server.datasets.uploads import enqueue, staging_file
 
 
 def import_raw(source: Path, dataset_id: str):
@@ -18,16 +18,10 @@ def import_raw(source: Path, dataset_id: str):
     if source.resolve().parent == folder.resolve():
         validate_upload(source, dataset_id)
         return source
-    target = folder / f"{uuid4().hex}.nc"
-    staging = service.DATA / "downloading" / target.with_suffix(".part").name
-    staging.parent.mkdir(parents=True, exist_ok=True)
-    try:
+    with staging_file() as staging:
         shutil.copyfile(source, staging)
         validate_upload(staging, dataset_id)
-        staging.replace(target)
-    finally:
-        staging.unlink(missing_ok=True)
-    return target
+        return enqueue(staging, dataset_id)
 
 
 if __name__ == "__main__":

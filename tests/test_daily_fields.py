@@ -59,6 +59,7 @@ class DailyFieldTests(unittest.TestCase):
               patch.object(service, "GLOBAL_LON", np.array([0., 1.])),
               patch.dict(pipeline._seen_inputs, clear=True),
               patch("server.main.startup_settings", return_value=SimpleNamespace(
+                  upload=SimpleNamespace(max_concurrent=2),
                   cache=SimpleNamespace(min_mib=0, max_mib=1, idle_seconds=1),
                   copernicus=SimpleNamespace(auto_sync=False))),
               patch("sqlalchemy.engine.Engine.connect", side_effect=AssertionError("Unexpected DB access")),
@@ -157,3 +158,46 @@ class DailyFieldTests(unittest.TestCase):
                 (supplement + 1).to_netcdf(single)
                 with self.assertRaisesRegex(ValueError, "Conflicting"):
                     preprocess(single, folder.name)
+
+    def test_missing_or_ambiguous_coordinates_are_not_published(self):
+        coords = dict(time=[np.datetime64("2020-01-01")], depth=[0.49, 2.],
+                      latitude=[0., 1.], longitude=[0., 1.])
+        ds = xr.Dataset({"thetao": (tuple(coords), np.ones((1, 2, 2, 2)))}, coords=coords)
+        with (patch.object(service, "GLOBAL_LAT", np.array([0., 1.])),
+              patch.object(service, "GLOBAL_LON", np.array([0., 1.]))):
+            for invalid in (ds.drop_vars("depth"), ds.assign_coords(depth=[-1., 2.]),
+                            ds.assign_coords(depth=[0.49, 0.49001]),
+                            ds.assign_coords(depth=("depth", [1., 2.], {"positive": "up"})),
+                            ds.assign(thetao=ds.thetao.assign_attrs(units="K"))):
+                with self.assertRaises(ValueError):
+                    service.validate_field(invalid, "thetao")
+
+    def test_layer_tolerance_boundary_and_future_source(self):
+        from datetime import date
+        from server.datasets.timeseries import point_series
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        key = "global-salinity"
+        coords = dict(time=[np.datetime64("2020-01-01")], depth=[0.494025],
+                      latitude=[0., 1.], longitude=np.array([125., 125.+1/12], dtype="f4"))
+        ds = xr.Dataset({"so": (tuple(coords), np.arange(4.).reshape(1, 1, 2, 2), {"units": "1e-3"})},
+                        coords=coords)
+        with (patch.object(service, "DATA", root), patch.object(service, "SOURCE", root / "source"),
+              patch.object(service, "GLOBAL_LAT", np.array([0., 1.])),
+              patch.object(service, "GLOBAL_LON", np.array([125., 125.+1/12]))):
+            for kind in ("f4", "f8"):
+                path = root / f"{kind}.nc"
+                ds.assign_coords(depth=np.array([0.494025], dtype=kind)).to_netcdf(path)
+                preprocess(path, key)
+            grid = service.current_grid(key)
+            self.assertEqual(len(grid.depths), 1)
+            x = 125.0416692
+            col = np.searchsorted(grid.lon, x, side="right") - 1
+            self.assertEqual(col, 1)
+            point = point_series(key, date(2020, 1, 1), x, 0, 0.494025)
+            self.assertEqual(point["baseline"]["value"], 1.)
+            future = root / "future.nc"
+            ds.assign_coords(time=[np.datetime64("2100-01-01")]).to_netcdf(future)
+            for action in (preprocess, validate_upload):
+                with self.assertRaisesRegex(ValueError, "Future"):
+                    action(future, key)

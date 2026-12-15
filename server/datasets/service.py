@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import gzip
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from hashlib import blake2s
 from math import ceil
 from pathlib import Path
 import re
@@ -47,10 +48,18 @@ def available_files(dataset_id):
         yield path, version, stamps
 
 
+def dataset_entries(published_only=False):
+    return [dict(dataset_id=key, variable=spec.variable) for key, spec in FIELD_TYPES.items()
+            if not published_only or next(available_files(key), None)]
+
+
 def source_version(path):
     stat = path.stat()
     day = DAY_SUFFIX.search(path.name)[1]
-    return f"daily1-{day}-{stat.st_size:x}-{stat.st_mtime_ns:x}"
+    # Atomic replacements have a new file identity even if size and mtime are preserved.
+    identity = (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_size, stat.st_mtime_ns)
+    revision = blake2s(str(identity).encode(), digest_size=12).hexdigest()
+    return f"daily2-{day}-{revision}"
 
 
 @lru_cache(maxsize=4096)
@@ -94,14 +103,15 @@ class Grid:
     def shape(self):
         return len(self.lat) - 1, len(self.lon) - 1
 
-    def metadata(self):
+    def metadata(self, *, include_grid=True):
         height, width = self.shape
+        edges = dict(longitude_edges=self.lon.tolist(), latitude_edges=self.lat.tolist()) if include_grid else {}
         return dict(self.forecast or {}, data_type="forecast" if self.forecast else "source",
                     dataset_id=self.dataset_id, version=self.public_version, variable=self.variable,
                     times=list(self.available_times), selected_time=self.selected_time,
                     depths_m=self.depths, units=self.units,
-                    width=width, height=height, longitude_edges=self.lon.tolist(),
-                    latitude_edges=self.lat.tolist(), available_factors=list(FACTORS),
+                    width=width, height=height, grid_id=f"global-v1-{width}x{height}", **edges,
+                    available_factors=list(FACTORS),
                     block_size=BLOCK, crs="EPSG:4326", dtype="float32", byte_order="little",
                     nodata="NaN", row_order="north_to_south", col_order="west_to_east")
 
@@ -169,9 +179,33 @@ GLOBAL_LAT = -80 + np.arange(2041) / 12
 GLOBAL_LON = -180 + np.arange(4320) / 12
 
 
+DEPTH_ATOL = 1e-4
+forecast_revision = 0
+
+
+def layer_index(levels, depth):
+    matches = np.flatnonzero(np.abs(np.asarray(levels, dtype=float) - depth) <= DEPTH_ATOL)
+    if len(matches) > 1:
+        raise ValueError("Ambiguous depth within 0.0001 m")
+    return int(matches[0]) if len(matches) else None
+
+
+def grid_edges():
+    """Every accepted grid uses the same physical cell boundaries for maps and points."""
+    return boundaries(GLOBAL_LON), boundaries(GLOBAL_LAT).clip(-90, 90)
+
+
+def validate_axis(name, values, expected):
+    if values.shape != expected.shape or not np.allclose(values, expected, rtol=0, atol=0.00004):
+        raise ValueError(f"{name}: expected the complete CMEMS global 1/12 degree grid")
+
+
 def validate_field(ds, variable):
     if variable not in ds.data_vars:
         raise ValueError(f"Missing variable {variable}")
+    sizes = ds[variable].sizes
+    if sizes.get("longitude") != len(GLOBAL_LON) or sizes.get("latitude") != len(GLOBAL_LAT):
+        raise ValueError("Expected the complete CMEMS global 1/12 degree grid")
     field = ordered_field(ds, variable)
     lon = field.longitude.values.astype("float64")
     if lon[0] > GLOBAL_LON[0] + 0.00004 or lon[-1] > GLOBAL_LON[-1] + 0.00004:
@@ -180,20 +214,34 @@ def validate_field(ds, variable):
         field = field.assign_coords(longitude=wrapped).sortby("longitude")
     for name, expected in (("latitude", GLOBAL_LAT), ("longitude", GLOBAL_LON)):
         axis = field[name]
-        if axis.dims != (name,) or axis.size != len(expected) or not np.allclose(
-                axis.values, expected, rtol=0, atol=0.00004):
-            raise ValueError(f"{name}: expected the complete CMEMS global 1/12 degree grid")
+        if axis.dims != (name,):
+            raise ValueError(f"Invalid {name} dimension")
+        validate_axis(name, axis.values, expected)
+    if "depth" not in field.coords or field.depth.dims != ("depth",):
+        raise ValueError("Explicit one-dimensional depth coordinates required")
     times, depths = field.time.values, field.depth.values
     if field.dtype.kind not in "iuf" or depths.dtype.kind not in "iuf":
         raise ValueError("Expected numeric field values and depths")
     if field.depth.attrs.get("units", "m") not in ("m", "meter", "meters", "metre", "metres"):
         raise ValueError("Expected depth in metres")
+    if str(field.depth.attrs.get("positive", "down")).lower() != "down":
+        raise ValueError("Depth must be positive downwards")
+    validate_levels(times, depths, variable, field.attrs.get("units"))
+    return field
+
+
+def validate_levels(times, depths, variable, units):
     if (not np.issubdtype(times.dtype, np.datetime64) or not times.size or np.isnat(times).any()
             or np.unique(times).size != times.size or (times != times.astype("datetime64[s]")).any()):
         raise ValueError("Expected unique UTC timestamps with second precision")
-    if not depths.size or not np.isfinite(depths).all() or np.unique(depths).size != depths.size:
-        raise ValueError("Expected finite, unique depth levels")
-    return field
+    if (not depths.size or not np.isfinite(depths).all() or np.any(depths < 0)
+            or np.any(np.diff(np.sort(depths.astype(float))) <= DEPTH_ATOL)):
+        raise ValueError("Expected distinct, nonnegative depths in metres")
+    supported = next((spec.units for spec in FIELD_TYPES.values() if spec.variable == variable), ())
+    if units is not None and not isinstance(units, str):
+        raise ValueError("Expected a text unit")
+    if supported and units and units not in supported:
+        raise ValueError(f"Unsupported physical units for {variable}")
 
 
 class SourceChanged(Exception):
@@ -223,10 +271,8 @@ def prepare(path, version, dataset_id=None):
     with open_field(path) as ds:
         variable = FIELD_TYPES[dataset_id or path.parent.name].variable
         field = validate_field(ds, variable)
-        lon = boundaries(field.longitude.values)
-        if np.isclose(lon[-1] - lon[0], 360):
-            lon[-1] = lon[0] + 360
-        lat = boundaries(field.latitude.values)[::-1].clip(-90, 90)
+        lon, south = grid_edges()
+        lat = south[::-1]
         times = [np.datetime_as_string(t, unit="s") + "Z" for t in field.time.values]
         day = DAY_SUFFIX.search(path.name)[1].replace("_", "-")
         if any(t[:10] != day for t in times):

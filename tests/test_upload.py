@@ -9,7 +9,9 @@ import numpy as np
 from starlette.requests import Request
 import xarray as xr
 
-from server.api.datasets import upload
+from types import SimpleNamespace
+
+from server.api.uploads import upload
 from server.datasets import service
 
 
@@ -30,7 +32,9 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         raise event
                     return event
                 headers = [(b"content-type", b"multipart/form-data; boundary=test-boundary")]
-                request = Request(dict(type="http", headers=headers), receive)
+                limits = SimpleNamespace(max_mib=10, reserve_mib=0, timeout_seconds=15)
+                state = SimpleNamespace(settings=SimpleNamespace(upload=limits), upload_slots=asyncio.Semaphore(1))
+                request = Request(dict(type="http", headers=headers, app=SimpleNamespace(state=state)), receive)
                 return await upload(request)
 
             file_header = (b'--test-boundary\r\nContent-Disposition: form-data; name="file"; '

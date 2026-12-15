@@ -1,161 +1,61 @@
-import asyncio
 from dataclasses import dataclass
 from datetime import date
+from hashlib import blake2s
 from math import isfinite
 from typing import Annotated
 from urllib.parse import urlencode
-from uuid import uuid4
 
-from starlette.requests import ClientDisconnect
-from starlette.datastructures import UploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-
-from server.api.responses import ApiResponse, success
+from server.api import schemas
+from server.api.responses import ApiResponse, errors, success
 from server.datasets import forecast_catalog, service
 from server.datasets.field_types import FIELD_TYPES
-from server.datasets.field_types.base import FieldType
-from server.datasets.preprocess import validate_upload
 from server.datasets.timeseries import point_series
 
 router = APIRouter(tags=["Datasets"])
 
 
-class NetCDFFormParser(MultiPartParser):
-    """Stream the single file part into the request's downloading/ file."""
-
-    def __init__(self, headers, stream, output):
-        super().__init__(headers, stream, max_files=1, max_fields=2)
-        self.output = output
-        self.complete = False
-
-    def on_part_data(self, data, start, end):
-        if self._current_part.file is None:
-            super().on_part_data(data, start, end)
-        else:
-            self.output.write(memoryview(data)[start:end])
-
-    def on_end(self):
-        self.complete = True
-
-
-async def upload_chunks(request):
-    received = 0
-    stream = request.stream()
-    while True:
-        try:
-            chunk = await asyncio.wait_for(anext(stream), timeout=60)
-        except StopAsyncIteration:
-            break
-        received += len(chunk)
-        yield chunk
-    length = request.headers.get("content-length")
-    if length and int(length) != received:
-        raise HTTPException(400, "Incomplete upload.")
-
-
-@router.post("/datasets/uploads", status_code=202,
-            openapi_extra={"requestBody": {"required": True, "content": {
-                "multipart/form-data": {"schema": {"type": "object",
-                    "required": ["dataset_id", "file"], "properties": {
-                        "dataset_id": {"type": "string", "enum": list(FIELD_TYPES)},
-                        "filename": {"type": "string"},
-                        "file": {"type": "string", "format": "binary"}}}}}}})
-async def upload(request: Request) -> ApiResponse[dict]:
-    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
-        raise HTTPException(415, "Expected multipart/form-data.")
-    token = uuid4().hex
-    staging = service.DATA / "downloading" / f"{token}.part"
-    staging.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with staging.open("xb") as output:
-            parser = NetCDFFormParser(request.headers, upload_chunks(request), output)
-            form = await parser.parse()
-            try:
-                if not parser.complete:
-                    raise HTTPException(400, "Incomplete multipart upload.")
-                dataset_id, file = form.get("dataset_id"), form.get("file")
-                if not isinstance(dataset_id, str) or not isinstance(file, UploadFile):
-                    raise HTTPException(422, "Expected dataset_id and file form fields.")
-                filename = form.get("filename") or file.filename
-                if not isinstance(filename, str):
-                    raise HTTPException(422, "Expected a text filename.")
-                if dataset_id not in FIELD_TYPES:
-                    raise HTTPException(404, "Unknown dataset.")
-                if not output.tell():
-                    raise HTTPException(400, "Empty file.")
-            finally:
-                await form.close()
-        try:
-            validation = asyncio.create_task(asyncio.to_thread(validate_upload, staging, dataset_id))
-            try:
-                await asyncio.shield(validation)
-            except asyncio.CancelledError:
-                await validation  # Release the NetCDF file handle before unlinking on Windows.
-                raise
-        except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
-            raise HTTPException(422, f"Invalid NetCDF: {exc}") from None
-        if await request.is_disconnected():
-            raise ClientDisconnect
-        raw = service.RAW / dataset_id / f"{token}.nc"
-        raw.parent.mkdir(parents=True, exist_ok=True)
-        staging.replace(raw)
-        return success(dict(dataset_id=dataset_id, filename=raw.name, original_filename=filename, status="queued"))
-    except MultiPartException as exc:
-        raise HTTPException(400, exc.message) from None
-    except TimeoutError:
-        raise HTTPException(408, "Upload inactivity timeout.") from None
-    except ClientDisconnect:
-        raise HTTPException(400, "Upload disconnected.") from None
-    finally:
-        staging.unlink(missing_ok=True)
-
-
-@router.get("/forecasts")
+@router.get("/forecasts", responses={**errors(404, 503), 304: {"description": "Unchanged forecast directory"}})
 def forecasts(dataset_id: str | None = None, provider: str | None = None,
-              method: str | None = None, batch_date: date | None = None) -> ApiResponse[list[dict]]:
+              method: str | None = None, batch_date: date | None = None,
+              if_none_match: Annotated[str | None, Header()] = None,
+              response: Response = None) -> ApiResponse[list[schemas.ForecastBatch]]:
     if dataset_id is not None and dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
-    return success(forecast_catalog.list_batches(dataset_id, provider, method, batch_date))
+    entries = forecast_catalog.list_batches(dataset_id, provider, method, batch_date)
+    if response is not None:
+        tag = blake2s(repr(entries).encode(), digest_size=16).hexdigest()
+        headers = {"ETag": f'W/"{tag}"', "Cache-Control": "private, no-cache"}
+        if if_none_match and any(t.strip().removeprefix("W/") in ("*", f'"{tag}"')
+                                 for t in if_none_match.split(",")):
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+    return success(entries)
 
 
-def _grid(dataset_id, time, forecast_id, version=None):
+def published_grid(dataset_id: str, time: str | None = None, forecast_id: str | None = None) -> service.Grid:
     if dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
     try:
-        if forecast_id is not None:
-            if version is not None:
-                return forecast_catalog.field_grid(dataset_id, forecast_id, time, version)
-            return forecast_catalog.grid_for(dataset_id, forecast_id, time)
-        return service.current_grid(dataset_id, time)
+        return forecast_catalog.select_grid(dataset_id, time, forecast_id)
     except forecast_catalog.UnknownBatch:
         raise HTTPException(404, "Forecast batch unavailable. Refresh the forecast list.") from None
     except KeyError:
         raise HTTPException(422, "Unknown time or missing NetCDF coordinate.") from None
-    except ValueError as exc:
-        raise HTTPException(503, str(exc)) from None
+    except ValueError:
+        raise HTTPException(503, "Dataset unavailable.") from None
     except service.SourceChanged:
         raise HTTPException(409, "Dataset changed. Refresh metadata.") from None
     except OSError:
-        raise HTTPException(503, "Global NetCDF or its overview storage is unavailable.") from None
+        raise HTTPException(503, "Global NetCDF is unavailable.") from None
 
 
-def published_grid(dataset_id: str, time: str | None = None,
-                   forecast_id: str | None = None) -> service.Grid:
-    return _grid(dataset_id, time, forecast_id)
-
-
-def published_slice(dataset_id: str, time: str, version: str,
-                    forecast_id: str | None = None) -> service.Grid:
-    return _grid(dataset_id, time, forecast_id, version)
-
-
-@router.get("/field/timeseries")
+@router.get("/field/timeseries", responses=errors(404, 409, 503))
 def timeseries(dataset_id: str, base_date: date, longitude: Annotated[float, Query(ge=-180, le=180)],
                latitude: Annotated[float, Query(ge=-90, le=90)],
                depth_m: Annotated[float, Query(ge=0, allow_inf_nan=False)],
-               forecast_id: str | None = None) -> ApiResponse[dict]:
+               forecast_id: str | None = None) -> ApiResponse[schemas.TimeSeries]:
     if dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
     try:
@@ -166,26 +66,24 @@ def timeseries(dataset_id: str, base_date: date, longitude: Annotated[float, Que
         raise HTTPException(409, "Data changed. Refresh the forecast list.") from None
     except OSError:
         raise HTTPException(503, "Point data unavailable. Refresh the forecast list.") from None
-    except (ValueError, OverflowError) as exc:
-        raise HTTPException(422, str(exc)) from None
+    except (ValueError, OverflowError):
+        raise HTTPException(422, "Invalid point, date or layer.") from None
 
 
 @router.get("/datasets")
-def datasets() -> ApiResponse[list[dict[str, str]]]:
-    entries = [{"dataset_id": key, "variable": field.variable} for key, field in FIELD_TYPES.items()
-               if next(service.available_files(key), None)]
-    return success(entries)
+def datasets() -> ApiResponse[list[schemas.Dataset]]:
+    return success(service.dataset_entries(published_only=True))
 
 
 @router.get("/datasets/types")
-def dataset_types() -> ApiResponse[list[FieldType]]:
-    """List accepted upload categories, including those with no published days."""
-    return success(list(FIELD_TYPES.values()))
+def dataset_types() -> ApiResponse[list[schemas.Dataset]]:
+    return success(service.dataset_entries())
 
 
-@router.get("/datasets/{dataset_id}/metadata")
-def metadata(grid: Annotated[service.Grid, Depends(published_grid)]) -> ApiResponse[dict]:
-    return success(grid.metadata())
+@router.get("/datasets/{dataset_id}/metadata", responses=errors(404, 409, 503))
+def metadata(grid: Annotated[service.Grid, Depends(published_grid)], include_grid: bool = True
+             ) -> ApiResponse[schemas.SourceMetadata | schemas.ForecastMetadata]:
+    return success(grid.metadata(include_grid=include_grid))
 
 
 @dataclass
@@ -195,7 +93,7 @@ class Selection:
     depth_index: int
 
 
-def selection(grid: Annotated[service.Grid, Depends(published_slice)], version: str, time: str, depth_index: int,
+def selection(grid: Annotated[service.Grid, Depends(published_grid)], version: str, time: str, depth_index: int,
               variable: str | None = None) -> Selection:
     if version != grid.public_version:
         raise HTTPException(409, "Dataset changed. Refresh metadata.")
@@ -221,7 +119,7 @@ def parse_bbox(value):
     raise HTTPException(422, "Expected bbox=west,south,east,north in geographic degrees.")
 
 
-@router.get("/field")
+@router.get("/field", responses=errors(404, 409, 503))
 def manifest(request: Request, field: Field,
              degrees_per_pixel: Annotated[float, Query(gt=0, allow_inf_nan=False,
                  description="EPSG:4326 view resolution in degrees per CSS pixel")],
@@ -229,7 +127,7 @@ def manifest(request: Request, field: Field,
                  description="View resolution when the last change of sampling level was accepted")] = None,
              max_native_blocks: Annotated[int | None, Query(ge=1,
                  description="Optional native block budget for playback previews")] = None,
-             bbox: str = "-180,-90,180,90") -> ApiResponse[dict]:
+             bbox: str = "-180,-90,180,90") -> ApiResponse[schemas.Manifest]:
     grid = field.grid
     factor, blocks = grid.select_blocks(parse_bbox(bbox), degrees_per_pixel, previous_scale, max_native_blocks)
     time = grid.times[field.time_index]
@@ -242,6 +140,7 @@ def manifest(request: Request, field: Field,
         query = urlencode(dict(params, row=block["block_row"], col=block["block_col"]))
         block["url"] = f"{base}?{query}"
     return success(dict(params, depth_m=grid.depths[field.depth_index],
+                        scale_factor=grid.sampling_factor(degrees_per_pixel, previous_scale),
                         aggregation="native" if factor == 1 else "area_weighted_mean",
                         blocks=blocks))
 
@@ -262,7 +161,7 @@ def accepts_gzip(header):
 
 
 @router.get("/field/block", response_class=Response,
-            responses={200: {"content": {"application/octet-stream": {
+            responses={**errors(404, 409, 503), 200: {"content": {"application/octet-stream": {
                 "schema": {"type": "string", "format": "binary"}}}}})
 def field_block(request: Request, field: Field, row: Annotated[int, Query(ge=0)],
                 col: Annotated[int, Query(ge=0)], factor: int) -> Response:

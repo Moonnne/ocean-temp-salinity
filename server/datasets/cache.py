@@ -12,6 +12,7 @@ class BlockCache:
         self.maximum = maximum
         self.idle = idle_seconds
         self.size = 0
+        self.hits = self.misses = 0
         self._entries = OrderedDict()
         self._running = {}
         self._lock = Lock()
@@ -33,6 +34,7 @@ class BlockCache:
     def clear(self):
         with self._lock:
             self._entries.clear()
+            self.hits = self.misses = 0
             self.size = 0
 
     def get(self, key, load):
@@ -43,11 +45,13 @@ class BlockCache:
                 self.size -= len(entry[1])
                 entry = None
             if entry is not None:
+                self.hits += 1
                 self._entries[key] = (monotonic(), entry[1])
                 return entry[1]
             future = self._running.get(key)
             owner = future is None
             if owner:
+                self.misses += 1
                 future = self._running[key] = Future()
         if not owner:
             return future.result()
@@ -55,7 +59,8 @@ class BlockCache:
             data = load()
             with self._lock:
                 if 0 < len(data) <= self.maximum:
-                    while self.size + len(data) > self.maximum:
+                    # Cap key overhead even with many tiny point samples.
+                    while self.size + len(data) > self.maximum or len(self._entries) >= 8192:
                         self._evict()
                     self._entries[key] = (monotonic(), data)
                     self.size += len(data)

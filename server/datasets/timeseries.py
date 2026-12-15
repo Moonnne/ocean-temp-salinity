@@ -2,20 +2,24 @@
 
 from datetime import UTC, datetime, timedelta
 from math import sqrt
+from struct import Struct
 import logging
 
 import numpy as np
 
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
-from server.datasets.forecast_storage import forecast_batches
-from server.datasets.forecast_catalog import WEEK, forecast_info, resolve
+from server.datasets.forecast_catalog import batches_for, resolve
+from server.datasets.forecast_storage import PROVIDERS
 
 
 def cell_at(lon, lat):
-    west = service.boundaries(service.GLOBAL_LON)
-    south = service.boundaries(service.GLOBAL_LAT).clip(-90, 90)
-    lon = (lon-west[0]) % 360 + west[0]
+    west, south = service.grid_edges()
+    # Wrap only at the seam: modulo can move an exact interior edge by one ULP.
+    if lon < west[0]:
+        lon += 360
+    elif lon >= west[-1]:
+        lon -= 360
     x = int(np.searchsorted(west, lon, side="right")-1)
     # Same north-inclusive, south-exclusive latitude edges as the map.
     y = int(np.searchsorted(south, lat, side="left")-1)
@@ -25,54 +29,49 @@ def cell_at(lon, lat):
                       bbox=[west[x], south[y], west[x+1], south[y+1]], factor=1)
 
 
-def day_value(folder, day, variable, x, y, depth, cutoff=None):
-    path = folder / service.daily_name(variable, day)
-    if cutoff is not None:
-        today = datetime.now(UTC).date()
-        if not today - WEEK <= day <= today + WEEK or path.resolve() != path.absolute():
-            return None
-    if not path.is_file():
-        return None
-    try:
-        version = service.source_version(path)
-        if cutoff is None:
-            grid = service.prepare(path, version)
-            times = np.array([np.datetime64(t[:-1]) for t in grid.times])
-            levels, units, direct, run = grid.depths, grid.units, grid.direct, None
-        else:
-            info = forecast_info(path, version, variable, day)
-            if info is None:
-                return None
-            times, levels, units, direct, available, run = info
-            if available > cutoff:
-                return None
-        if len(times) == 1:
-            t = 0
-        else:
-            matches = np.flatnonzero(times == np.datetime64(day))
-            if len(matches) != 1:
-                return None
-            t = int(matches[0])
-        layers = np.flatnonzero(np.isclose(levels, depth, atol=1e-4, rtol=0))
-        value = None
-        if len(layers) == 1:
-            sample = float(service.read_cells(path, variable, direct, t, int(layers[0]), y, x))
-            if np.isfinite(sample):
-                value = sample
-        if version != service.source_version(path):
-            return None
-        return value, units or None, run
-    except (service.SourceChanged, OSError, ValueError, KeyError, TypeError, RuntimeError):
-        logging.getLogger(__name__).warning("Unavailable point data: %s", path)
-        return None
+def daily_stamp(stamps):
+    if len(stamps) == 1:
+        return next(iter(stamps))
+    return next((t for t in stamps if t.endswith("T00:00:00Z")), None)
+
+
+def eligible_batches(dataset_id, base, cutoff, depth):
+    """One latest visible run per method. Never backfill its gaps from older runs."""
+    seen = set()
+    order = tuple(PROVIDERS.values())
+    start, end = base.isoformat(), (base + timedelta(days=7)).isoformat()
+    for batch in sorted(batches_for(dataset_id), key=lambda b: order.index(b.identity["provider"])):
+        info = batch.identity
+        key = info["provider"], info["method"]
+        if key in seen or info["batch_date"] > cutoff.date().isoformat():
+            continue
+        days = {}
+        for stamp, item in batch.files.items():
+            if not start < stamp[:10] <= end:
+                continue
+            available = item.available(stamp, depth)
+            if available is not None and available <= cutoff:
+                days.setdefault(stamp[:10], []).append(stamp)
+        if days:
+            seen.add(key)
+            yield batch, days
+
+
+SAMPLE = Struct("<d")
 
 
 def _sample(grid, stamp, depth, x, y):
-    levels = np.flatnonzero(np.isclose(grid.depths, depth, atol=1e-4, rtol=0))
-    if len(levels) != 1:
+    z = service.layer_index(grid.depths, depth)
+    if z is None:
         return None
-    value = float(service.read_cells(grid.path, grid.variable, grid.direct,
-                                     grid.times.index(stamp), int(levels[0]), y, x))
+    t = grid.times.index(stamp)
+
+    def read():
+        return SAMPLE.pack(float(service.read_cells(grid.path, grid.variable, grid.direct, t, z, y, x)))
+
+    # Overlapping windows reuse native values without rounding them to the map's Float32.
+    key = (grid.path, grid.version, t, z, "point", y, x)
+    value, = SAMPLE.unpack(service.BLOCKS.get(key, read))
     if service.source_version(grid.path) != grid.version:
         raise service.SourceChanged
     return value if np.isfinite(value) else None
@@ -95,13 +94,15 @@ def compare_batch(batch, depth, x, y):
                 source = None
             if source and source.units and source.units == forecast.units:
                 reference = _sample(source, stamp, depth, x, y)
-        on_time = batch.files[stamp][2] < valid
+        available = batch.files[stamp].available(stamp, depth)
+        on_time = available is not None and available < valid
         if on_time and prediction is not None and reference is not None:
             units = units or forecast.units
             if forecast.units == units:
                 error = prediction - reference
                 errors.append(error)
         rows.append(dict(time=stamp, version=forecast.public_version, units=forecast.units,
+                         available_at=available.isoformat() if available else None,
                          prediction=prediction, reference=reference, on_time=on_time, error=error))
     n = len(errors)
     return dict(batch.identity, rows=rows, units=units, count=n,
@@ -117,38 +118,38 @@ def point_series(dataset_id, base, lon, lat, depth, forecast_id=None):
     source = service.SOURCE / dataset_id
     units = None
 
-    def values(folder, dates, cutoff=None):
+    def value(grid, stamp):
         nonlocal units
-        result = []
-        runs = set()
-        for day in dates:
-            record = day_value(folder, day, variable, x, y, depth, cutoff)
-            if record is None:
-                result.append(None)
-                continue
-            value, unit, run = record
-            runs.add(run)
-            if unit and units is None:
-                units = unit
-            result.append(value if unit and unit == units else None)
-        return result, runs
+        if not stamp or not grid.units:
+            return None
+        units = units or grid.units
+        return _sample(grid, stamp, depth, x, y) if grid.units == units else None
 
-    baseline, _ = values(source, [base])
-    history, _ = values(source, days[:7])
+    def source_value(day):
+        path = source / service.daily_name(variable, day)
+        try:
+            grid = service.prepare(path, service.source_version(path))
+            return value(grid, daily_stamp(grid.times))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            logging.getLogger(__name__).warning("Unavailable point data: %s", path.name)
+            return None
+
+    baseline = source_value(base)
+    history = [source_value(day) for day in days[:7]]
     cutoff = min(datetime.now(UTC), datetime.combine(base, datetime.max.time(), UTC))
     series = []
-    for provider, method, batches in forecast_batches(dataset_id, base, cutoff):
-        for batch, folder in batches:
-            eligible = [day for day in days[8:] if day <= batch + timedelta(days=7)]
-            points, runs = values(folder, eligible, cutoff)
-            if len(runs) != 1:
-                continue
-            # Keep the newest published batch even for a masked or missing layer.
-            series.append(dict(provider=provider, method=method, batch_date=batch.isoformat(),
-                               run_time=runs.pop(), values=points + [None] * (7 - len(points))))
-            break
+    for batch, stamps in eligible_batches(dataset_id, base, cutoff, depth):
+        points = []
+        for day in days[8:]:
+            stamp = daily_stamp(stamps.get(day.isoformat(), ()))
+            points.append(value(batch.grid(stamp), stamp) if stamp else None)
+        info = batch.identity
+        series.append(dict(provider=info["provider"], method=info["method"], batch_date=info["batch_date"],
+                           run_time=info["run_time"], forecast_id=info["forecast_id"], values=points))
     result = dict(dataset_id=dataset_id, variable=variable, units=units, depth_m=depth, cell=cell,
-                  history=dict(dates=days[:7], values=history), baseline=dict(date=base, value=baseline[0]),
+                  history=dict(dates=days[:7], values=history), baseline=dict(date=base, value=baseline),
                   forecast=dict(dates=days[8:], series=series))
     if selected:
         result["comparison"] = compare_batch(selected, depth, x, y)

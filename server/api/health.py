@@ -2,14 +2,15 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from server.api.dependencies import AppSettings
-from server.api.responses import ApiResponse, success
+from server.api.responses import ApiResponse, errors, success
+from server.api.schemas import Health
 from server.db import DatabaseConfigError, check_connection
 
 router = APIRouter(tags=["Environment"])
 
 
-@router.get("/health", responses={503: {"model": ApiResponse[None]}})
-def health(settings: AppSettings) -> ApiResponse[dict[str, str]]:
+@router.get("/health", responses=errors(503))
+def health(settings: AppSettings) -> ApiResponse[Health]:
     """Check PostgreSQL availability with SELECT 1."""
     try:
         check_connection(settings)

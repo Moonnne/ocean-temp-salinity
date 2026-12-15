@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from fastapi import HTTPException
 
-from server.api.datasets import datasets, forecasts, published_grid, published_slice, selection, timeseries
+from server.api.datasets import datasets, forecasts, published_grid, selection, timeseries
 from server.config import CONFIG_TEMPLATE, CopernicusSettings
 from server.datasets import service
 from server.datasets.forecast_storage import ensure_forecast_directories
@@ -133,10 +133,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 409)
         current = grids[0]
         identifier = current.forecast["forecast_id"]
-        published_slice(self.key, stamp, current.public_version, identifier)
         os.utime(current.path, (100000, 100000))
         with self.assertRaises(HTTPException) as stale:
-            published_slice(self.key, stamp, current.public_version, identifier)
+            selection(published_grid(self.key, stamp, identifier), current.public_version, stamp, 2)
         self.assertEqual(stale.exception.status_code, 409)
         fresh = published_grid(self.key, stamp, identifier)
         self.assertNotEqual(fresh.public_version, current.public_version)
@@ -151,6 +150,9 @@ class SyncTests(unittest.TestCase):
             self.snapshot("model", self.today, self.today + timedelta(days=lead),
                           run=f"{yesterday}T0{lead}:00:00Z")
         first, second = forecasts(self.key, "model").data
+        line, = timeseries(self.key, self.today, 0, 1, 195).data["forecast"]["series"]
+        self.assertEqual(line["forecast_id"], first["forecast_id"])
+        self.assertEqual(line["values"], [None, 40.] + [None] * 5)
         self.assertNotEqual(first["forecast_id"], second["forecast_id"])
         self.assertEqual(len(first["times"]), 1)
         with self.assertRaises(HTTPException) as missing:
@@ -322,7 +324,81 @@ class SyncTests(unittest.TestCase):
             return original_load(array, **kwargs)
 
         with patch.object(xr.DataArray, "load", load):
-            synchronize(self.config, requested=self.today)
+            self.assertGreater(synchronize(self.config, requested=self.today), 0)
         self.assertEqual(service.current_grid(self.key).depths, [0.49, 1222.])
         synchronize(self.config, requested=self.today)
         self.assertEqual(service.current_grid(self.key).depths, [0.49, 195., 1222.])
+
+    def test_late_supplement_preserves_published_layer(self):
+        synchronize(self.config)
+        batch = self.today - timedelta(days=1)
+        folder = service.DATA / "forecasts/model" / self.key / "late" / batch.isoformat()
+        with self.remote(variables=["so"]) as remote:
+            for z, available in enumerate((batch, self.today)):
+                path = service.DATA / f"layer-{z}.nc"
+                remote.isel(time=[1], depth=[z]).assign_attrs(
+                    available_at=f"{available}T00:00:00Z").to_netcdf(path)
+                publish_days(path, self.key, folder, batch=batch)
+                entry, = forecasts(self.key).data
+                first = timeseries(self.key, batch, 0, 1, 0.49, entry["forecast_id"]).data
+                self.assertEqual(first["comparison"]["count"], 1)
+                self.assertEqual(first["comparison"]["mae"], 0)
+                self.assertEqual(first["comparison"]["rmse"], 0)
+                self.assertEqual(first["comparison"]["rows"][0]["available_at"], f"{batch}T00:00:00+00:00")
+                grid = published_grid(self.key, entry["times"][0], entry["forecast_id"])
+                self.assertEqual(grid.metadata()["layer_available_at"],
+                                 [f"{day}T00:00:00+00:00" for day in (batch, self.today)[:z+1]])
+                self.assertEqual(first["forecast"]["series"][0]["values"][0], 16)
+        late = timeseries(self.key, batch, 0, 1, 2, entry["forecast_id"]).data
+        self.assertEqual(late["forecast"]["series"], [])
+        self.assertFalse(late["comparison"]["rows"][0]["on_time"])
+        self.assertEqual(late["comparison"]["count"], 0)
+
+    def test_smaller_refresh_keeps_previous_depths(self):
+        self.config.sync_forecasts = True
+        synchronize(self.config)
+        item, = forecasts(self.key).data
+        stamp = item["times"][0]
+        grid = published_grid(self.key, stamp, item["forecast_id"])
+        os.utime(grid.path, (100000, 100000))
+        self.config.depths_m = [0]
+        self.offset = 100
+        synchronize(self.config)
+        refreshed = published_grid(self.key, stamp, item["forecast_id"])
+        self.assertEqual(refreshed.depths, grid.depths)
+        self.assertNotEqual(grid.version, refreshed.version)
+        for index, expected in enumerate((132, 40, 44)):
+            value = service.read_cells(refreshed.path, "so", True, 0, index, 1, 0)
+            self.assertEqual(value, expected)
+
+    def test_catalog_reuses_unchanged_headers_and_rechecks_changed_files(self):
+        from server.datasets import forecast_catalog as fc
+
+        day = self.today + timedelta(days=1)
+        first = self.snapshot("model", self.today, day)
+        self.snapshot("algorithm", self.today, day)
+        with patch.object(fc, "forecast_info", wraps=fc.forecast_info) as read:
+            entries = fc.list_batches()
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(entries, fc.list_batches())
+            fc.catalog.read(force=True)
+            self.assertEqual(read.call_count, 2)
+            os.utime(first, (100000, 100000))
+            fc.catalog.read(force=True)
+            self.assertEqual(read.call_count, 3)
+            self.assertNotEqual(entries, fc.list_batches())
+
+    def test_missing_day_and_empty_plane_have_distinct_retry_behaviour(self):
+        def blank(**kwargs):
+            result = self.remote(**kwargs)
+            result.so.values[:, 2] = np.nan
+            return result
+
+        self.open.side_effect = blank
+        self.assertGreater(synchronize(self.config), 0)
+        self.assertGreater(synchronize(self.config), 0)
+        self.assertEqual(self.open.call_count, 1)
+        self.open.side_effect = self.remote
+        self.assertEqual(synchronize(self.config, requested=self.today), 0)
+        self.assertEqual(self.open.call_count, 2)
+        self.assertGreater(synchronize(self.config, requested=self.today - timedelta(days=1)), 0)

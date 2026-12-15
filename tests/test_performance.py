@@ -109,6 +109,29 @@ class PublishedDataTests(unittest.TestCase):
         self.assertNotEqual(grid.version, self.grid.version)
         self.assertEqual(np.frombuffer(service.block_bytes(grid, 0, 0, 1, 0, 0), "<f4")[1], 35.)
 
+    def test_atomic_replacement_invalidates_equal_size_and_timestamp(self):
+        replacement = self.path.with_suffix(".part")
+        before = self.path.stat()
+        replacement.write_bytes(self.path.read_bytes())
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replacement.replace(self.path)
+        self.assertNotEqual(service.source_version(self.path), self.grid.version)
+        with self.assertRaises(service.SourceChanged):
+            service.block_bytes(self.grid, 0, 0, 1, 0, 0)
+
+    def test_point_samples_use_shared_cache_and_respect_disable(self):
+        from server.datasets.timeseries import _sample
+
+        args = self.grid, self.grid.times[0], 1., 1, 256
+        with patch.object(service, "read_cells", wraps=service.read_cells) as read:
+            self.assertEqual(_sample(*args), 34)
+            self.assertEqual(_sample(*args), 34)
+            self.assertEqual(read.call_count, 1)
+            with patch.object(service, "BLOCKS", BlockCache(0, 0, 60)):
+                _sample(*args)
+                _sample(*args)
+            self.assertEqual(read.call_count, 3)
+
     def test_empty_first_strip_and_missing_layer(self):
         stamp = self.field.time.values[0]
         self.assertEqual(present_layers(self.path, self.grid.version, "so", stamp, (1., 2.)), (1.,))
@@ -131,3 +154,4 @@ class PublishedDataTests(unittest.TestCase):
             preview = manifest(request, field, .01, max_native_blocks=1)
             self.assertEqual(normal.data["factor"], 1)
             self.assertEqual(preview.data["factor"], 3)
+            self.assertEqual(preview.data["scale_factor"], 1)

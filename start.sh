@@ -24,6 +24,6 @@ fi
 "$python" -c "import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 'Expected Python 3.12 in .venv.')"
 
 echo 'Installing and checking backend dependencies...'
-uv pip install --python "$python" -r requirements.txt
+uv pip install --python "$python" -r requirements.txt -c requirements.lock
 uv pip check --python "$python"
 exec "$python" -m server.main
