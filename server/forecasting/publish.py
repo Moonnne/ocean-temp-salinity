@@ -51,8 +51,10 @@ def _predict_layer(frames, method, depth, lead, idle):
     return result
 
 
-def publish(frames, method, valid, depths, target, idle):
-    """Return False on cooperative yield. Only a complete day can become visible."""
+def publish(frames, method, valid, depths, target, idle, *, prediction=None):
+    """Publish algorithm layers or one precomputed model plane through the same daily writer."""
+    if prediction is not None and len(depths) != 1:
+        raise ValueError("Expected one model layer")
     base = frames[-1]
     grid = base.grid
     lead = (valid - base.stamp).days
@@ -61,7 +63,7 @@ def publish(frames, method, valid, depths, target, idle):
         lat, lon, attrs = field.latitude.values, field.longitude.values, field.attrs
     with staging_file() as staging:
         for index, depth in enumerate(depths):
-            plane = _predict_layer(frames, method, depth, lead, idle)
+            plane = prediction if prediction is not None else _predict_layer(frames, method, depth, lead, idle)
             if plane is None or not idle():
                 return False
             with service.IO_LOCK:

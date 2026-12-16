@@ -16,6 +16,7 @@ copernicusmarine==2.5.2
 dask==2026.11.0
 donfig==0.8.1.post1
 fastapi==0.165.2
+flatbuffers==26.12.11
 fsspec==2026.9.0
 google-crc32c==1.9.1
 h11==0.16.0
@@ -28,10 +29,12 @@ msgspec==0.23.0
 netcdf4==1.7.5.1.post1
 numcodecs==0.17.1
 numpy==2.5.5
+onnxruntime==1.32.0
 opentelemetry-api==1.46.1
 packaging==26.4
 pandas==3.1.2
 partd==1.4.2
+protobuf==7.37.0
 psycopg==3.3.9
 psycopg-binary==3.3.9
 pyarrow==26.0.1

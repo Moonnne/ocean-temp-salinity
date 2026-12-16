@@ -10,6 +10,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, ValidationError, field_validator, model_validator
 from server.datasets.field_types import FIELD_TYPES
 from server.forecasting.algorithms import ALGORITHMS
+from server.forecasting.models import MODELS
 
 
 CONFIG_FILE = Path(__file__).resolve().parents[1] / "config.yaml"
@@ -96,12 +97,14 @@ class ForecastSettings(ConfigSection):
     idle_seconds: int = Field(strict=True, ge=1)
     horizon_days: int = Field(strict=True, ge=1, le=7)
     algorithms: dict[str, list[str]]
+    models: dict[str, list[str]] = Field(default_factory=dict)
 
-    @field_validator("algorithms")
+    @field_validator("algorithms", "models")
     @classmethod
-    def registered_methods(cls, methods):
+    def registered_methods(cls, methods, info):
+        registry = MODELS if info.field_name == "models" else ALGORITHMS
         for dataset, names in methods.items():
-            if dataset not in FIELD_TYPES or len(names) != len(set(names)) or not set(names) <= ALGORITHMS.keys():
+            if dataset not in FIELD_TYPES or len(names) != len(set(names)) or not set(names) <= registry.keys():
                 raise ValueError("Expected registered datasets and unique forecast methods")
         return methods
 

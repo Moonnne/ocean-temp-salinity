@@ -1,4 +1,4 @@
-"""Read only published daily source grids and inspect existing algorithm outputs."""
+"""Read published daily source grids and inspect generated forecasts."""
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -68,9 +68,9 @@ def read_band(frames, depth, rows):
                    service.GLOBAL_LON, depth, base.grid.variable, base.grid.units)
 
 
-def destination(base, method, valid):
+def destination(base, method, valid, provider="algorithm"):
     grid = base.grid
-    path = (service.DATA / "forecasts" / "algorithm" / grid.dataset_id / method
+    path = (service.DATA / "forecasts" / provider / grid.dataset_id / method
             / base.stamp.date().isoformat() / service.daily_name(grid.variable, valid.date()))
     if path.resolve() != path.absolute():
         raise ValueError("Forecast outputs must stay inside the local batch directory")

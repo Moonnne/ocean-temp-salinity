@@ -154,7 +154,7 @@ curl.exe "http://127.0.0.1:7891/api/v1/field/timeseries?dataset_id=global-temper
 | --- | --- | --- |
 | `copernicusmarine` | `copernicus` | 官方同步固定为 `operational` |
 | `algorithm` | `algorithm` | `persistence` |
-| `model` | `model` | `lstm` |
+| `model` | `model` | `zlb-v1` |
 
 **预测日文件格式。** 三类来源发布的预测日文件均使用 NetCDF（`.nc`），科学数据结构与对应温盐分类的 `data/source/` 日文件一致。算法和模型以本次输入的源日文件为模板，按以下约定写入结果。
 
@@ -165,7 +165,9 @@ curl.exe "http://127.0.0.1:7891/api/v1/field/timeseries?dataset_id=global-temper
 | 缺测 | 保留源场的陆地和海底掩膜，沿用源变量的 `_FillValue` 与缺测编码。 |
 | 时间与批次 | 将 `time` 平移到预测有效日，保留日内时次和时间编码。批次信息用已有的 NetCDF 全局属性 `available_at`、`run_time` 表达，其中 `run_time` 可选。 |
 
-例如 `data/forecasts/model/global-salinity/lstm/2026-12-11/cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m_2026_12_12.nc` 表示 12 月 11 日批次对 12 月 12 日的盐度预测。文件名与 `source` 同日同变量的文件一致。每个批次按 D+1 至 D+7 的实际有效日切片，允许缺日和补层。源场及预报的温盐变量均采用 NetCDF4 内部的 zlib 一级无损压缩与 shuffle，按单时次、单深度和最大 256×256 空间网格分块。
+例如 `data/forecasts/model/global-salinity/zlb-v1/2026-12-11/cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m_2026_12_12.nc` 表示 12 月 11 日批次对 12 月 12 日的盐度预测。文件名与 `source` 同日同变量的文件一致。每个批次按 D+1 至 D+7 的实际有效日切片，允许缺日和补层。源场及预报的温盐变量均采用 NetCDF4 内部的 zlib 一级无损压缩与 shuffle，按单时次、单深度和最大 256×256 空间网格分块。
+
+本地模型使用 `provider=model`、`method=zlb-v1`，可用 `GET /api/v1/forecasts?provider=model&method=zlb-v1` 查找批次。对每个变量按层独立处理，仅当同一 UTC 时次的最近七天均有该原生层时才计算。分层发布期间可能暂时只有部分层。模型与算法共用预报读取接口，无训练或推理触发接口。
 
 算法和模型可先写入批次目录内的 `.part` 临时文件，关闭后原子改名为 `.nc`（如 `result.nc`）交给预处理。启动或空闲扫描会按文件内部的 UTC 时间拆分并发布；成功后移除对应的临时输入，冲突或越出七天窗口时保留输入并记录原因。输入可提供带时区的 ISO 全局属性 `available_at` 和已知的 `run_time`；省略 `available_at` 时由预处理记录当前 UTC 时间。归档时服务写入 `layer_available_at`，以 JSON 字符串保存按时间、深度排列的发布时间矩阵。补层保留原层发布时间，官方刷新保留未请求的层，不同起报时刻不能合入同一日文件。旧日文件缺少矩阵时按文件级 `available_at` 读取。缺失起报时间返回 `null`。
 

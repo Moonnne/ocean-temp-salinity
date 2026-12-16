@@ -65,6 +65,8 @@ ocean-temp-salinity/
 │   │   ├── contract.py             # 原生网格历史与内部算法约定
 │   │   ├── publish.py              # 分带计算、临时文件与发布
 │   │   ├── evaluation.py           # 离线面积加权误差
+│   │   ├── models/                 # 内部推理模型注册，按需加载 ONNX Runtime
+│   │   │   └── zlb/                # 共享输入编码及 v1/ 温盐权重
 │   │   └── algorithms/
 │   │       ├── __init__.py         # 显式注册内部算法
 │   │       ├── persistence.py      # 持续性基线
@@ -132,6 +134,8 @@ ocean-temp-salinity/
 例如，新增区域均值功能时，请求参数校验放在 `server/api/analysis.py`，统计逻辑放在 `server/analysis/`。侧栏请求同一统计量时，直接复用分析 Service。变更接口时，用同一个样本核对 API 响应中的单位、实际深度及缺测值与源数据一致。
 
 ## 依赖与配置
+
+本地模型按 `forecasting.models` 注册名调度。`zlb-v1` 用连续七天同层的源场预测随后七天，支持约 0.49、186.13、1245.29 米。缺日或缺层时跳过该层，保留独立的算法结果。经度循环拼接，重叠块边缘加权融合，盐度下限为零。服务只安装 ONNX Runtime，禁止从用户上传路径加载模型。部署新权重时使用新版本名，防止混用旧批次。
 
 - 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
 - 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。
