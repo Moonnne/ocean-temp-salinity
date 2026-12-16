@@ -1,0 +1,19 @@
+# Paths are relative to trainer/. Set a new run name for a new experiment.
+run: zlb-v1
+device: auto
+epochs: 50
+steps: 625
+eval_steps: 48
+batch: 16
+workers: 10
+splits:
+  train: [2024-12-01, 2026-05-31]
+  valid: [2026-06-01, 2026-08-31]
+  test: [2026-09-01, 2026-11-30]
+download:
+  workers: 8
+  username: ""
+  password: ""
+  variables:
+    global-temperature: cmems_mod_glo_phy-thetao_anfc_0.083deg_P1D-m
+    global-salinity: cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m

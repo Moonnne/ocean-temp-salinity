@@ -1,0 +1,10 @@
+# Polled every second. Set review_epoch to 0 to disable the review stop.
+temperature_lr: 0.0003
+salinity_lr: 0.0003
+weight_decay: 0.0001
+grad_clip: 1.0
+huber_beta: 0.05
+micro_batch: 0
+pause: false
+stop_after_epoch: false
+review_epoch: 0
