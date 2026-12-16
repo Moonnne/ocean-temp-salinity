@@ -12,7 +12,7 @@ from server.forecasting.models.zlb.features import DEPTHS, SIZE
 from .settings import ROOT, CONFIG, KEYS, OUT, WORK, SPLITS, device_name
 from .checkpoints import FORMAT, resume, save, slot
 from .runtime import exclusive
-from .samples import PatchLoader, catalog, normalization
+from .samples import PatchLoader, catalog, check_versions, normalization, split_dates
 from .network import ResidualUNet
 from .live_tuning import Monitor
 
@@ -99,7 +99,7 @@ def train_epoch(model, optimizer, scaler, stream, device, monitor, key, epoch, s
 @torch.inference_mode()
 def evaluate(model, stream, device, monitor, key, epoch):
     model.eval()
-    scores = np.zeros((3, 7, 5))
+    scores = np.zeros((3, 7, 7))
     for step, batch in enumerate(stream, 1):
         options = monitor.check(key, epoch, step)
         for part in pieces(batch, min(options.micro_batch or len(batch[0]), monitor.micro_limit)):
@@ -108,18 +108,19 @@ def evaluate(model, stream, device, monitor, key, epoch):
             err = (model(x) - y) * scale
             baseline = y * scale
             values = torch.stack([a.sum((-2, -1)) for a in
-                                  (w, w*err**2, w*baseline**2, w*err.abs(), w*err)], dim=-1)
+                                  (w, w*err**2, w*baseline**2, w*err.abs(), w*err, w*baseline.abs(), (w > 0).float())], dim=-1)
             np.add.at(scores, part[3], values.cpu().numpy())
     if not np.isfinite(scores).all() or (scores[:, :, 0] <= 0).any():
         raise ValueError("Incomplete validation. Increase --eval-steps to sample every depth.")
-    n, se, base, ae, bias = scores.transpose(2, 0, 1)
+    n, se, base, ae, bias, ab, counts = scores.transpose(2, 0, 1)
     return {"rmse": float(np.sqrt(se.sum()/n.sum())),
             "persistence": float(np.sqrt(base.sum()/n.sum())),
             "by_depth_lead": {"rmse": np.sqrt(se/n).tolist(), "mae": (ae/n).tolist(),
-                              "bias": (bias/n).tolist(), "persistence": np.sqrt(base/n).tolist()}}
+                              "bias": (bias/n).tolist(), "n": counts.astype(int).tolist(),
+                              "mae_base": (ab/n).tolist(), "persistence": np.sqrt(base/n).tolist()}}
 
 
-def run(args, device, catalogs, signature, units, monitor, loader):
+def run(args, device, catalogs, signature, units, monitor, loader, versions=None):
     checkpoint = resume(OUT)
     if checkpoint and checkpoint["signature"] != signature:
         raise SystemExit("Data or run settings changed. Preserve your previous run before restarting.")
@@ -166,6 +167,7 @@ def run(args, device, catalogs, signature, units, monitor, loader):
                                 scaler=scalers[key].state_dict(), stats=stats[key],
                                 units=units[key], loss=loss, validation=metrics)
         monitor.poll(force=True)
+        check_versions(versions or {})
         save(OUT, dict(format=FORMAT, epoch=epoch, depths=DEPTHS, signature=signature, models=results,
                        controls=monitor.options.model_dump(), micro_limit=monitor.micro_limit))
         print(f"Saved {slot(OUT, epoch)}")
@@ -205,18 +207,21 @@ def main():
     else:
         torch.set_num_threads(max(1, (os.cpu_count() or 4)//2))
     print(f"{ROOT} | {device} | checkpoints: {OUT}")
-    catalogs, units = {}, {}
+    catalogs, units, versions = {}, {}, {}
+    previous = resume(OUT) if OUT.is_dir() else None
+    legacy = bool(previous and isinstance(previous["signature"]["splits"], str))
+    del previous
     signature = dict(size=SIZE, steps=args.steps, batch=args.batch, eval_steps=args.eval_steps,
-                     splits=str(SPLITS), device=args.device)
+                     splits=str(SPLITS) if legacy else split_dates(), device=args.device)
     for key in KEYS:
         print(f"Checking {key}")
-        catalogs[key], signature[key], units[key] = catalog(key)
+        catalogs[key], signature[key], units[key] = catalog(key, legacy=legacy, versions=versions)
     OUT.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
     with exclusive(WORK), PatchLoader(args.batch, args.workers) as loader:
         monitor = Monitor(WORK)
         try:
-            run(args, device, catalogs, signature, units, monitor, loader)
+            run(args, device, catalogs, signature, units, monitor, loader, versions)
         except (Exception, KeyboardInterrupt) as exc:
             monitor.record("interrupted", reason=type(exc).__name__)
             raise

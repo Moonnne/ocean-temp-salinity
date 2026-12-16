@@ -8,7 +8,7 @@ import sys
 from . import ROOT, TEMPLATES
 
 COMMANDS = {
-    "train": "train", "download": "download",
+    "backtest": "backtest", "train": "train", "download": "download",
     "assess": "assess", "archive": "checkpoints", "export": "export",
 }
 
@@ -27,7 +27,7 @@ def main():
         raise SystemExit("Use trainer/train.cmd or trainer/train.sh with Python 3.12")
     args = sys.argv[1:]
     if args and args[0] in ("-h", "--help"):
-        print("train [init|download|train|archive|assess|export] [args...] (default: train)")
+        print("train [init|download|train|archive|assess|backtest|export] [args...] (default: train)")
         return
     action = args.pop(0) if args and not args[0].startswith("-") else "train"
     if action not in (*COMMANDS, "init"):
@@ -37,7 +37,7 @@ def main():
         print("Ready:", ROOT / "config.yaml", ROOT / "control.yaml")
         return
     cmd = ["uv", "pip", "install", "--python", sys.executable, "-c", "requirements.lock"]
-    if action == "download":
+    if action in ("download", "backtest"):
         cmd.extend(["-r", "requirements.txt", "tqdm"])
     else:
         cmd.extend(["-r", "trainer/requirements.txt", "--torch-backend", os.getenv("UV_TORCH_BACKEND", "auto")])

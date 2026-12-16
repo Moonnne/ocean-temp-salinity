@@ -63,7 +63,7 @@ def benchmark(root, key, start, end):
                 delta = np.stack([method.fit(History(data[window, z], offsets, lat, lon,
                                                      depth, variable, units, cyclic=False))
                                   for z, depth in enumerate(depths)])
-                forecast = [method.project(data[i], delta, lead) for lead in range(1, 8)]
+                forecast = [method.project(data[i], delta, lead, variable) for lead in range(1, 8)]
                 timings[name].append((perf_counter() - before) * 1000)
                 for j, lead in targets:
                     prediction = forecast[lead - 1][:, 8:-8, 8:-8]

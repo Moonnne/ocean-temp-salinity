@@ -76,3 +76,56 @@ class TrainerTests(unittest.TestCase):
             self.assertEqual(resume(output)["epoch"], target)
         self.assertTrue((work / "metrics.jsonl").exists())
         self.assertFalse(list(output.glob("*.json*")))
+
+    def test_catalog_rejects_empty_layers_and_inconsistent_utc(self):
+        from types import SimpleNamespace
+
+        day = date(2026, 1, 1)
+        splits = {"train": (day, date(2026, 1, 2))}
+        path = Path(__file__)
+        grid = SimpleNamespace(times=["2026-01-01T00:00:00Z"], shape=(4, 5), version="v", variable="so",
+                               direct=True, depths=DEPTHS, units="1e-3")
+        other = SimpleNamespace(**vars(grid))
+        other.times = ["2026-01-02T12:00:00Z"]
+        with (patch.object(samples, "SPLITS", splits), patch.object(samples, "source", return_value=path),
+              patch.object(service, "source_version", return_value="v"),
+              patch.object(samples, "inspect_day", side_effect=[(g, (0, 1, 2)) for g in (grid, other, grid)]),
+              patch.object(service, "wet_layer", side_effect=[True, True, True, True, False])):
+            with self.assertRaisesRegex(ValueError, "12:00:00Z"):
+                samples.catalog("global-salinity")
+            with self.assertRaisesRegex(ValueError, "empty depth"):
+                samples.catalog("global-salinity")
+
+    def test_split_and_revision_guard_and_zero_baseline(self):
+        from trainer.src.assess import summary
+
+        with self.assertRaisesRegex(ValueError, "dates changed"):
+            samples.verify_data({"splits": {}}, {})
+        key = settings.KEYS[0]
+        with patch.object(samples, "catalog", return_value=({}, "new", "degrees_C")):
+            with self.assertRaisesRegex(ValueError, "data or units changed"):
+                samples.verify_data({"splits": samples.split_dates(), key: "old"}, {})
+        scores = np.ones((3, 7, 7))
+        scores[:, :, 2] = 0
+        row = summary(scores, [1], 1)
+        self.assertIsNone(row["gain"])
+        self.assertEqual(row["n_d"][0], [1] * 7)
+        self.assertEqual(row["mae_d"][0], [1.] * 7)
+
+    def test_catalog_identity_uses_contents_instead_of_file_identity(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        day = date(2026, 1, 1)
+        path = folder / "file_2026_01_01.nc"
+        grid = SimpleNamespace(times=["2026-01-01T00:00:00Z"], shape=(4, 5), variable="so",
+                               direct=True, depths=DEPTHS, units="1e-3")
+        with (patch.object(samples, "SPLITS", {"train": (day, day)}),
+              patch.object(samples, "source", return_value=path),
+              patch.object(samples, "inspect_day", return_value=(grid, (0, 1, 2))),
+              patch.object(service, "wet_layer", return_value=True)):
+            identities = []
+            for content in (b"same", b"same", b"edit"):
+                path.write_bytes(content)
+                grid.version = service.source_version(path)
+                identities.append(samples.catalog("global-salinity")[1])
+            self.assertEqual(identities[0], identities[1])
+            self.assertNotEqual(identities[1], identities[2])

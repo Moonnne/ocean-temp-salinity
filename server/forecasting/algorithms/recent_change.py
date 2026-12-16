@@ -14,4 +14,4 @@ def recent_change(history: History):
     return masked_mean(delta, np.isfinite(delta), history.cyclic)
 
 
-RECENT_CHANGE = Algorithm("recent_change", 4, RADIUS, recent_change, lambda lead: 0.5 * 0.75**(lead - 1))
+RECENT_CHANGE = Algorithm("recent_change", 4, RADIUS, recent_change, lambda lead: 0.5 * 0.75**(lead - 1), min_samples=2)

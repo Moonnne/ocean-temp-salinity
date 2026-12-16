@@ -15,7 +15,7 @@ from tqdm import tqdm
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.preprocess import publish_days, write_day
-from server.datasets.sync import present_layers, select_depths
+from server.datasets.sync import NATIVE_OPTIONS, load_native, present_layers, select_depths
 from server.forecasting.models.zlb.features import DEPTHS
 from .samples import FIRST, LAST, days, source, inspect_day
 from .runtime import exclusive, free_mib, io_workers
@@ -85,7 +85,7 @@ def select_day(field, key, day):
 def read_day(field, progress, workers):
     started = time.monotonic()
     before = progress.received
-    field = field.load(scheduler="threads", num_workers=workers)
+    field = load_native(field, workers)
     transferred = progress.received - before
     if not np.isfinite(field.values).any(axis=(-1, -2)).all():
         raise OSError("Empty remote plane")
@@ -99,7 +99,7 @@ def publish(key, day, field, transferred, seconds):
         tmp = Path(handle.name)
     try:
         write_day(tmp, field, None, appendable_depth=True)
-        publish_days(tmp, key, SOURCE / key)
+        publish_days(tmp, key, SOURCE / key, origin="copernicus")
     finally:
         tmp.unlink(missing_ok=True)
     if missing(key, day):
@@ -166,7 +166,7 @@ def run_batch(config, key, pending, pause, progress, workers):
                 start_datetime=day.isoformat(), end_datetime=f"{pending[-1]}T23:59:59",
                 # One native Zarr chunk per task. Auto grouping can combine
                 # many unused depths/dates before the daily selection below.
-                coordinates_selection_method="inside", service="geoseries", chunk_size_limit=1,
+                **NATIVE_OPTIONS,
             ) as ds:
                 field = service.validate_field(ds, var)
                 actual = select_depths(field.depth.values, [0, 200, 1200])

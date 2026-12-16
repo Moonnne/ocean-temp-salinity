@@ -59,7 +59,7 @@ class DailyFieldTests(unittest.TestCase):
               patch.object(service, "GLOBAL_LON", np.array([0., 1.])),
               patch.dict(pipeline._seen_inputs, clear=True),
               patch("server.main.startup_settings", return_value=SimpleNamespace(
-                  upload=SimpleNamespace(max_concurrent=2),
+                  upload=SimpleNamespace(max_concurrent=2, reserve_mib=0),
                   cache=SimpleNamespace(min_mib=0, max_mib=1, idle_seconds=1),
                   forecasting=SimpleNamespace(enabled=False),
                   copernicus=SimpleNamespace(auto_sync=False))),
@@ -73,7 +73,7 @@ class DailyFieldTests(unittest.TestCase):
             self.assertEqual(service.current_grid(folder.name).depths, [1.])
             self.assertFalse(incoming.exists())
             pipeline.process_pending(one=True)
-            process_file.assert_called_once_with(incoming, folder.name)
+            process_file.assert_called_once_with(incoming, folder.name, reserve_mib=0)
             ds.assign_coords(depth=[2.]).to_netcdf(folder / "supplement.nc")
             pipeline.process_pending(one=True)
             self.assertEqual(service.current_grid(folder.name).depths, [1., 2.])

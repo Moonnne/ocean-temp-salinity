@@ -38,7 +38,8 @@ async def periodic(stop, interval, action, *, immediate=False):
 async def background_tasks(state, settings):
     config = settings.copernicus
     forecast = settings.forecasting
-    predictor = ForecastService(forecast) if forecast.enabled else None
+    reserve = settings.upload.reserve_mib
+    predictor = ForecastService(forecast, reserve_mib=reserve) if forecast.enabled else None
     syncing = Event()
     ensure_forecast_directories()
     stop = asyncio.Event()
@@ -47,7 +48,7 @@ async def background_tasks(state, settings):
     async def scan(one=False):
         start = monotonic()
         try:
-            await asyncio.to_thread(process_pending, one=one)
+            await asyncio.to_thread(process_pending, one=one, reserve_mib=reserve)
         except OSError as exc:
             log.warning("job=preprocess failed=%s", type(exc).__name__)
         if not one:
@@ -86,7 +87,7 @@ async def background_tasks(state, settings):
         start = monotonic()
         syncing.set()
         try:
-            failures = await asyncio.to_thread(synchronize, config, stopping=stopping.is_set)
+            failures = await asyncio.to_thread(synchronize, config, stopping=stopping.is_set, reserve_mib=reserve)
         finally:
             syncing.clear()
         log.info("job=sync incomplete=%d elapsed_s=%.3f", failures, monotonic() - start)
@@ -102,3 +103,5 @@ async def background_tasks(state, settings):
         finally:
             stopping.set()
             stop.set()
+            if predictor:
+                await asyncio.to_thread(predictor.close)

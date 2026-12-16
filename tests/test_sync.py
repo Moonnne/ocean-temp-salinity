@@ -408,9 +408,25 @@ class SyncTests(unittest.TestCase):
 
         self.open.side_effect = blank
         self.assertGreater(synchronize(self.config), 0)
+        self.assertEqual(service.current_grid(self.key).depths, [0.49, 1222.])
         self.assertGreater(synchronize(self.config), 0)
         self.assertEqual(self.open.call_count, 1)
         self.open.side_effect = self.remote
         self.assertEqual(synchronize(self.config, requested=self.today), 0)
         self.assertEqual(self.open.call_count, 2)
         self.assertGreater(synchronize(self.config, requested=self.today - timedelta(days=1)), 0)
+
+    def test_all_empty_day_is_deferred_without_creating_a_daily_file(self):
+        def blank(**kwargs):
+            result = self.remote(**kwargs)
+            result.so.values[:] = np.nan
+            return result
+
+        self.open.side_effect = blank
+        self.assertGreater(synchronize(self.config), 0)
+        self.assertGreater(synchronize(self.config), 0)
+        self.assertEqual(self.open.call_count, 1)
+        self.assertFalse(service.daily_files(self.key))
+        self.open.side_effect = self.remote
+        self.assertEqual(synchronize(self.config, requested=self.today), 0)
+        self.assertEqual(service.current_grid(self.key).origins, ("copernicus",))

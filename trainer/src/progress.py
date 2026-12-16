@@ -1,6 +1,7 @@
 """Live metrics for the standalone Copernicus downloader, scoped to this process."""
 from collections import deque
 from contextlib import contextmanager
+import os
 from threading import Event, Lock, Thread
 from time import monotonic
 
@@ -39,23 +40,36 @@ class CountedBody:
 def meter_s3(meter):
     # Each Toolbox Zarr store creates its own boto3 session. Attach only for
     # the lifetime of this CLI run. Do not log object URLs, keys or headers.
-    from copernicusmarine.core_functions import sessions
+    try:
+        from copernicusmarine.core_functions import sessions
+    except ImportError:
+        sessions = None
     factory = getattr(sessions, "get_configured_boto3_session", None)
-    if factory is None:
+    if os.environ.get("TRAINER_S3_METER") == "0":
+        yield
+        return
+    if not callable(factory):
         tqdm.write("S3 counters unavailable with this Toolbox version.")
         yield
         return
 
     def observe(parsed, **kwargs):
-        if "Body" in parsed:
+        if not isinstance(parsed, dict):
+            return
+        if callable(getattr(parsed.get("Body"), "read", None)):
             parsed["Body"] = CountedBody(parsed["Body"], meter.add)
-        with meter.lock:
-            meter.retries += parsed.get("ResponseMetadata", {}).get("RetryAttempts", 0)
+        meta = parsed.get("ResponseMetadata")
+        if isinstance(meta, dict) and isinstance(meta.get("RetryAttempts"), int):
+            with meter.lock:
+                meter.retries += meta["RetryAttempts"]
 
     def create(*args, **kwargs):
-        client, resource = factory(*args, **kwargs)
-        client.meta.events.register("after-call.s3.GetObject", observe)
-        return client, resource
+        result = factory(*args, **kwargs)
+        try:
+            result[0].meta.events.register("after-call.s3.GetObject", observe)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            tqdm.write("S3 counters unavailable. Continuing without transfer statistics.")
+        return result
 
     sessions.get_configured_boto3_session = create
     try:

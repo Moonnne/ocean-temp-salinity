@@ -43,9 +43,26 @@
 .\trainer\train.cmd assess valid compare 22 23 24 22+23+24
 .\trainer\train.cmd assess freeze selected 22+23+24 23
 .\trainer\train.cmd assess test selected
-.\trainer\train.cmd export selected
+.\trainer\train.cmd export selected --version v2
 ```
 
-`freeze` 先指定温度再指定盐度，`+` 表示等权平均同一训练过程的网络参数。命令生成 `output/<run>/selected.pt`。导出时逐个对比 PyTorch 和 ONNX Runtime 输出，生成 `output/<run>/selected/global-temperature.onnx` 与 `global-salinity.onnx`。已有同名产物不会覆盖。导出不会自动替换服务的模型。
+`freeze` 先指定温度再指定盐度，`+` 表示等权平均同一训练过程的网络参数。命令生成 `output/<run>/selected.pt`。导出时逐个对比 PyTorch 和 ONNX Runtime 输出，生成 `output/<run>/zlb-v2/` 下的两个 ONNX 文件和 `manifest.json`。清单记录版本、训练签名、层深、单位、入选轮次和 SHA-256。已注册版本名不可复用。已有同名产物不会覆盖。导出不会自动替换服务的模型。
 
 训练机测试可在已安装训练依赖的环境执行 `trainer\.venv\Scripts\python.exe -m unittest discover -s trainer/tests`。
+
+## 数据核验与全场回测
+
+新实验在启动时逐日核对 UTC 时次、单位、目标层和有效海格，并对日文件内容计算 SHA-256。新签名包含划分日期和内容指纹，复制到其他机器时文件内容必须一致。旧版 `zlb-v1` 沿用训练时的本机文件版本签名，移动到其他卷或重新下载可能导致核验失败。不得通过改写签名绕过检查。第一次全量核验需要读取整个数据集。
+
+`assess valid`、`freeze` 和 `test` 均核验训练时的数据划分与文件签名。独立裁块指标用于选模，按深度及时效记录 RMSE、MAE、偏差、样本数及持续性误差，持续性误差为零时技能提升记为 `null`。新冻结文件包含两组权重指纹。
+
+以下命令使用仓库中已部署的 `zlb-v1`、默认算法和持续性基线，执行重叠融合、海陆掩膜和盐度非负约束。每个起报日向前九天到向后七天都必须在清单的测试期内。可传多个不重复日期。
+
+```powershell
+.\trainer\train.cmd backtest global-check 2026-10-15 2026-11-23
+.\trainer\train.cmd backtest pacific-check 2026-11-23 --bbox 170 -30 -170 30
+```
+
+`--bbox` 按西、南、东、北指定计分区域，西经界大于东经界表示跨日期变更线。区域限制只影响计分，推理仍使用全球场。报告写入 `work/<run>/<名称>-backtest.json`，按变量、层深、时效和方法汇总。每组按纬度余弦加权，`n` 是有效格点时次数。空样本指标为 `null`。该命令使用服务推理依赖，不需要 PyTorch。
+
+下载沿用服务的原生分块参数。若 Toolbox 的内部测速接口发生变化，可用 `$env:TRAINER_S3_METER = "0"` 关闭 S3 字节统计，日期进度仍然可用。

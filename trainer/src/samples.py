@@ -14,7 +14,7 @@ from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.forecasting.models.zlb.features import DEPTHS, SIZE, encode
 from .runtime import free_mib
-from .settings import SOURCE, SPLITS
+from .settings import KEYS, SOURCE, SPLITS
 
 LAT = service.GLOBAL_LAT
 LON = service.GLOBAL_LON
@@ -41,7 +41,20 @@ def inspect_day(key, day):
     return grid, tuple(service.layer_index(grid.depths, z) for z in DEPTHS)
 
 
-def catalog(key):
+def split_dates():
+    return {name: [v.isoformat() for v in bounds] for name, bounds in SPLITS.items()}
+
+
+def check_versions(versions):
+    for path, version in versions.items():
+        if service.source_version(path) != version:
+            raise ValueError(f"Dataset changed while in use: {path.name}")
+
+
+def catalog(key, *, legacy=False, versions=None):
+    """Keep legacy identity checks local. New runs hash the actual daily files."""
+    files = {}
+    utc = None
     digest = hashlib.sha256()
     units = set()
     result = {}
@@ -54,13 +67,43 @@ def catalog(key):
             grid, indices = inspect_day(key, d)
             if None in indices:
                 raise SystemExit(f"{path.name}: incomplete depths. Run trainer/train.cmd download.")
+            stamp = grid.times[0][11:]
+            if utc is not None and utc != stamp:
+                raise ValueError(f"{key} {d}: UTC time {stamp}, expected {utc}")
+            utc = stamp
+            for level in indices:
+                if not service.wet_layer(path, grid.version, grid.variable, grid.direct, 0, level, grid.shape[0]):
+                    raise ValueError(f"{key} {d} {utc}: empty depth {grid.depths[level]} m")
+            if not legacy:
+                with path.open("rb") as stream:
+                    files[d.isoformat()] = hashlib.file_digest(stream, "sha256").hexdigest()
+            if service.source_version(path) != grid.version:
+                raise ValueError(f"{path.name} changed while checking data")
+            if versions is not None:
+                versions[path] = grid.version
             units.add(grid.units)
             digest.update(f"{d}:{grid.version}:{indices}".encode())
             entries.append((path, indices, d))
         result[split] = entries
     if len(units) != 1:
         raise SystemExit(f"Mixed units for {key}: {units}")
-    return result, digest.hexdigest(), units.pop()
+    unit = units.pop()
+    identity = digest.hexdigest() if legacy else dict(variable=FIELD_TYPES[key].variable,
+                                                      units=unit, utc=utc, depths=list(DEPTHS), sha256=files)
+    return result, identity, unit
+
+
+def verify_data(signature, records):
+    legacy = isinstance(signature.get("splits"), str)
+    if signature.get("splits") != (str(SPLITS) if legacy else split_dates()):
+        raise ValueError("Training, validation or test dates changed since training")
+    data, versions = {}, {}
+    for key in KEYS:
+        data[key], identity, units = catalog(key, legacy=legacy, versions=versions)
+        if signature.get(key) != identity or any(r["units"] != units for r in records[key]):
+            raise ValueError(f"Training data or units changed for {key}")
+    check_versions(versions)
+    return data, versions
 
 
 def window(data, rng):

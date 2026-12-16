@@ -6,6 +6,8 @@ import errno
 import json
 import logging
 import os
+import re
+import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic
@@ -21,6 +23,14 @@ from server.datasets.forecast_storage import generated_inputs
 
 log = logging.getLogger(__name__)
 _seen_inputs = {}
+
+
+def require_space(folder, size, reserve_mib):
+    """Estimate additional bytes on the actual destination volume before staging."""
+    free = shutil.disk_usage(folder).free
+    if free < size + (reserve_mib << 20):
+        log.warning("job=storage free=%d requested=%d reserve_mib=%d", free, size, reserve_mib)
+        raise OSError(errno.ENOSPC, "Insufficient staging space")
 
 
 def validate_upload(path, dataset_id):
@@ -54,7 +64,8 @@ def align_depths(new, old):
     return new.assign_coords(depth=levels)
 
 
-def write_day(path, new, old, *, appendable_depth=False, refresh=False, attrs=None, previous=None):
+def write_day(path, new, old, *, appendable_depth=False, refresh=False, attrs=None, previous=None, origins=None,
+              diagnostics=None):
     """Return whether publication would add any data; reject conflicting full planes."""
     if old is not None:
         new = align_depths(new, old)
@@ -101,7 +112,9 @@ def write_day(path, new, old, *, appendable_depth=False, refresh=False, attrs=No
                         changed = True
                     plane = data
                     if attrs:
-                        if f is old:
+                        if not np.isfinite(data).any():
+                            published[i][j] = None
+                        elif f is old:
                             t = old.get_index("time").get_loc(time)
                             z = old.get_index("depth").get_loc(depth)
                             published[i][j] = previous[t][z]
@@ -109,16 +122,30 @@ def write_day(path, new, old, *, appendable_depth=False, refresh=False, attrs=No
                             published[i][j] = attrs["available_at"]
                 if plane is not None:
                     var[i, j] = plane
+        if origins:
+            nc.source_origins = ",".join(sorted(origins))
         if attrs:
             nc.setncatts(attrs)
             nc.ots_layout = "forecast-v1"
             nc.layer_available_at = json.dumps(published)
-            nc.available_at = min(stamp for row in published for stamp in row if stamp)
+            stamps = [stamp for row in published for stamp in row if stamp]
+            if not stamps:
+                raise ValueError("Forecast has no publishable layers")
+            nc.available_at = min(stamps)
+            if diagnostics:
+                nc.layer_diagnostics = json.dumps(diagnostics, allow_nan=False)
     return changed
 
 
-def preprocess(path: Path, dataset_id: str):
-    return publish_days(path, dataset_id, service.SOURCE / dataset_id)
+def preprocess(path: Path, dataset_id: str, *, reserve_mib=512):
+    # Classify the server-assigned intake name, never user-provided NetCDF attributes.
+    if re.fullmatch(r"copernicus-[0-9a-f]{32}", path.stem):
+        origin = "copernicus"
+    elif re.fullmatch(r"[0-9a-f]{32}", path.stem):
+        origin = "upload"
+    else:
+        origin = "local"
+    return publish_days(path, dataset_id, service.SOURCE / dataset_id, origin=origin, reserve_mib=reserve_mib)
 
 
 def is_published_forecast(ds, field, day):
@@ -151,7 +178,8 @@ def forecast_attrs(metadata):
     return attrs
 
 
-def publish_days(path, dataset_id, folder, *, batch=None, refresh=False):
+def publish_days(path, dataset_id, folder, *, batch=None, refresh=False, origin="local", reserve_mib=512,
+                 diagnostics=None):
     """Stage all UTC days before publishing. Forecasts are scoped to a single batch."""
     variable = FIELD_TYPES[dataset_id].variable
     folder.mkdir(parents=True, exist_ok=True)
@@ -178,6 +206,7 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False):
                 with ExitStack() as opened:
                     old = None
                     prior_layers = None
+                    details = {}
                     normalize_existing = False
                     if target.is_file() and target != path:
                         existing = opened.enter_context(xr.open_dataset(target, engine="netcdf4"))
@@ -187,13 +216,28 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False):
                         if batch is not None:
                             normalize_existing = not is_published_forecast(existing, old, day)
                             previous = forecast_attrs(existing.attrs)
+                            if "layer_diagnostics" in existing.attrs:
+                                details.update(json.loads(existing.attrs["layer_diagnostics"]))
                             if previous.get("run_time") != attrs.get("run_time"):
                                 raise ValueError("Cannot merge different forecast runs")
                             prior_layers = layer_publications({**existing.attrs, **previous},
                                                               old.sizes["time"], old.sizes["depth"])
                     daily = field.isel(time=np.flatnonzero(days == day))
-                    if write_day(staging, daily, old, refresh=refresh, attrs=attrs,
-                                 previous=prior_layers) or normalize_existing:
+                    origins = {origin} if batch is None else None
+                    nt, nz = daily.sizes["time"], daily.sizes["depth"]
+                    if diagnostics:
+                        details.update(diagnostics)
+                    itemsize = max(4, daily.dtype.itemsize)
+                    if old is not None:
+                        nt = len(np.union1d(daily.time.values, old.time.values))
+                        nz = len(np.union1d(daily.depth.values, old.depth.values))
+                        itemsize = max(itemsize, old.dtype.itemsize)
+                        if origins:
+                            origins.update(existing.attrs.get("source_origins", "unknown").split(","))
+                    size = nt * nz * daily.sizes["latitude"] * daily.sizes["longitude"] * itemsize
+                    require_space(folder, size + (size // 20) + (1 << 20), reserve_mib)
+                    if write_day(staging, daily, old, refresh=refresh, attrs=attrs, origins=origins,
+                                 previous=prior_layers, diagnostics=details) or normalize_existing:
                         staged.append((staging, target))
         # If the multi-day input already has a final daily name, consume it last.
         for staging, target in sorted(staged, key=lambda pair: pair[1] == path):
@@ -246,7 +290,7 @@ def _signature(path):
     return stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-def process_pending(one=False):
+def process_pending(one=False, *, reserve_mib=512):
     """Consume complete inputs after publication; leave conflicting inputs for inspection."""
     for dataset_id in FIELD_TYPES:
         (service.RAW / dataset_id).mkdir(parents=True, exist_ok=True)
@@ -266,16 +310,17 @@ def process_pending(one=False):
                     continue
                 if batch is None:
                     uploads.update(path, "processing")
-                    targets = preprocess(path, dataset_id)
+                    targets = preprocess(path, dataset_id, reserve_mib=reserve_mib)
                 else:
-                    targets = publish_days(path, dataset_id, path.parent, batch=batch)
+                    targets = publish_days(path, dataset_id, path.parent, batch=batch, reserve_mib=reserve_mib)
                 if path not in targets and _signature(path) == signature:
                     path.unlink()
                     uploads.update(path, "published")
                 _seen_inputs.pop(path, None)
                 if path not in targets:
-                    log.info("job=publish dataset=%s batch=%s days=%d elapsed_s=%.3f",
-                             dataset_id, batch, len(targets), monotonic() - start)
+                    log.info("job=publish dataset=%s batch=%s days=%d elapsed_s=%.3f intake=%r versions=%s",
+                             dataset_id, batch, len(targets), monotonic() - start, path.name,
+                             [service.source_version(p) for p in targets])
                 if batch is not None:
                     for target in targets:
                         unseen.discard(target)

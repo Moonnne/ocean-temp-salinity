@@ -97,8 +97,17 @@ class ForecastSettings(ConfigSection):
     enabled: bool
     idle_seconds: int = Field(strict=True, ge=1)
     horizon_days: int = Field(strict=True, ge=1, le=7)
+    model_memory_mib: int = Field(default=192, strict=True, ge=16)
+    allowed_sources: list[str] = Field(default_factory=lambda: ["copernicus", "local", "upload", "unknown"])
     algorithms: dict[str, list[str]]
     models: dict[str, list[str]] = Field(default_factory=dict)
+
+    @field_validator("allowed_sources")
+    @classmethod
+    def check_sources(cls, sources):
+        if not set(sources) <= {"copernicus", "local", "upload", "unknown"}:
+            raise ValueError("Unknown forecast source")
+        return sources
 
     @field_validator("algorithms", "models")
     @classmethod

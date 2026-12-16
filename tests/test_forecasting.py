@@ -1,6 +1,7 @@
 """Offline regression coverage for automatic, local-only forecasts."""
 
 from datetime import UTC, datetime, timedelta
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -85,10 +86,15 @@ class ForecastTests(unittest.TestCase):
         target = job.run_once(lambda: True)
         with h5py.File(target) as nc:
             before = nc.attrs["available_at"]
+            previous = json.loads(nc.attrs["layer_diagnostics"])
+            self.assertEqual(previous["1.0"]["fraction"], 1.0)
         self.source(0, 200., 35)
         self.assertEqual(job.run_once(lambda: True), target)
         with h5py.File(target) as nc:
             self.assertEqual(before, nc.attrs["available_at"])
+            diagnostics = json.loads(nc.attrs["layer_diagnostics"])
+            self.assertEqual(previous["1.0"], diagnostics["1.0"])
+            self.assertEqual(diagnostics["200.0"]["fallback"], 29)
             np.testing.assert_equal(nc["so"][0, :, 0, 1], [32., 35.])
 
     def test_gap_does_not_create_past_or_extended_forecasts(self):
@@ -150,7 +156,8 @@ class ForecastTests(unittest.TestCase):
         from server import workers
 
         self.source(0, 1., 33)
-        options = SimpleNamespace(copernicus=SimpleNamespace(auto_sync=False),
+        options = SimpleNamespace(upload=SimpleNamespace(reserve_mib=0),
+                                  copernicus=SimpleNamespace(auto_sync=False),
                                   forecasting=settings(days=1))
         state = SimpleNamespace(requests=1, last_request=0.)
         callbacks = {}
@@ -218,3 +225,38 @@ class ForecastTests(unittest.TestCase):
                 for _ in range(2):
                     result = _predict_layer(frames, model, 5., 3, lambda: True)
                     np.testing.assert_allclose(result, full, atol=1e-6, equal_nan=True)
+
+    def test_shared_salt_floor_and_fallback_mask(self):
+        prior = np.full((5, 6), 0.1)
+        prior[1, 2] = np.nan
+        base = np.full((5, 6), 0.002)
+        base[0, 0] = np.nan
+        method = ALGORITHMS["recent_change"]
+        history = History(np.stack([prior, base]), np.array([-1, 0]), grids.GLOBAL_LAT,
+                          grids.GLOBAL_LON, 1, "so", "1e-3")
+        self.assertEqual(method.fallback_count(history, slice(None)), 1)
+        with self.assertLogs("server.forecasting.contract", level="INFO") as records:
+            result = method.predict(history, 1)
+        self.assertIn("negative_salt_clipped=28", records.output[0])
+        self.assertTrue(np.isnan(result[0, 0]))
+        self.assertEqual(result[1, 2], base[1, 2])
+        self.assertEqual(result[1, -1], 0)
+        self.assertLess(method.project(base, method.fit(history), 1, "thetao")[1, -1], 0)
+
+    def test_restrict_uploads_and_reject_low_disk_without_publication(self):
+        from server.forecasting.repository import frame_on
+
+        self.source(0, 1., 32)
+        self.assertIsNotNone(frame_on(KEY, self.today, allowed=["local"]))
+        upload = self.root / ("a" * 32 + ".nc")
+        with xr.open_dataset(self.root / "input.nc") as ds:
+            ds.assign_coords(depth=[2.]).assign_attrs(source_origins="copernicus").to_netcdf(upload)
+        preprocess(upload, KEY)
+        self.assertIsNone(frame_on(KEY, self.today, allowed=["local", "copernicus"]))
+        self.assertEqual(frame_on(KEY, self.today).grid.origins, ("local", "upload"))
+        job = ForecastService(settings(days=1))
+        with patch("server.datasets.preprocess.shutil.disk_usage") as disk:
+            disk.return_value.free = 0
+            self.assertIsNone(job.run_once(lambda: True))
+        self.assertFalse(list_batches())
+        self.assertFalse(list(self.root.rglob("*.part")))

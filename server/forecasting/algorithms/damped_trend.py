@@ -32,4 +32,4 @@ def trend(history: History):
     return masked_mean(slope, valid, history.cyclic)
 
 
-DAMPED_TREND = Algorithm("damped_trend", 10, RADIUS, trend, lambda lead: 1 - 0.5**lead)
+DAMPED_TREND = Algorithm("damped_trend", 10, RADIUS, trend, lambda lead: 1 - 0.5**lead, min_samples=3)

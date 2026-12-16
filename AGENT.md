@@ -84,6 +84,12 @@ ocean-temp-salinity/
 │       ├── charts/
 │       ├── assistant/
 │       └── api/                    # 客户端统一设置 API 基址
+├── trainer/                        # 独立训练机，服务不安装 PyTorch
+│   ├── src/                        # 训练、配置模板、选模、全场回测、版本导出
+│   ├── tests/                      # 训练隔离及恢复测试
+│   ├── datasets/                   # 训练日文件，本地生成
+│   ├── work/                       # 训练状态与回测报告
+│   └── output/                     # 检查点、冻结权重与发布包
 ├── tests/
 │   ├── test_contracts.py           # ASGI 接口与索引隔离测试
 │   ├── test_forecasting.py         # 后台预测、时效、掩膜与发布测试
@@ -96,7 +102,7 @@ ocean-temp-salinity/
 │   ├── assistant/
 │   └── integration/
 └── data/
-    ├── downloading/                # 上传请求独占的临时文件
+    ├── downloading/                # 上传、同步和模型批次各自独立的暂存文件
     ├── raw/                        # 按温度、盐度分类的外部原件
     ├── source/                     # 通过全球网格校验、按 UTC 日发布的 NC
     ├── derived/                    # 旧版概览目录，在线读取不再依赖
@@ -135,7 +141,7 @@ ocean-temp-salinity/
 
 ## 依赖与配置
 
-本地模型按 `forecasting.models` 注册名调度。`zlb-v1` 用连续七天同层的源场预测随后七天，支持约 0.49、186.13、1245.29 米。缺日或缺层时跳过该层，保留独立的算法结果。经度循环拼接，重叠块边缘加权融合，盐度下限为零。服务只安装 ONNX Runtime，禁止从用户上传路径加载模型。部署新权重时使用新版本名，防止混用旧批次。
+本地模型按 `forecasting.models` 注册名调度。`zlb-v1` 用连续七天同层的源场预测随后七天，支持约 0.49、186.13、1245.29 米。缺日或缺层时跳过该层，保留独立的算法结果。经度循环拼接，重叠块边缘加权融合，盐度下限为零。服务只安装 ONNX Runtime，禁止从用户上传路径加载模型。部署新权重时使用新版本名，随两个 ONNX 文件提交 `manifest.json` 并核对 SHA-256，防止混用旧批次。训练、选模和测试使用独立日期区间，核验日文件签名。空层判断复用 `service.wet_layer`，只发布有有效海格的层。不得绕开 `forecasting.allowed_sources` 或 `upload.reserve_mib`。
 
 - 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
 - 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。

@@ -1,5 +1,6 @@
 """Offline checks with packaged ONNX weights and isolated daily NC files."""
 from datetime import UTC, datetime, timedelta
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ import xarray as xr
 from server.config import ForecastSettings
 from server.datasets import service
 from server.datasets.forecast_catalog import list_batches, select_grid
-from server.datasets.preprocess import preprocess
+from server.datasets.preprocess import preprocess, publish_days
 from server.datasets.timeseries import point_series
 from server.forecasting.models.zlb import DEPTHS, load_model
 from server.forecasting.service import ForecastService
@@ -33,11 +34,13 @@ class ModelTests(unittest.TestCase):
             self.enterContext(patch.object(service, name, value))
         self.options = dict(enabled=True, idle_seconds=5, horizon_days=7, algorithms={})
 
-    def add(self, day, depths):
-        coords = dict(time=[np.datetime64(self.today + timedelta(days=day), "s")],
+    def add(self, day, depths, *, empty=False, hour=0):
+        coords = dict(time=[np.datetime64(self.today + timedelta(days=day), "s") + np.timedelta64(hour, "h")],
                       depth=list(depths), latitude=service.GLOBAL_LAT, longitude=service.GLOBAL_LON)
         arr = np.full((1, len(depths), 141, 173), 34 + day * .02, dtype=np.float32)
         arr[:, :, 0, 0] = np.nan
+        if empty:
+            arr[:, 0] = np.nan
         xr.Dataset({"so": (tuple(coords), arr, {"units": "1e-3"})}, coords=coords).to_netcdf(self.source)
         preprocess(self.source, KEY)
 
@@ -102,3 +105,87 @@ class ModelTests(unittest.TestCase):
             self.assertTrue(np.isnan(a[0, 0]))
             np.testing.assert_allclose(a.flat[1:], 0)
             np.testing.assert_allclose(b.flat[1:], 36)
+
+    def test_empty_surface_is_independent_and_repaired_without_republishing_depth(self):
+        for day in range(-6, 1):
+            self.add(day, DEPTHS[:2], empty=day == 0)
+        for provider, name in (("models", "zlb-v1"), ("algorithms", "recent_change")):
+            options = dict(self.options, horizon_days=1)
+            options[provider] = {KEY: [name]}
+            job = ForecastService(ForecastSettings(**options))
+            path = job.run_once(lambda: True)
+            self.assertIsNotNone(path)
+            with h5py.File(path) as nc:
+                np.testing.assert_equal(nc["depth"][:], [DEPTHS[1]])
+                original = nc["so"][0, 0]
+                stamp = json.loads(nc.attrs["layer_available_at"])[0][0]
+            self.assertIsNone(job.run_once(lambda: True))
+            self.add(0, [DEPTHS[0]])
+            self.assertEqual(job.run_once(lambda: True), path)
+            with h5py.File(path) as nc:
+                np.testing.assert_equal(nc["so"][0, 1], original)
+                self.assertEqual(json.loads(nc.attrs["layer_available_at"])[0][1], stamp)
+                self.assertTrue(np.isfinite(nc["so"][0, 0]).any())
+            # Reproduce a historical, already timestamped empty plane.
+            with h5py.File(path, "r+") as nc:
+                nc["so"][0, 0] = np.nan
+            self.assertEqual(job.run_once(lambda: True), path)
+            with h5py.File(path) as nc:
+                self.assertTrue(np.isfinite(nc["so"][0, 0]).any())
+            if provider == "models":
+                daily = service.SOURCE / KEY / service.daily_name("so", self.today)
+                with h5py.File(daily, "r+") as nc:
+                    nc["so"][0, 0] = np.nan
+
+    def test_empty_history_and_missing_daily_stamp(self):
+        from server.forecasting.repository import frame_on
+
+        for day in range(-6, 1):
+            self.add(day, DEPTHS[:2], empty=day == -3)
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        with h5py.File(job.run_once(lambda: True)) as nc:
+            np.testing.assert_equal(nc["depth"][:], [DEPTHS[1]])
+        for hour in (6, 12):
+            self.add(-7, DEPTHS[:1], hour=hour)
+        self.assertIsNone(frame_on(KEY, self.today - timedelta(days=7)))
+
+    def test_pause_resumes_without_duplicate_patches_and_groups_depths(self):
+        for day in range(-6, 1):
+            self.add(day, DEPTHS[:2])
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        self.addCleanup(job.close)
+        with patch("server.forecasting.models.zlb.load_model") as load:
+            load.return_value = load, [(0, 1)] * 3
+            load.run.return_value = [np.zeros((1, 7, 128, 128), np.float32)]
+            self.assertIsNone(job.run_once(lambda: load.run.call_count < 1))
+            self.assertEqual(load.run.call_count, 1)
+            spool = job._active.spool
+            self.assertFalse(list_batches())
+            with patch("server.forecasting.publish.publish_days", wraps=publish_days) as writer:
+                path = job.run_once(lambda: True)
+            self.assertEqual(writer.call_count, 7)
+            self.assertEqual(load.run.call_count, 8)
+            self.assertTrue(spool.closed)
+            with h5py.File(path) as nc:
+                np.testing.assert_equal(nc["depth"][:], DEPTHS[:2])
+
+    def test_interrupted_model_discards_changed_inputs(self):
+        for day in range(-6, 1):
+            self.add(day, DEPTHS[:1])
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        self.addCleanup(job.close)
+        with patch("server.forecasting.models.zlb.load_model") as load:
+            load.return_value = load, [(0, 1)] * 3
+            load.run.return_value = [np.zeros((1, 7, 128, 128), np.float32)]
+            self.assertIsNone(job.run_once(lambda: load.run.call_count < 1))
+            spool = job._active.spool
+            self.add(-3, DEPTHS[1:2])
+            self.assertIsNotNone(job.run_once(lambda: True))
+            self.assertTrue(spool.closed)
+            self.assertEqual(load.run.call_count, 5)
+
+    def test_model_digest_checked_before_loading(self):
+        load_model.cache_clear()
+        with patch.object(Path, "read_bytes", return_value=b"damaged"):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                load_model(KEY)
