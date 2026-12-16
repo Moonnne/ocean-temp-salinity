@@ -86,6 +86,8 @@ class Grid:
     selected_time: str = ""
     direct: bool = False
     forecast: dict | None = None
+    origins: tuple[str, ...] = ("unknown",)
+    itemsize: int = 8
 
     @property
     def dataset_id(self):
@@ -278,7 +280,9 @@ def prepare(path, version, dataset_id=None):
         if any(t[:10] != day for t in times):
             raise ValueError(f"Time coordinate conflicts with daily filename: {path.name}")
         grid = Grid(version, times, field.depth.values.tolist(), field.attrs.get("units", ""),
-                    lon, lat, path, direct=direct_layout(ds, field))
+                    lon, lat, path, direct=direct_layout(ds, field),
+                    origins=tuple(str(ds.attrs.get("source_origins", "unknown")).split(",")),
+                    itemsize=max(4, field.dtype.itemsize))
     if source_version(path) != version:
         raise SourceChanged
     return grid
@@ -356,6 +360,17 @@ def read_cells(path, variable, direct, t, z, rows, cols):
     with open_field(path) as ds:
         field = validate_field(ds, variable)
         return field.isel(time=t, depth=z, latitude=rows, longitude=cols).values
+
+
+@lru_cache(maxsize=8192)
+def wet_layer(path, version, variable, direct, time, level, height):
+    """Check native cells, not coordinates. Never cache a result across replacements."""
+    found = any(np.isfinite(read_cells(path, variable, direct, time, level,
+                                       slice(y, y + 256), slice(None))).any()
+                for y in range(0, height, 256))
+    if source_version(path) != version:
+        raise SourceChanged
+    return found
 
 
 def weighted(values, grid, y, x, factor):

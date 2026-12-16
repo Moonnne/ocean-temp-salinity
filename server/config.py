@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, ValidationError, field_validator, model_validator
 from server.datasets.field_types import FIELD_TYPES
+from server.forecasting.algorithms import ALGORITHMS
+from server.forecasting.models import MODELS
 
 
 CONFIG_FILE = Path(__file__).resolve().parents[1] / "config.yaml"
@@ -80,6 +82,7 @@ class CopernicusSettings(ConfigSection):
     forecast_refresh_hours: int = Field(ge=1, le=24)
     history_lookback_days: int = Field(ge=0, le=7)
     depths_m: list[DepthMetres | DepthRange] = Field(min_length=1)
+    download_workers: int = Field(default=8, strict=True, ge=1, le=10)
     variables: dict[str, str]
 
     @field_validator("variables")
@@ -90,6 +93,32 @@ class CopernicusSettings(ConfigSection):
         return value
 
 
+class ForecastSettings(ConfigSection):
+    enabled: bool
+    idle_seconds: int = Field(strict=True, ge=1)
+    horizon_days: int = Field(strict=True, ge=1, le=7)
+    model_memory_mib: int = Field(default=192, strict=True, ge=16)
+    allowed_sources: list[str] = Field(default_factory=lambda: ["copernicus", "local", "upload", "unknown"])
+    algorithms: dict[str, list[str]]
+    models: dict[str, list[str]] = Field(default_factory=dict)
+
+    @field_validator("allowed_sources")
+    @classmethod
+    def check_sources(cls, sources):
+        if not set(sources) <= {"copernicus", "local", "upload", "unknown"}:
+            raise ValueError("Unknown forecast source")
+        return sources
+
+    @field_validator("algorithms", "models")
+    @classmethod
+    def registered_methods(cls, methods, info):
+        registry = MODELS if info.field_name == "models" else ALGORITHMS
+        for dataset, names in methods.items():
+            if dataset not in FIELD_TYPES or len(names) != len(set(names)) or not set(names) <= registry.keys():
+                raise ValueError("Expected registered datasets and unique forecast methods")
+        return methods
+
+
 class Settings(ConfigSection):
     server: ServerSettings
     cache: CacheSettings
@@ -97,6 +126,7 @@ class Settings(ConfigSection):
     database: DatabaseSettings
     assistant: AssistantSettings
     copernicus: CopernicusSettings
+    forecasting: ForecastSettings
 
 
 class ConfigError(ValueError):

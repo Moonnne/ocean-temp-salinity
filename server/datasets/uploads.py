@@ -24,7 +24,8 @@ def staging_file():
 
 
 def enqueue(staging, dataset_id, *, track=False):
-    target = service.RAW / dataset_id / staging.with_suffix(".nc").name
+    prefix = "" if track else "local-"
+    target = service.RAW / dataset_id / f"{prefix}{staging.stem}.nc"
     target.parent.mkdir(parents=True, exist_ok=True)
     with _lock:
         staging.replace(target)

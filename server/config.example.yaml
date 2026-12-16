@@ -10,7 +10,7 @@ cache:
 
 upload:
   max_mib: 2048          # maximum multipart request size
-  reserve_mib: 512       # free space to preserve on the staging volume
+  reserve_mib: 512       # free space to preserve for uploads, sync, preprocessing and forecasts
   max_concurrent: 2
   timeout_seconds: 1800  # overall transfer deadline, also subject to a 60 s idle timeout
 
@@ -24,6 +24,19 @@ database:
 assistant:
   api_key: ""
 
+forecasting:
+  enabled: true         # local CPU only, independent of Copernicus downloads
+  idle_seconds: 30     # no active request or recent business traffic
+  horizon_days: 7      # valid days after initialization, 1..7
+  model_memory_mib: 192  # model array budget, excludes ONNX Runtime and map cache
+  allowed_sources: [copernicus, local, upload, unknown]  # use [copernicus] on shared servers
+  models:              # zlb-v1 requires 7 consecutive days at a trained depth
+    global-temperature: [zlb-v1]
+    global-salinity: [zlb-v1]
+  algorithms:          # persistence, damped_trend, recent_change. [] disables a dataset
+    global-temperature: [damped_trend]
+    global-salinity: [recent_change]
+
 copernicus:
   auto_sync: false
   sync_forecasts: false  # also download the next seven UTC days during automatic sync
@@ -33,6 +46,7 @@ copernicus:
   # Numbers select the nearest native level. Inclusive ranges can be mixed with numbers:
   # depths_m: [0, {min_m: 100, max_m: 300}, 1200]
   depths_m: [0, 200, 1200]
+  download_workers: 8  # parallel native chunks, 1-10
   check_interval_minutes: 60
   forecast_refresh_hours: 12
   history_lookback_days: 0

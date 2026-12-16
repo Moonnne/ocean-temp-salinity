@@ -1,6 +1,7 @@
 """HTTP upload adapter. File bytes go directly to one bounded staging file."""
 
 import asyncio
+import logging
 import shutil
 from uuid import UUID
 
@@ -156,6 +157,9 @@ async def upload(request: Request) -> ApiResponse[UploadReceipt]:
                 if await request.is_disconnected():
                     raise ClientDisconnect
                 raw = uploads.enqueue(path, key, track=True)
+                # Only a trusted authentication middleware may populate this ASGI state.
+                actor = getattr(request.state, "operator_id", None) or "anonymous"
+                logging.getLogger(__name__).info("job=upload id=%s dataset=%s operator=%r", raw.stem, key, actor)
                 return success(dict(upload_id=raw.stem, dataset_id=key, filename=raw.name,
                                     original_filename=filename, status="queued"))
         except (MultipartParseError, UnicodeError, ClientDisconnect):

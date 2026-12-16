@@ -12,6 +12,7 @@ from server.datasets.forecast_catalog import expire_forecasts
 from server.datasets.forecast_storage import ensure_forecast_directories
 from server.datasets.preprocess import process_pending
 from server.datasets.sync import synchronize
+from server.forecasting.service import ForecastService
 
 
 log = logging.getLogger(__name__)
@@ -34,7 +35,12 @@ async def periodic(stop, interval, action, *, immediate=False):
 
 
 @asynccontextmanager
-async def background_tasks(state, config):
+async def background_tasks(state, settings):
+    config = settings.copernicus
+    forecast = settings.forecasting
+    reserve = settings.upload.reserve_mib
+    predictor = ForecastService(forecast, reserve_mib=reserve) if forecast.enabled else None
+    syncing = Event()
     ensure_forecast_directories()
     stop = asyncio.Event()
     stopping = Event()
@@ -42,7 +48,7 @@ async def background_tasks(state, config):
     async def scan(one=False):
         start = monotonic()
         try:
-            await asyncio.to_thread(process_pending, one=one)
+            await asyncio.to_thread(process_pending, one=one, reserve_mib=reserve)
         except OSError as exc:
             log.warning("job=preprocess failed=%s", type(exc).__name__)
         if not one:
@@ -65,6 +71,12 @@ async def background_tasks(state, config):
         if idle or now - last_scan >= 10:
             await scan(one=True)
             last_scan = monotonic()
+        if predictor and can_forecast():
+            await asyncio.to_thread(predictor.run_once, can_forecast)
+
+    def can_forecast():
+        return (not stopping.is_set() and not syncing.is_set() and not state.requests
+                and monotonic() - state.last_request >= forecast.idle_seconds)
 
     async def trim():
         cache = service.BLOCKS
@@ -73,7 +85,11 @@ async def background_tasks(state, config):
 
     async def sync():
         start = monotonic()
-        failures = await asyncio.to_thread(synchronize, config, stopping=stopping.is_set)
+        syncing.set()
+        try:
+            failures = await asyncio.to_thread(synchronize, config, stopping=stopping.is_set, reserve_mib=reserve)
+        finally:
+            syncing.clear()
         log.info("job=sync incomplete=%d elapsed_s=%.3f", failures, monotonic() - start)
 
     async with asyncio.TaskGroup() as jobs:
@@ -87,3 +103,5 @@ async def background_tasks(state, config):
         finally:
             stopping.set()
             stop.set()
+            if predictor:
+                await asyncio.to_thread(predictor.close)

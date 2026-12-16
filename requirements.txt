@@ -13,6 +13,7 @@ netCDF4
 h5py>=3.11
 h5netcdf>=1.4
 numpy
+onnxruntime>=1.20,<2
 copernicusmarine>=2.5.2,<3
 
 # PostgreSQL access

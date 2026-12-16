@@ -273,6 +273,7 @@ class SyncTests(unittest.TestCase):
     def test_today_only_and_as_of_snapshot(self):
         synchronize(self.config)
         args = self.open.call_args.kwargs
+        self.assertEqual((args["service"], args["chunk_size_limit"]), ("geoseries", 1))
         self.assertEqual(args["start_datetime"], self.today.isoformat())
         self.assertEqual(args["end_datetime"], f"{self.today}T23:59:59")
         self.assertFalse(list((service.DATA / "forecasts").rglob("*.nc")))
@@ -300,6 +301,17 @@ class SyncTests(unittest.TestCase):
         self.assertIn(2., service.current_grid(self.key).depths)
         synchronize(self.config, requested=self.today)
         self.assertEqual(self.open.call_count, 3)
+
+    def test_native_read_concurrency_and_depth_selection(self):
+        from server.datasets.sync import load_native
+        self.config.download_workers = 4
+        with patch("server.datasets.sync.load_native", wraps=load_native) as read:
+            self.assertEqual(synchronize(self.config), 0)
+        self.assertEqual([call.args[1] for call in read.call_args_list], [4, 4, 4])
+        self.assertEqual([call.args[0].shape for call in read.call_args_list], [(1, 1, 2, 2)] * 3)
+        for invalid in (True, 0, 11):
+            with self.assertRaises(ValidationError):
+                CopernicusSettings.model_validate({**self.config.model_dump(), "download_workers": invalid})
 
     def test_points_and_inclusive_ranges(self):
         settings = self.config.model_dump()
@@ -396,9 +408,25 @@ class SyncTests(unittest.TestCase):
 
         self.open.side_effect = blank
         self.assertGreater(synchronize(self.config), 0)
+        self.assertEqual(service.current_grid(self.key).depths, [0.49, 1222.])
         self.assertGreater(synchronize(self.config), 0)
         self.assertEqual(self.open.call_count, 1)
         self.open.side_effect = self.remote
         self.assertEqual(synchronize(self.config, requested=self.today), 0)
         self.assertEqual(self.open.call_count, 2)
         self.assertGreater(synchronize(self.config, requested=self.today - timedelta(days=1)), 0)
+
+    def test_all_empty_day_is_deferred_without_creating_a_daily_file(self):
+        def blank(**kwargs):
+            result = self.remote(**kwargs)
+            result.so.values[:] = np.nan
+            return result
+
+        self.open.side_effect = blank
+        self.assertGreater(synchronize(self.config), 0)
+        self.assertGreater(synchronize(self.config), 0)
+        self.assertEqual(self.open.call_count, 1)
+        self.assertFalse(service.daily_files(self.key))
+        self.open.side_effect = self.remote
+        self.assertEqual(synchronize(self.config, requested=self.today), 0)
+        self.assertEqual(service.current_grid(self.key).origins, ("copernicus",))
