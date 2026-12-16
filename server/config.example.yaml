@@ -44,6 +44,7 @@ copernicus:
   # Numbers select the nearest native level. Inclusive ranges can be mixed with numbers:
   # depths_m: [0, {min_m: 100, max_m: 300}, 1200]
   depths_m: [0, 200, 1200]
+  download_workers: 8  # parallel native chunks, 1-10
   check_interval_minutes: 60
   forecast_refresh_hours: 12
   history_lookback_days: 0

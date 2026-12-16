@@ -273,6 +273,7 @@ class SyncTests(unittest.TestCase):
     def test_today_only_and_as_of_snapshot(self):
         synchronize(self.config)
         args = self.open.call_args.kwargs
+        self.assertEqual((args["service"], args["chunk_size_limit"]), ("geoseries", 1))
         self.assertEqual(args["start_datetime"], self.today.isoformat())
         self.assertEqual(args["end_datetime"], f"{self.today}T23:59:59")
         self.assertFalse(list((service.DATA / "forecasts").rglob("*.nc")))
@@ -300,6 +301,17 @@ class SyncTests(unittest.TestCase):
         self.assertIn(2., service.current_grid(self.key).depths)
         synchronize(self.config, requested=self.today)
         self.assertEqual(self.open.call_count, 3)
+
+    def test_native_read_concurrency_and_depth_selection(self):
+        from server.datasets.sync import load_native
+        self.config.download_workers = 4
+        with patch("server.datasets.sync.load_native", wraps=load_native) as read:
+            self.assertEqual(synchronize(self.config), 0)
+        self.assertEqual([call.args[1] for call in read.call_args_list], [4, 4, 4])
+        self.assertEqual([call.args[0].shape for call in read.call_args_list], [(1, 1, 2, 2)] * 3)
+        for invalid in (True, 0, 11):
+            with self.assertRaises(ValidationError):
+                CopernicusSettings.model_validate({**self.config.model_dump(), "download_workers": invalid})
 
     def test_points_and_inclusive_ranges(self):
         settings = self.config.model_dump()

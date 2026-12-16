@@ -1,4 +1,4 @@
-# zlb 离线训练机
+# 模型训练机
 
 在项目根目录执行。Windows 使用 `trainer\train.cmd`，Linux 和 macOS 将示例中的入口改为 `./trainer/train.sh`。需要 uv 和 Python 3.12。启动后端不运行这些脚本，也不安装 PyTorch 或 ONNX 导出工具。
 

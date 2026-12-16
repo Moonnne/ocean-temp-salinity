@@ -82,6 +82,7 @@ class CopernicusSettings(ConfigSection):
     forecast_refresh_hours: int = Field(ge=1, le=24)
     history_lookback_days: int = Field(ge=0, le=7)
     depths_m: list[DepthMetres | DepthRange] = Field(min_length=1)
+    download_workers: int = Field(default=8, strict=True, ge=1, le=10)
     variables: dict[str, str]
 
     @field_validator("variables")

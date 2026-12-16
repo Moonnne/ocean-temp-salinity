@@ -92,14 +92,19 @@ def present_layers(path, version, variable, stamp, targets):
     return tuple(found)
 
 
-def download_layers(staging, remote, stamp, selected):
+def load_native(field, workers):
+    """Parallelize network reads within one bounded selection, never NetCDF writes."""
+    return field.load(scheduler="threads", num_workers=workers)
+
+
+def download_layers(staging, remote, stamp, selected, workers):
     """Stage one global plane at a time; a failed layer can be retried independently."""
     count = 0
     valid, empty = set(), set()
     for depth in selected:
         started = monotonic()
         try:
-            plane = remote.sel(time=[stamp], depth=[depth]).load()
+            plane = load_native(remote.sel(time=[stamp], depth=[depth]), workers)
         except Exception as exc:
             log.warning("Layer unavailable: %s %s %s m (%s)", remote.name, stamp, depth, type(exc).__name__)
             continue
@@ -122,7 +127,7 @@ def download_layers(staging, remote, stamp, selected):
     return valid, empty
 
 
-def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_hours, manual=False):
+def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_hours, manual=False, workers=8):
     variable = FIELD_TYPES[key].variable
     times = remote.time.values
     indices = np.flatnonzero(times.astype("datetime64[D]") == np.datetime64(day))
@@ -146,7 +151,7 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
         return "complete" if len(existing) == len(targets) else "deferred"
 
     with temporary_nc() as staging:
-        valid, empty = download_layers(staging, remote, stamp, selected)
+        valid, empty = download_layers(staging, remote, stamp, selected, workers)
         if refresh and any(service.layer_index(tuple(valid), z) is None for z in existing):
             log.info("Incomplete forecast refresh for %s %s; keeping previous snapshot", key, day)
             return "partial"
@@ -237,6 +242,7 @@ def synchronize(config, requested=None, stopping=lambda: False):
                     dataset_id=remote_id, variables=[variable], username=config.username,
                     password=config.password.get_secret_value(), start_datetime=first.isoformat(),
                     end_datetime=last.isoformat()+"T23:59:59", coordinates_selection_method="inside",
+                    service="geoseries", chunk_size_limit=1,
                 ) as ds:
                     if "depth" not in ds.coords or not ds[variable].attrs.get("units"):
                         raise ValueError("Missing physical depth or variable units")
@@ -259,7 +265,8 @@ def synchronize(config, requested=None, stopping=lambda: False):
                             return failures + 1
                         try:
                             status = sync_day(remote, key, remote_id, day, today, targets, day > today,
-                                              config.forecast_refresh_hours, manual=requested is not None)
+                                              config.forecast_refresh_hours, manual=requested is not None,
+                                              workers=config.download_workers)
                             if status != "complete":
                                 failures += 1
                                 log.warning("Sync %s %s: %s", key, day, status)

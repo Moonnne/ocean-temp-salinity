@@ -34,6 +34,8 @@
 
 **自动同步。** 在 `config.yaml` 的 `copernicus` 段填写账户，设置 `auto_sync: true` 后重启。默认每小时检查 UTC 当天的全球温盐源场，选取最接近 0、200、1200 m 的原生层。`depths_m` 可混用指定深度和闭区间，例如 `[0, {min_m: 100, max_m: 300}, 1200]` 选取表层、100–300 m 内的全部原生层及最接近 1200 m 的一层，重叠层只下载一次。仅同步源场时，同一进程在当日首次核对远端时间与层深后，若本地窗口已完整，后续检查会跳过联网。已读到但全为空值的缺层默认 6 小时后再查，手动补录可立即复核。
 
+源场和官方预报统一使用 `geoseries` 原生块，逐层读取缺失数据。每层由 Dask 并行读取，`copernicus.download_workers` 默认 8，可设为 1–10。NetCDF 写入保持串行。
+
 额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 默认 0，可设为 1–7 回补历史，或运行 `python -m server.datasets.sync --date YYYY-MM-DD` 单独补一天。格点查询始终返回 UTC 前七天、基准日及后七天的日期，缺测留空。[API 文档](API.md)
 
 **本地预测。** 默认在连续空闲 30 秒后，按 `config.yaml` 的 `forecasting` 设置从已发布源场生成算法预报，按日存为压缩 NC。设置 `enabled: false` 可关闭。计算在后台运行，无新增接口，与官方预报下载开关独立。[配置与回测](docs/内部预测服务与回测.md)
