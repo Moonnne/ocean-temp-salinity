@@ -13,7 +13,8 @@ import torch
 from server.forecasting.models import MODELS
 from server.forecasting.models.zlb.features import DEPTHS
 from .assess import weights_digest
-from .settings import KEYS, OUT
+from .checkpoints import FROZEN
+from .settings import KEYS, OUT, ROOT
 from .network import ResidualUNet
 
 
@@ -21,19 +22,20 @@ def export(path, folder, version):
     if not re.fullmatch(r"v[1-9][0-9]*", version):
         raise ValueError("Expected a release such as v2")
     method = f"zlb-{version}"
-    if method in MODELS:
+    if method in MODELS or (ROOT / "archive" / method).is_dir():
         raise ValueError("Select an unpublished version to avoid reusing a registered model ID")
     frozen = torch.load(path, map_location="cpu", weights_only=True)
-    if frozen["format"] != "resunet20-7-inference-v1" or tuple(frozen["depths"]) != DEPTHS:
+    if frozen["format"] != FROZEN or tuple(frozen["depths"]) != DEPTHS:
         raise ValueError("Expected a frozen zlb pair")
     torch.set_num_threads(2)
-    x = torch.randn(1, 20, 128, 128, generator=torch.Generator().manual_seed(42))
+    channels = frozen["signature"]["channels"]
+    x = torch.randn(1, channels, 128, 128, generator=torch.Generator().manual_seed(42))
     artifacts = {}
     for key in KEYS:
         record = frozen["models"][key]
-        if "weights_sha256" in frozen and weights_digest(record) != frozen["weights_sha256"][key]:
+        if weights_digest(record) != frozen["weights_sha256"][key]:
             raise ValueError("Frozen weights changed")
-        model = ResidualUNet().eval()
+        model = ResidualUNet(channels).eval()
         model.load_state_dict(record["weights"])
         output = io.BytesIO()
         torch.onnx.export(model, x, output, opset_version=18, dynamo=False,
@@ -41,6 +43,7 @@ def export(path, folder, version):
         artifact = onnx.load_model_from_string(output.getvalue())
         meta = {k: record[k] for k in ("units", "stats", "epochs")}
         meta.update(dataset=key, method=method, depths=DEPTHS)
+        meta.update(channels=channels, experiment=frozen["signature"]["experiment"])
         onnx.helper.set_model_props(artifact, {"zlb": json.dumps(meta, allow_nan=False)})
         onnx.checker.check_model(artifact)
         payload = artifact.SerializeToString()

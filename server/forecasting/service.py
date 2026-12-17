@@ -62,7 +62,8 @@ class ForecastService:
                 if self._retry.get(index, 0) > monotonic():
                     continue
                 key, method, provider = self.methods[index]
-                if self.awaiting_source(key):
+                inputs = method.inputs(key) if provider == "model" else (key,)
+                if any(self.awaiting_source(k) for k in inputs):
                     self._status(key, method, "waiting_source_sync")
                     continue
                 if provider == "model" and self._active and self._active.owner != (key, method.name):
@@ -70,7 +71,7 @@ class ForecastService:
                     continue
                 try:
                     path = self._advance(key, method, provider,
-                                         lambda key=key: not self.awaiting_source(key) and idle())
+                                         lambda inputs=inputs: not any(self.awaiting_source(k) for k in inputs) and idle())
                     if path:
                         return path
                 except Exception as exc:
@@ -116,25 +117,28 @@ class ForecastService:
         return None
 
     def _model(self, base, method, leads, idle):
-        frames = history_for(base, method.history_days, self.settings.allowed_sources)
+        key = base.grid.dataset_id
+        frames = method.history(base, self.settings.allowed_sources)
         signature = tuple((f.grid.path, f.grid.version, f.time) for f in frames), tuple(leads)
         if self._active and self._active.signature != signature:
             self._discard()
-        if len(frames) != method.history_days:
-            available = {f.stamp.date() for f in frames}
+        if len(frames) != method.history_days * len(method.inputs(key)):
             expected = [base.stamp.date() - timedelta(days=i) for i in reversed(range(method.history_days))]
-            gaps = ",".join(str(day) for day in expected if day not in available)
-            self._status(base.grid.dataset_id, method, "waiting_history",
-                         f"days={len(frames)}/{method.history_days} missing_or_incompatible={gaps} "
-                         f"utc={base.stamp.time()} units={base.grid.units}")
+            details = []
+            for source in method.inputs(key):
+                available = {f.stamp.date() for f in frames if f.grid.dataset_id == source}
+                gaps = ",".join(str(day) for day in expected if day not in available)
+                if gaps:
+                    details.append(f"{source} days={len(available)}/{method.history_days} missing_or_incompatible={gaps}")
+            self._status(key, method, "waiting_history", f"utc={base.stamp.time()} " + " ".join(details))
             return None
         if not self._active:
-            key = base.grid.dataset_id
             supported = [z for z in base.grid.depths if grids.layer_index(method.depths, z) is not None]
             if not supported:
                 self._status(key, method, "unsupported_depths", f"run={base.stamp.date()} depths={base.grid.depths}")
                 return None
-            missing = {z: [str(f.stamp.date()) for f in frames if not f.has_depth(z)] for z in supported}
+            missing = {z: [f"{f.grid.dataset_id}@{f.stamp.date()}" for f in frames if not f.has_depth(z)]
+                       for z in supported}
             gaps = {z: days for z, days in missing.items() if days}
             eligible = set(supported) - set(gaps)
             detail = f"run={base.stamp.date()} missing_or_empty_layers={gaps}"

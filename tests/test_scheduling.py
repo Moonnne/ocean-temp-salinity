@@ -11,7 +11,7 @@ from server.workers import model_lookback
 class SchedulingTests(unittest.TestCase):
     def setUp(self):
         self.settings = ForecastSettings(enabled=True, idle_seconds=10, horizon_days=7, algorithms={},
-                                         models={"global-salinity": ["zlb-v1"], "global-temperature": []})
+                                         models={"global-salinity": ["zlb-v2"], "global-temperature": []})
         self.load = LoadMonitor(self.settings)
         self.sample = self.enterContext(patch("server.forecasting.load.host_sample"))
         self.clock = self.enterContext(patch("server.forecasting.load.monotonic"))
@@ -52,7 +52,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(self.load.mode, "normal")
 
     def test_history_only_extended_for_enabled_and_permitted_models(self):
-        self.assertEqual(model_lookback(self.settings), {"global-salinity": 6})
+        self.assertEqual(model_lookback(self.settings), {"global-salinity": 6, "global-temperature": 6})
         self.settings.allowed_sources = ["local"]
         self.assertEqual(model_lookback(self.settings), {})
         self.settings.allowed_sources = ["copernicus"]
@@ -62,13 +62,17 @@ class SchedulingTests(unittest.TestCase):
         self.settings.enabled = False
         self.assertEqual(model_lookback(self.settings), {})
 
-    def test_sync_only_blocks_pending_dataset(self):
-        self.settings.models["global-temperature"] = ["zlb-v1"]
+    def test_joint_model_waits_for_both_syncs_but_algorithm_can_run(self):
+        self.settings.models["global-temperature"] = ["zlb-v2"]
+        self.settings.algorithms["global-temperature"] = ["damped_trend"]
         pending = {"global-salinity"}
         job = ForecastService(self.settings, awaiting_source=pending.__contains__)
         with patch.object(job, "_advance", return_value=True) as advance:
             job.run_once(lambda: True)
             self.assertEqual(advance.call_args.args[0], "global-temperature")
+            self.assertEqual(advance.call_args.args[2], "algorithm")
+            job.run_once(lambda: True)
+            self.assertEqual(advance.call_args.args[2], "algorithm")
             pending.clear()
             job.run_once(lambda: True)
             self.assertEqual(advance.call_args.args[0], "global-salinity")

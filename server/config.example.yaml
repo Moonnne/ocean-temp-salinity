@@ -33,9 +33,9 @@ forecasting:
   horizon_days: 7      # valid days after initialization, 1..7
   model_memory_mib: 192  # model array budget, excludes ONNX Runtime and map cache
   allowed_sources: [copernicus, local, upload, unknown]  # use [copernicus] on shared servers
-  models:              # zlb-v1 requires 7 consecutive days at a trained depth
-    global-temperature: [zlb-v1]
-    global-salinity: [zlb-v1]
+  models:              # zlb-v2 requires 7 aligned days of both temperature and salinity
+    global-temperature: [zlb-v2]
+    global-salinity: [zlb-v2]
   algorithms:          # persistence, damped_trend, recent_change. [] disables a dataset
     global-temperature: [damped_trend]
     global-salinity: [recent_change]

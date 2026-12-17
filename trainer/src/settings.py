@@ -8,6 +8,30 @@ import yaml
 from . import ROOT, TEMPLATES
 
 KEYS = ("global-temperature", "global-salinity")
+AUXILIARY = {
+    "uo": "cmems_mod_glo_phy-cur_anfc_0.083deg_P1D-m",
+    "vo": "cmems_mod_glo_phy-cur_anfc_0.083deg_P1D-m",
+    "zos": "cmems_mod_glo_phy_anfc_0.083deg_P1D-m",
+}
+
+
+class Experiment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    joint: Literal[True] = True
+    auxiliary: tuple[Literal["uo", "vo", "zos"], ...] = ()
+    gradient_weight: float = Field(default=0, ge=0, le=1)
+    focus_fraction: float = Field(default=0, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def unique_inputs(self):
+        if len(set(self.auxiliary)) != len(self.auxiliary):
+            raise ValueError("Repeated auxiliary input")
+        return self
+
+    @property
+    def channels(self):
+        # Each additional variable has seven values and seven independent masks.
+        return 34 + 14 * len(self.auxiliary)
 
 
 class DownloadSettings(BaseModel):
@@ -16,6 +40,7 @@ class DownloadSettings(BaseModel):
     password: SecretStr
     workers: int = Field(ge=1, le=10)
     variables: dict[str, str]
+    auxiliary: dict[Literal["uo", "vo", "zos"], str] = Field(default_factory=lambda: AUXILIARY.copy())
 
 
 class Settings(BaseModel):
@@ -29,6 +54,7 @@ class Settings(BaseModel):
     workers: int = Field(ge=0, le=10)
     splits: dict[str, tuple[date, date]]
     download: DownloadSettings
+    experiment: Experiment
 
     @model_validator(mode="after")
     def validate_windows(self):
@@ -42,6 +68,8 @@ class Settings(BaseModel):
             previous = end
         if set(self.download.variables) != set(KEYS):
             raise ValueError("Both zlb variables are required")
+        if set(self.download.auxiliary) != set(AUXILIARY):
+            raise ValueError("Expected uo, vo and zos product IDs")
         return self
 
 

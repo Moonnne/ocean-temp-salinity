@@ -9,6 +9,15 @@ from server import config
 
 
 class ConfigRepairTests(unittest.TestCase):
+    def test_unregistered_model_is_rejected_without_rewriting_config(self):
+        original = self.text.replace("global-temperature: [zlb-v2]", "global-temperature: [zlb-v1]")
+        original = original.replace("global-salinity: [zlb-v2]", "global-salinity: []")
+        self.path.write_text(original, encoding="utf-8")
+        before = self.path.read_bytes()
+        with self.assertRaises(config.ConfigError):
+            config.get_settings()
+        self.assertEqual(self.path.read_bytes(), before)
+
     def setUp(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         self.path = directory / "config.yaml"

@@ -1,7 +1,12 @@
 # Paths are relative to trainer/. Set a new run name for a new experiment.
-run: zlb-v1
+run: zlb-v2
+experiment:
+  joint: true
+  auxiliary: []  # Enable [uo, vo, zos] only after the auxiliary backfill.
+  gradient_weight: 0.15
+  focus_fraction: 0.4
 device: auto
-epochs: 50
+epochs: 40
 steps: 625
 eval_steps: 48
 batch: 16
@@ -17,3 +22,7 @@ download:
   variables:
     global-temperature: cmems_mod_glo_phy-thetao_anfc_0.083deg_P1D-m
     global-salinity: cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m
+  auxiliary:
+    uo: cmems_mod_glo_phy-cur_anfc_0.083deg_P1D-m
+    vo: cmems_mod_glo_phy-cur_anfc_0.083deg_P1D-m
+    zos: cmems_mod_glo_phy_anfc_0.083deg_P1D-m

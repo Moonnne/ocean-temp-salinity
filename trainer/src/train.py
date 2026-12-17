@@ -9,10 +9,10 @@ from torch import nn
 import torch.nn.functional as F
 
 from server.forecasting.models.zlb.features import DEPTHS, SIZE
-from .settings import ROOT, CONFIG, KEYS, OUT, WORK, SPLITS, device_name
+from .settings import ROOT, CONFIG, KEYS, OUT, WORK, device_name
 from .checkpoints import FORMAT, resume, save, slot
 from .runtime import exclusive
-from .samples import PatchLoader, catalog, check_versions, normalization, split_dates
+from .samples import PatchLoader, attach_inputs, catalog, check_versions, normalization, split_dates
 from .network import ResidualUNet
 from .live_tuning import Monitor
 
@@ -29,7 +29,33 @@ def pieces(batch, micro):
         yield tuple(a[start:start+micro] for a in batch)
 
 
-def backward(model, scaler, batch, device, micro, beta):
+def gradient_error(error, w):
+    """Area-weighted gradient mismatch. No edge spans land or a missing cell."""
+    dy = torch.diff(error, dim=-2)
+    dx = torch.diff(error, dim=-1)
+    wy = torch.minimum(w[:, :, :-1], w[:, :, 1:])
+    wx = torch.minimum(w[..., :-1], w[..., 1:])
+    # East-west spacing scales with cos(latitude). Cap the polar amplification.
+    return (wy * dy.abs()).sum((-2, -1)) + (wx * dx.abs() / wx.clamp_min(.1)).sum((-2, -1))
+
+
+def score_terms(pred, target, w):
+    """Physical increments and area-weighted sums per sample and lead."""
+    err = pred - target
+    terms = (w, w*err**2, w*target**2, w*err.abs(), w*err, w*target.abs(), (w > 0).float(),
+             w*pred, w*target, w*pred**2, w*pred*target)
+    return torch.stack([*(a.sum((-2, -1)) for a in terms), gradient_error(err, w)], dim=-1)
+
+
+def spatial_metrics(scores):
+    n, _, tt, _, _, _, _, p, t, pp, pt, grad = scores.transpose(2, 0, 1)
+    denom = np.sqrt(np.maximum(0, pp-p*p/n) * np.maximum(0, tt-t*t/n))
+    corr = np.divide(pt-p*t/n, denom, out=np.zeros_like(n), where=denom > 0)
+    return dict(gradient_mae=(grad/n).tolist(),
+                change_correlation=np.where(denom > 0, np.clip(corr, -1, 1), None).tolist())
+
+
+def backward(model, scaler, batch, device, micro, beta, gradient_weight=0):
     # Divide by the full valid area, so splitting the batch does not
     # give mostly-land patches more influence.
     denom = float(batch[2].sum(dtype=np.float64))
@@ -42,6 +68,8 @@ def backward(model, scaler, batch, device, micro, beta):
             pred = model(x)
         err = F.smooth_l1_loss(pred.float(), y, beta=beta, reduction="none")
         loss = (w * err).sum() / denom
+        if gradient_weight:
+            loss = loss + gradient_weight * gradient_error(pred.float() - y, w).sum() / denom
         scaler.scale(loss).backward()
         total += loss.detach()
     value = total.item()
@@ -50,7 +78,7 @@ def backward(model, scaler, batch, device, micro, beta):
     return value
 
 
-def train_epoch(model, optimizer, scaler, stream, device, monitor, key, epoch, steps):
+def train_epoch(model, optimizer, scaler, stream, device, monitor, key, epoch, steps, gradient_weight=0):
     model.train()
     total = elapsed_wait = 0.0
     started = last = time.monotonic()
@@ -66,7 +94,7 @@ def train_epoch(model, optimizer, scaler, stream, device, monitor, key, epoch, s
         while True:
             optimizer.zero_grad(set_to_none=True)
             try:
-                loss = backward(model, scaler, batch, device, micro, options.huber_beta)
+                loss = backward(model, scaler, batch, device, micro, options.huber_beta, gradient_weight)
                 break
             except torch.cuda.OutOfMemoryError:
                 if device.type != "cuda" or micro <= 1:
@@ -99,33 +127,36 @@ def train_epoch(model, optimizer, scaler, stream, device, monitor, key, epoch, s
 @torch.inference_mode()
 def evaluate(model, stream, device, monitor, key, epoch):
     model.eval()
-    scores = np.zeros((3, 7, 7))
+    scores = np.zeros((3, 7, 12))
     for step, batch in enumerate(stream, 1):
         options = monitor.check(key, epoch, step)
         for part in pieces(batch, min(options.micro_batch or len(batch[0]), monitor.micro_limit)):
             x, y, w = tensors(part, device)
             scale = torch.as_tensor(part[4], dtype=torch.float32, device=device)[:, None, None, None]
-            err = (model(x) - y) * scale
-            baseline = y * scale
-            values = torch.stack([a.sum((-2, -1)) for a in
-                                  (w, w*err**2, w*baseline**2, w*err.abs(), w*err, w*baseline.abs(), (w > 0).float())], dim=-1)
+            values = score_terms(model(x) * scale, y * scale, w)
             np.add.at(scores, part[3], values.cpu().numpy())
     if not np.isfinite(scores).all() or (scores[:, :, 0] <= 0).any():
         raise ValueError("Incomplete validation. Increase --eval-steps to sample every depth.")
-    n, se, base, ae, bias, ab, counts = scores.transpose(2, 0, 1)
+    n, se, base, ae, bias, ab, counts = scores[..., :7].transpose(2, 0, 1)
     return {"rmse": float(np.sqrt(se.sum()/n.sum())),
+            "gradient_mae": float(scores[..., -1].sum() / n.sum()),
             "persistence": float(np.sqrt(base.sum()/n.sum())),
-            "by_depth_lead": {"rmse": np.sqrt(se/n).tolist(), "mae": (ae/n).tolist(),
+            "by_depth_lead": {**spatial_metrics(scores), "rmse": np.sqrt(se/n).tolist(), "mae": (ae/n).tolist(),
                               "bias": (bias/n).tolist(), "n": counts.astype(int).tolist(),
                               "mae_base": (ab/n).tolist(), "persistence": np.sqrt(base/n).tolist()}}
 
 
 def run(args, device, catalogs, signature, units, monitor, loader, versions=None):
     checkpoint = resume(OUT)
-    if checkpoint and checkpoint["signature"] != signature:
-        raise SystemExit("Data or run settings changed. Preserve your previous run before restarting.")
+    if checkpoint:
+        # Initialization provenance stays with the saved weights. Verify every active setting.
+        saved = checkpoint["signature"]
+        experiment = {k: saved["experiment"][k] for k in signature["experiment"]}
+        if dict(saved, experiment=experiment) != signature:
+            raise SystemExit("Data or run settings changed. Preserve your previous run before restarting.")
+        signature = saved
     start = checkpoint["epoch"] if checkpoint else 0
-    monitor.micro_limit = checkpoint.get("micro_limit", args.batch) if checkpoint else args.batch
+    monitor.micro_limit = checkpoint["micro_limit"] if checkpoint else args.batch
     print(f"Last saved epoch: {start}, target: {args.epochs}")
     if start > args.epochs:
         raise SystemExit("Choose --epochs >= last saved epoch")
@@ -134,8 +165,12 @@ def run(args, device, catalogs, signature, units, monitor, loader, versions=None
         return
     torch.manual_seed(42)
     models, opts, scalers, stats = {}, {}, {}, {}
+    spec = signature["experiment"]
+    channels = signature["channels"]
+    if not checkpoint:
+        scales = {k: normalization(k, data["train"]) for k, data in catalogs.items()}
     for key in KEYS:
-        model = models[key] = ResidualUNet().to(device)
+        model = models[key] = ResidualUNet(channels).to(device)
         if device.type == "cuda":
             model.to(memory_format=torch.channels_last)
         opt = opts[key] = torch.optim.AdamW(model.parameters(), lr=0.0003, weight_decay=0.0001,
@@ -148,16 +183,16 @@ def run(args, device, catalogs, signature, units, monitor, loader, versions=None
             scaler.load_state_dict(state["scaler"])
             stats[key] = state["stats"]
         else:
-            print(f"Estimating train-only scales: {key}")
-            stats[key] = normalization(key, catalogs[key]["train"])
+            stats[key] = scales
     del checkpoint
     for epoch in range(start+1, args.epochs+1):
         results = {}
         for key in KEYS:
             print(f"Epoch {epoch}/{args.epochs} {key}, {args.steps} steps")
-            stream = loader.stream(key, catalogs[key]["train"], stats[key], 1000+epoch, args.steps)
+            stream = loader.stream(key, catalogs[key]["train"], stats[key], 1000+epoch, args.steps,
+                                   spec["focus_fraction"])
             loss = train_epoch(models[key], opts[key], scalers[key], stream, device,
-                               monitor, key, epoch, args.steps)
+                               monitor, key, epoch, args.steps, spec["gradient_weight"])
             monitor.record("validating", variable=key, epoch=epoch)
             stream = loader.stream(key, catalogs[key]["valid"], stats[key], 11, args.eval_steps)
             metrics = evaluate(models[key], stream, device, monitor, key, epoch)
@@ -168,7 +203,8 @@ def run(args, device, catalogs, signature, units, monitor, loader, versions=None
                                 units=units[key], loss=loss, validation=metrics)
         monitor.poll(force=True)
         check_versions(versions or {})
-        save(OUT, dict(format=FORMAT, epoch=epoch, depths=DEPTHS, signature=signature, models=results,
+        save(OUT, dict(format=FORMAT, epoch=epoch, depths=DEPTHS,
+                       signature=signature, models=results,
                        controls=monitor.options.model_dump(), micro_limit=monitor.micro_limit))
         print(f"Saved {slot(OUT, epoch)}")
         monitor.record("checkpoint", epoch=epoch, path=str(slot(OUT, epoch)))
@@ -208,17 +244,17 @@ def main():
         torch.set_num_threads(max(1, (os.cpu_count() or 4)//2))
     print(f"{ROOT} | {device} | checkpoints: {OUT}")
     catalogs, units, versions = {}, {}, {}
-    previous = resume(OUT) if OUT.is_dir() else None
-    legacy = bool(previous and isinstance(previous["signature"]["splits"], str))
-    del previous
+    spec = CONFIG.experiment
     signature = dict(size=SIZE, steps=args.steps, batch=args.batch, eval_steps=args.eval_steps,
-                     splits=str(SPLITS) if legacy else split_dates(), device=args.device)
+                     splits=split_dates(), device=args.device, experiment=spec.model_dump(mode="json"),
+                     channels=spec.channels)
     for key in KEYS:
         print(f"Checking {key}")
-        catalogs[key], signature[key], units[key] = catalog(key, legacy=legacy, versions=versions)
+        catalogs[key], signature[key], units[key] = catalog(key, versions=versions)
+    attach_inputs(catalogs, signature, versions)
     OUT.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
-    with exclusive(WORK), PatchLoader(args.batch, args.workers) as loader:
+    with exclusive(WORK), PatchLoader(args.batch, args.workers, spec.channels) as loader:
         monitor = Monitor(WORK)
         try:
             run(args, device, catalogs, signature, units, monitor, loader, versions)

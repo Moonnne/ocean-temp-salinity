@@ -44,8 +44,8 @@ def read(frame, depth):
 def compare(key, day, region):
     base = frame_on(key, day, root=SOURCE)
     method = ALGORITHMS[METHODS[key]]
-    model = zlb.ZlbV1()
-    frames = history_for(base, model.history_days)
+    model = zlb.ZlbV2()
+    frames = model.history(base)
     history = history_for(base, method.history_days)
     leads = list(range(1, 8))
     weights = np.cos(np.deg2rad(service.GLOBAL_LAT[region[0]]).reshape(-1, 1))
@@ -82,7 +82,7 @@ def main():
     path = WORK / f"{args.name}-backtest.json"
     if path.exists():
         raise FileExistsError(path)
-    manifest = Path(zlb.__file__).with_name("v1") / "manifest.json"
+    manifest = zlb.RELEASE / "manifest.json"
     release = json.loads(manifest.read_text(encoding="utf-8"))
     _, versions = verify_data(release["signature"], {k: [r] for k, r in release["models"].items()})
     scores = defaultdict(Score)

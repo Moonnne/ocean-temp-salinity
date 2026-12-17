@@ -64,7 +64,9 @@ class TrainerTests(unittest.TestCase):
         self.enterContext(patch.object(train, "OUT", output))
         self.enterContext(patch("trainer.src.live_tuning.CONTROL", settings.TEMPLATES / "control.example.yaml"))
         self.enterContext(patch.object(train, "normalization", return_value=[(0., 1.)] * 3))
-        batch = (np.zeros((3, 20, SIZE, SIZE), np.float32), np.ones((3, 7, SIZE, SIZE), np.float32),
+        spec = settings.Experiment()
+        signature = {"channels": spec.channels, "experiment": spec.model_dump(mode="json")}
+        batch = (np.zeros((3, spec.channels, SIZE, SIZE), np.float32), np.ones((3, 7, SIZE, SIZE), np.float32),
                  np.ones((3, 7, SIZE, SIZE), np.float32), np.arange(3), np.ones(3))
         loader = SimpleNamespace(stream=lambda *args: [batch])
         catalogs = {key: {"train": [], "valid": []} for key in settings.KEYS}
@@ -72,7 +74,7 @@ class TrainerTests(unittest.TestCase):
         units = dict(zip(settings.KEYS, ("degrees_C", "1e-3")))
         for target in (1, 2):
             args.epochs = target
-            train.run(args, torch.device("cpu"), catalogs, {}, units, Monitor(work), loader)
+            train.run(args, torch.device("cpu"), catalogs, signature, units, Monitor(work), loader)
             self.assertEqual(resume(output)["epoch"], target)
         self.assertTrue((work / "metrics.jsonl").exists())
         self.assertFalse(list(output.glob("*.json*")))
@@ -105,7 +107,7 @@ class TrainerTests(unittest.TestCase):
         with patch.object(samples, "catalog", return_value=({}, "new", "degrees_C")):
             with self.assertRaisesRegex(ValueError, "data or units changed"):
                 samples.verify_data({"splits": samples.split_dates(), key: "old"}, {})
-        scores = np.ones((3, 7, 7))
+        scores = np.ones((3, 7, 12))
         scores[:, :, 2] = 0
         row = summary(scores, [1], 1)
         self.assertIsNone(row["gain"])

@@ -9,6 +9,7 @@ import torch
 
 from server.forecasting.models.zlb.features import DEPTHS
 from . import train as t
+from .checkpoints import FORMAT, FROZEN
 from .samples import check_versions, split_dates, verify_data
 from .settings import KEYS, WORK, OUT, device_name
 
@@ -16,7 +17,7 @@ from .settings import KEYS, WORK, OUT, device_name
 def read_epoch(epoch):
     path = OUT / f"epoch {epoch}.pt"
     cp = torch.load(path if path.exists() else t.slot(t.OUT, epoch), map_location="cpu", weights_only=True)
-    if cp["epoch"] != epoch or cp["format"] != t.FORMAT or tuple(cp["depths"]) != DEPTHS:
+    if cp["epoch"] != epoch or cp["format"] != FORMAT or tuple(cp["depths"]) != DEPTHS:
         raise ValueError(f"Requested checkpoint {epoch} unavailable")
     return cp
 
@@ -53,10 +54,11 @@ def skill(error, baseline):
 
 
 def summary(scores, epochs, origins):
-    n, se, base, ae, bias, ab, count = scores.transpose(2, 0, 1)
+    n, se, base, ae, bias, ab, count = scores[..., :7].transpose(2, 0, 1)
     if not np.isfinite(scores).all() or not (n > 0).all():
         raise ValueError("Insufficient finite data")
-    return dict(epochs=epochs, origins=origins, rmse=np.sqrt(se.sum()/n.sum()),
+    spatial = t.spatial_metrics(scores)
+    return dict(**spatial, epochs=epochs, origins=origins, rmse=np.sqrt(se.sum()/n.sum()),
                 persistence=np.sqrt(base.sum()/n.sum()), mae=ae.sum()/n.sum(),
                 mae_base=ab.sum()/n.sum(), bias=bias.sum()/n.sum(),
                 bydepth=np.sqrt(se.sum(1)/n.sum(1)).tolist(),
@@ -67,15 +69,15 @@ def summary(scores, epochs, origins):
 
 
 @torch.inference_mode()
-def score(key, candidates, data, loader, seed):
+def score(key, candidates, data, loader, seed, channels):
     device = torch.device(device_name())
     models = []
     for record in candidates:
-        model = t.ResidualUNet()
+        model = t.ResidualUNet(channels)
         model.load_state_dict(record["weights"])
         models.append(model.to(device, memory_format=torch.channels_last).eval())
     origins = len(data) - 13
-    totals = torch.zeros((len(models), 3, 7, 7), dtype=torch.float64, device=device)
+    totals = torch.zeros((len(models), 3, 7, 12), dtype=torch.float64, device=device)
     for i in range(origins):
         for batch in loader.stream(key, data[i:i+14], candidates[0]["stats"], seed+i, 3):
             x, y, w = t.tensors(batch, device)
@@ -83,13 +85,12 @@ def score(key, candidates, data, loader, seed):
             base = y*scale
             z = torch.as_tensor(batch[3], device=device)
             for j, model in enumerate(models):
-                err = (model(x)-y)*scale
-                v = torch.stack([a.sum((-2,-1)) for a in
-                                 (w, w*err**2, w*base**2, w*err.abs(), w*err, w*base.abs(), (w > 0).float())], dim=-1)
+                v = t.score_terms(model(x)*scale, base, w)
                 totals[j].index_add_(0, z, v.double())
         if (i+1) % 20 == 0:
             print(key, i+1, "/", origins)
-    return [summary(s, record["epochs"], origins) for s, record in zip(totals.cpu().numpy(), candidates)]
+    return [summary(s, record["epochs"], origins)
+            for s, record in zip(totals.cpu().numpy(), candidates, strict=True)]
 
 
 def main():
@@ -109,7 +110,7 @@ def main():
         if args.groups:
             parser.error("Only frozen weights can be tested")
         frozen = torch.load(path, map_location="cpu", weights_only=True)
-        if frozen["format"] != "resunet20-7-inference-v1" or tuple(frozen["depths"]) != DEPTHS:
+        if frozen["format"] != FROZEN or tuple(frozen["depths"]) != DEPTHS:
             raise ValueError("Expected frozen weights")
         signature = frozen["signature"]
         records = {key: [frozen["models"][key]] for key in KEYS}
@@ -124,14 +125,14 @@ def main():
             parser.error("Pick temperature first, then salinity")
         models = {key: records[key][i] for i, key in enumerate(KEYS)}
         with path.open("xb") as handle:
-            torch.save(dict(format="resunet20-7-inference-v1", depths=DEPTHS,
+            torch.save(dict(format=FROZEN, depths=DEPTHS,
                             signature=signature, models=models,
                             weights_sha256={k: weights_digest(m) for k, m in models.items()}), handle)
             handle.flush()
             os.fsync(handle.fileno())
         print("Saved inference weights", path)
         return
-    if args.mode == "test" and "weights_sha256" in frozen:
+    if args.mode == "test":
         if any(frozen["weights_sha256"][k] != hashes[k][0] for k in KEYS):
             raise ValueError("Frozen weights changed")
     WORK.mkdir(parents=True, exist_ok=True)
@@ -141,9 +142,10 @@ def main():
     seed = 19000 if args.mode == "test" else (9000 if args.validation_seed is None else args.validation_seed)
     results = dict(split=args.mode, seed=seed, patches_per_origin=48, depths=DEPTHS,
                    evaluation="patches", dates=split_dates(), signature=signature, weights_sha256=hashes)
-    with t.PatchLoader(16, min(t.CONFIG.workers, 5)) as loader:
+    with t.PatchLoader(16, min(t.CONFIG.workers, 5), signature["channels"]) as loader:
         for key in KEYS:
-            results[key] = score(key, records[key], data[key][args.mode], loader, seed)
+            results[key] = score(key, records[key], data[key][args.mode], loader, seed,
+                                 signature["channels"])
             for row in results[key]:
                 print(key, row["epochs"], "rmse / skill% / mae / bias / surface D7 bias",
                       *[round(x, 6) if x is not None else None for x in (row["rmse"], row["gain"], row["mae"],

@@ -36,7 +36,7 @@
 
 源场和官方预报统一使用 `geoseries` 原生块，逐层读取缺失数据。每层由 Dask 并行读取，`copernicus.download_workers` 默认 8，可设为 1–10。NetCDF 写入保持串行。
 
-额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 可设为 0–7。启用 zlb-v1 时，自动同步默认至少回查对应变量的前六天。只同步当天需设为 0 并关闭 `forecasting.backfill_model_history`。运行 `python -m server.datasets.sync --date YYYY-MM-DD` 可单独补一天。[API 文档](API.md)
+额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 可设为 0–7。启用 zlb-v2 的任一输出时，预测要求同层连续七天温盐数据。自动同步默认至少回查配置中温盐变量的前六天。只同步当天需设为 0 并关闭 `forecasting.backfill_model_history`。运行 `python -m server.datasets.sync --date YYYY-MM-DD` 可单独补一天。[API 文档](API.md)
 
 **本地预测。** 默认在地图数据、点位查询或上传请求结束 10 秒后进入调度。目录轮询不重置计时。CPU 繁忙时降速，可用内存不足时暂停。模型要求同一深度连续七天、UTC 时次和单位一致且有有效海格。共享部署可将 `forecasting.allowed_sources` 设为 `[copernicus]`。设置 `forecasting.enabled: false` 可关闭本地预测。[配置与回测](docs/内部预测服务与回测.md)
 

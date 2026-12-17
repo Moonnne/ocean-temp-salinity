@@ -1,4 +1,4 @@
-"""zlb v1 architecture. The server only loads the exported ONNX graphs."""
+"""Residual U-Net with a configurable historical feature stack."""
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -17,9 +17,11 @@ class Block(nn.Module):
 
 
 class ResidualUNet(nn.Module):
-    def __init__(self):
+    def __init__(self, channels):
         super().__init__()
-        self.down = nn.ModuleList([Block(20, 16), Block(16, 32), Block(32, 64)])
+        if channels not in (34, 48, 62, 76):
+            raise ValueError("Expected paired temperature/salinity inputs and up to three auxiliary fields")
+        self.down = nn.ModuleList([Block(channels, 16), Block(16, 32), Block(32, 64)])
         self.center = Block(64, 128)
         self.up = nn.ModuleList([Block(192, 64), Block(96, 32), Block(48, 16)])
         self.head = nn.Conv2d(16, 7, 1)

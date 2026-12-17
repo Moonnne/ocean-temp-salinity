@@ -23,8 +23,13 @@ log = logging.getLogger(__name__)
 def model_lookback(settings):
     if not settings.enabled or not settings.backfill_model_history or "copernicus" not in settings.allowed_sources:
         return {}
-    return {key: max(MODELS[name].history_days for name in names) - 1
-            for key, names in settings.models.items() if names}
+    lookback = {}
+    for key, names in settings.models.items():
+        for name in names:
+            model = MODELS[name]
+            for source in model.inputs(key):
+                lookback[source] = max(lookback.get(source, 0), model.history_days - 1)
+    return lookback
 
 
 async def periodic(stop, interval, action, *, immediate=False):
