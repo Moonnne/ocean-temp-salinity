@@ -96,6 +96,9 @@ class CopernicusSettings(ConfigSection):
 class ForecastSettings(ConfigSection):
     enabled: bool
     idle_seconds: int = Field(strict=True, ge=1)
+    cpu_soft_percent: int = Field(default=85, strict=True, ge=1, le=100)
+    min_available_mib: int = Field(default=384, strict=True, ge=0)
+    backfill_model_history: bool = True
     horizon_days: int = Field(strict=True, ge=1, le=7)
     model_memory_mib: int = Field(default=192, strict=True, ge=16)
     allowed_sources: list[str] = Field(default_factory=lambda: ["copernicus", "local", "upload", "unknown"])

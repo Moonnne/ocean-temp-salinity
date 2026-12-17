@@ -55,6 +55,64 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(y.shape, (1, 7, 128, 128))
             self.assertTrue(np.isfinite(y).all())
 
+    def test_missing_history_is_logged_once_and_recovery_is_automatic(self):
+        for day in (-6, -5, -2, -1, 0):
+            self.add(day, DEPTHS[:1])
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        with self.assertLogs("server.forecasting.service", level="INFO") as logs:
+            for _ in range(2):
+                self.assertIsNone(job.run_once(lambda: True))
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("days=5/7", logs.output[0])
+        for day in (-4, -3):
+            self.assertIn(str(self.today + timedelta(days=day)), logs.output[0])
+            self.add(day, DEPTHS[:1])
+        self.assertIsNotNone(job.run_once(lambda: True))
+
+    def test_model_can_publish_while_official_forecasts_are_still_downloading(self):
+        import asyncio
+        from threading import Event
+        from types import SimpleNamespace
+        from server import workers
+
+        for day in range(-6, 1):
+            self.add(day, DEPTHS[:1])
+        settings = SimpleNamespace(
+            upload=SimpleNamespace(reserve_mib=0),
+            forecasting=ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}),
+            copernicus=SimpleNamespace(auto_sync=True, variables={KEY: "test"}, sync_forecasts=True,
+                                       check_interval_minutes=60, history_lookback_days=0))
+        ready, finish = Event(), Event()
+        tasks = {}
+
+        async def capture(stop, interval, action, **kwargs):
+            tasks[action.__name__] = action
+
+        def sync(config, **kwargs):
+            self.assertEqual(kwargs["model_lookback"], {KEY: 6})
+            kwargs["source_done"](KEY)
+            ready.set()
+            self.assertTrue(finish.wait(15))
+            return 0
+
+        async def exercise():
+            state = SimpleNamespace(requests=0, last_request=0.)
+            async with workers.background_tasks(state, settings):
+                await asyncio.sleep(0)
+                download = asyncio.create_task(tasks["sync"]())
+                try:
+                    self.assertTrue(await asyncio.to_thread(ready.wait, 5))
+                    await tasks["process_next"]()
+                    self.assertFalse(download.done())
+                    self.assertEqual(len(list_batches()[0]["times"]), 7)
+                finally:
+                    finish.set()
+                    await download
+
+        with (patch.object(workers, "periodic", capture), patch.object(workers, "synchronize", sync),
+              patch("server.forecasting.load.host_sample", return_value=(0, 100, 1024))):
+            asyncio.run(exercise())
+
     def test_model_roundtrip_and_supplement(self):
         job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
         for day in range(-5, 1):

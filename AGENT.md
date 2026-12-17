@@ -61,6 +61,7 @@ ocean-temp-salinity/
 │   ├── forecasting/                # 内部预测服务，无 HTTP 路由
 │   │   ├── __init__.py
 │   │   ├── service.py              # 轮转、单次工作预算与失败重试
+│   │   ├── load.py                 # 主机负载采样与预测线程让步
 │   │   ├── repository.py           # 已发布日文件与批次缺层检查
 │   │   ├── contract.py             # 原生网格历史与内部算法约定
 │   │   ├── publish.py              # 分带计算、临时文件与发布

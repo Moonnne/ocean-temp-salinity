@@ -44,11 +44,17 @@ app.state.last_request = monotonic()
 
 
 class RequestActivity:
+    # In particular, the GUI polls /forecasts even when nobody is using the map.
+    lightweight = frozenset(("/", "/api/gui", f"{API_PREFIX}/health", f"{API_PREFIX}/forecasts",
+                             f"{API_PREFIX}/datasets", f"{API_PREFIX}/datasets/types",
+                             f"{API_PREFIX}/openapi.json"))
+
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"] in ("/", f"{API_PREFIX}/health"):
+        if scope["type"] != "http" or (scope["method"] in ("GET", "HEAD")
+                                       and scope["path"] in self.lightweight):
             return await self.app(scope, receive, send)
         state = scope["app"].state
         state.requests += 1
@@ -80,4 +86,9 @@ if __name__ == "__main__":
     except ConfigError as exc:
         raise SystemExit(str(exc)) from None
     listener = app.state.boot_settings.server
-    uvicorn.run(app, host=listener.host, port=listener.port)
+    # Uvicorn only configures its own loggers by default.
+    defaults = uvicorn.config.LOGGING_CONFIG
+    loggers = dict(defaults["loggers"])
+    for name in ("server.workers", "server.forecasting", "server.datasets.sync"):
+        loggers[name] = dict(handlers=["default"], level="INFO", propagate=False)
+    uvicorn.run(app, host=listener.host, port=listener.port, log_config={**defaults, "loggers": loggers})

@@ -32,13 +32,13 @@
 
 ## 开发指引
 
-**自动同步。** 在 `config.yaml` 的 `copernicus` 段填写账户，设置 `auto_sync: true` 后重启。默认每小时检查 UTC 当天的全球温盐源场，选取最接近 0、200、1200 m 的原生层。`depths_m` 可混用指定深度和闭区间，例如 `[0, {min_m: 100, max_m: 300}, 1200]` 选取表层、100–300 m 内的全部原生层及最接近 1200 m 的一层，重叠层只下载一次。仅同步源场时，同一进程在当日首次核对远端时间与层深后，若本地窗口已完整，后续检查会跳过联网。已读到但全为空值的缺层默认 6 小时后再查，手动补录可立即复核。
+**自动同步。** 在 `config.yaml` 的 `copernicus` 段填写账户，设置 `auto_sync: true` 后重启。启动时检查一次，此后默认每小时检查 UTC 当天及此前六天的全球温盐源场，选取最接近 0、200、1200 m 的原生层。`depths_m` 可混用指定深度和闭区间，例如 `[0, {min_m: 100, max_m: 300}, 1200]` 选取表层、100–300 m 内的全部原生层及最接近 1200 m 的一层，重叠层只下载一次。仅同步源场时，同一进程在当日首次核对远端时间与层深后，若本地窗口已完整，后续检查会跳过联网。已读到但全为空值的缺层默认 6 小时后再查，手动补录可立即复核。
 
 源场和官方预报统一使用 `geoseries` 原生块，逐层读取缺失数据。每层由 Dask 并行读取，`copernicus.download_workers` 默认 8，可设为 1–10。NetCDF 写入保持串行。
 
-额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 默认 0，可设为 1–7 回补历史，或运行 `python -m server.datasets.sync --date YYYY-MM-DD` 单独补一天。格点查询始终返回 UTC 前七天、基准日及后七天的日期，缺测留空。[API 文档](API.md)
+额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 可设为 0–7。启用 zlb-v1 时，自动同步默认至少回查对应变量的前六天。只同步当天需设为 0 并关闭 `forecasting.backfill_model_history`。运行 `python -m server.datasets.sync --date YYYY-MM-DD` 可单独补一天。[API 文档](API.md)
 
-**本地预测。** 默认在连续空闲 30 秒后，按 `config.yaml` 的 `forecasting` 设置生成算法和 `zlb-v1` 模型预报，按日存为压缩 NC。模型要求同一深度连续七天、UTC 时次一致且有有效海格。共享部署可将 `allowed_sources` 设为 `[copernicus]`。设置 `enabled: false` 可关闭。计算在后台运行，无新增接口，与官方预报下载开关独立。[配置与回测](docs/内部预测服务与回测.md)
+**本地预测。** 默认在地图数据、点位查询或上传请求结束 10 秒后进入调度。目录轮询不重置计时。CPU 繁忙时降速，可用内存不足时暂停。模型要求同一深度连续七天、UTC 时次和单位一致且有有效海格。共享部署可将 `forecasting.allowed_sources` 设为 `[copernicus]`。设置 `forecasting.enabled: false` 可关闭本地预测。[配置与回测](docs/内部预测服务与回测.md)
 
 **预报存储。** `data/forecasts/` 下按来源分为 `copernicusmarine/`（官方同步）、`algorithm/`（算法预测）和 `model/`（模型预测）。各来源沿用 `<温盐分类>/<方法>/<UTC批次日期>/` 目录。算法和模型将完整的 `.nc` 放入对应批次目录，可一次提交多日。服务按有效日归档。三类预报保留 UTC 前七天、当天及后七天，启动及每小时清理更早的已归档预报。
 
