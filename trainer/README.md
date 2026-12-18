@@ -21,7 +21,7 @@
 - 每个划分至少 14 天，按训练、验证、测试顺序排列，日期不得交叉。默认 730 天，约 53 GiB。训练使用完整的三层日场，深度约 0.49、186.13 和 1245.29 米。每次输入同层连续七天，直接预测未来七天。归一化统计仅来自训练期。
 - 新实验请修改 `run`，训练中调整 `control.yaml` 的学习率、梯度裁剪或微批量。设置 `pause: true` 可暂停，改回 false 恢复。设置 `review_epoch` 可在指定轮保存后退出。用相同命令续训，`epochs` 是总轮数。请保留原数据、日期划分、设备、批量及步数。
 
-## zlb-v2
+## 温盐联合训练
 
 新配置默认使用 `run: zlb-v2`，只依赖现有温盐日文件。已有配置不会自动刷新，可参照 [config.example.yaml](src/config.example.yaml) 添加以下字段。改变实验配置后请换用新的 `run`，避免混用检查点。
 
@@ -58,7 +58,7 @@ experiment:
 
 下载和启用是两个独立操作。未指定 `--variables` 时只检查温盐和当前实验启用的辅助变量。补齐完整日期后换一个 `run`，将 `experiment.auxiliary` 改为 `[uo, vo, zos]`。每个变量按配置顺序增加 7 个值通道和 7 个独立掩码通道，联合温盐共 76 通道。启用后缺文件或日期不齐会停止训练，不会将缺失日当作静止海水。
 
-训练机支持多通道权重冻结和 ONNX 导出。生产服务和 `backtest` 使用同一套 34 通道 zlb-v2 推理。归档模型不参与训练、评估或推理。
+训练机支持多通道权重冻结和 ONNX 导出。生产服务和 `backtest` 使用同一套 34 通道温盐联合推理。
 
 ## 目录
 
@@ -71,7 +71,7 @@ experiment:
 | `work/<run>/` | status.json、metrics.jsonl、锁和评估报告 |
 | `output/<run>/` | 五份循环检查点、手动备份、冻结权重和导出文件 |
 
-训练机复用服务的全球网格校验、原生层匹配、日文件命名、压缩发布和 zlb 输入编码。运行目录、模型产物、下载凭据与本地配置均不提交。
+训练机复用服务的全球网格校验、原生层匹配、日文件命名、压缩发布和模型输入编码。运行目录、模型产物、下载凭据与本地配置均不提交。
 
 ## 选模与导出
 
@@ -82,10 +82,12 @@ experiment:
 .\trainer\train.cmd assess valid compare 22 23 24 22+23+24
 .\trainer\train.cmd assess freeze selected 22+23+24 23
 .\trainer\train.cmd assess test selected
-.\trainer\train.cmd export selected --version v3
+.\trainer\train.cmd export selected --model-id ocean-demo
 ```
 
-`freeze` 先指定温度再指定盐度，`+` 表示等权平均同一训练过程的网络参数。命令生成 `output/<run>/selected.pt`。导出时逐个对比 PyTorch 和 ONNX Runtime 输出，生成 `output/<run>/zlb-v3/` 下的两个 ONNX 文件和 `manifest.json`。清单记录版本、训练签名、层深、单位、入选轮次和 SHA-256。已注册或已归档版本名不可复用。已有同名产物不会覆盖。导出不会自动替换服务的模型。
+`freeze` 先指定温度再指定盐度，`+` 表示等权平均同一训练过程的网络参数。命令生成 `output/<run>/selected.pt`。导出时逐个对比 PyTorch 和 ONNX Runtime 输出，生成 `output/<run>/ocean-demo/` 下的两个 ONNX 文件和 `manifest.json`。清单记录版本、训练签名、层深、单位、入选轮次和 SHA-256。已有同名发布或导出目录时拒绝覆盖。
+
+`--model-id` 指定完整发布 ID，省略时使用训练配置的 `run`。ID 为 1–64 位小写字母、数字、连字符或下划线，首字符为字母或数字。将符合 34 通道输入约定的完整目录部署到 `server/forecasting/models/releases/<model_id>/`，再在根配置的 `forecasting.models` 中选用该 ID，重启服务。导出带额外辅助场的实验模型不会自动增加服务的输入通道。
 
 选模仅接受 `resunet-7-v2` 检查点。测试和导出只接受 `resunet-7-inference-v2` 冻结权重，并校验温盐权重摘要。评估以持续性预报为基准。
 
@@ -97,7 +99,7 @@ experiment:
 
 `assess valid`、`freeze` 和 `test` 均核验训练时的数据划分与文件签名。独立裁块指标用于选模，按深度及时效记录 RMSE、MAE、偏差、样本数及持续性误差，持续性误差为零时技能提升记为 `null`。新冻结文件包含两组权重指纹。
 
-以下命令使用仓库中已部署的 `zlb-v2`、默认算法和持续性基线，执行重叠融合、海陆掩膜和盐度非负约束。每个起报日向前九天到向后七天都必须在清单的测试期内。可传多个不重复日期。
+回测默认按 `run` 选择已部署模型，也可以用 `--model-id` 指定。以下命令使用选定模型、默认算法和持续性基线，执行重叠融合、海陆掩膜和盐度非负约束。每个起报日向前九天到向后七天都必须在清单的测试期内。可传多个不重复日期。
 
 ```powershell
 .\trainer\train.cmd backtest global-check 2026-10-15 2026-11-23

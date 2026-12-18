@@ -67,7 +67,7 @@ class Settings(BaseModel):
                 raise ValueError("Use ordered, non-overlapping windows of at least 14 days")
             previous = end
         if set(self.download.variables) != set(KEYS):
-            raise ValueError("Both zlb variables are required")
+            raise ValueError("Temperature and salinity are required")
         if set(self.download.auxiliary) != set(AUXILIARY):
             raise ValueError("Expected uo, vo and zos product IDs")
         return self

@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from server.datasets import service
-from server.forecasting.models.zlb.features import DEPTHS, SIZE, encode
+from server.forecasting.models.features import DEPTHS, SIZE, encode
 from trainer.src import cli, samples, settings, train
 from trainer.src.checkpoints import resume
 from trainer.src.live_tuning import Monitor

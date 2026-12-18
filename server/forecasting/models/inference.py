@@ -13,40 +13,42 @@ from server.forecasting.repository import frame_on, history_for, read_band
 from .features import DEPTHS, SIZE, encode, masked_history
 
 
-RELEASE = Path(__file__).with_name("v2")
+METADATA_KEY = "forecast_model"
 PARTNER = {"global-temperature": "global-salinity", "global-salinity": "global-temperature"}
 
 
 @lru_cache(maxsize=2)
-def load_model(key):
+def load_model(release: Path, key: str):
     import onnxruntime as ort
 
-    path = RELEASE / f"{key}.onnx"
+    path = release / f"{key}.onnx"
+    if key not in PARTNER or path.resolve() != path.absolute():
+        raise ValueError("Invalid model asset")
     manifest = json.loads(path.with_name("manifest.json").read_text(encoding="utf-8"))
     record = manifest["models"][key]
     payload = path.read_bytes()
     signature = manifest["signature"]
-    if (manifest["method"] != ZlbV2.name or tuple(manifest["depths"]) != DEPTHS
+    if (manifest["method"] != release.name or tuple(manifest["depths"]) != DEPTHS
             or signature["channels"] != 34 or signature["size"] != SIZE
             or not signature["experiment"]["joint"] or signature["experiment"]["auxiliary"]
             or hashlib.sha256(payload).hexdigest() != record["sha256"]):
-        raise ValueError("Unexpected zlb release or SHA-256")
+        raise ValueError("Unexpected model release or SHA-256")
     options = ort.SessionOptions()
     options.intra_op_num_threads = 2
     session = ort.InferenceSession(payload, options, providers=["CPUExecutionProvider"])
-    meta = json.loads(session.get_modelmeta().custom_metadata_map["zlb"])
-    if (meta["dataset"] != key or meta["method"] != ZlbV2.name or tuple(meta["depths"]) != DEPTHS
+    meta = json.loads(session.get_modelmeta().custom_metadata_map[METADATA_KEY])
+    if (meta["dataset"] != key or meta["method"] != release.name or tuple(meta["depths"]) != DEPTHS
             or meta["units"] not in FIELD_TYPES[key].units or meta["units"] != record["units"]
             or meta["epochs"] != record["epochs"] or meta["channels"] != 34
             or meta["experiment"] != signature["experiment"]
             or session.get_inputs()[0].shape != [1, 34, SIZE, SIZE]
             or session.get_outputs()[0].shape != [1, 7, SIZE, SIZE]
             or set(meta["stats"]) != set(PARTNER)):
-        raise ValueError("Unexpected zlb model metadata")
+        raise ValueError("Unexpected model metadata")
     for stats in meta["stats"].values():
         values = np.asarray(stats, dtype=float)
         if values.shape != (len(DEPTHS), 2) or not np.isfinite(values).all() or (values[:, 1] <= 0).any():
-            raise ValueError("Invalid zlb normalization")
+            raise ValueError("Invalid model normalization")
     return session, meta["stats"]
 
 
@@ -58,10 +60,15 @@ def origins(length, periodic):
     return np.linspace(0, span, count + 1, dtype=int)[:count + int(not periodic)]
 
 
-class ZlbV2:
-    name = "zlb-v2"
+class PairedOnnxModel:
+    """Seven-day forecast from aligned temperature and salinity grids."""
+
     history_days = 7
     depths = DEPTHS
+
+    def __init__(self, release: Path):
+        self.release = release
+        self.name = release.name
 
     @staticmethod
     def inputs(key):
@@ -103,12 +110,12 @@ class ZlbV2:
         if (len(context) != self.history_days or len(target) != self.history_days
                 or any(a.grid.dataset_id != other or b.grid.dataset_id != key or a.stamp != b.stamp
                        for a, b in zip(context, target))):
-            raise ValueError("Missing or unaligned zlb-v2 temperature and salinity history")
+            raise ValueError("Missing or unaligned temperature and salinity history")
         height, width = base.grid.shape
         if min(height, width) < SIZE:
-            raise ValueError("Grid smaller than a zlb patch")
+            raise ValueError("Grid smaller than a model patch")
         z = service.layer_index(DEPTHS, depth)
-        session, stats = load_model(key)
+        session, stats = load_model(self.release, key)
         channels = np.asarray(leads) - 1
         # Keep only the requested horizons. Taper edges to blend overlapping predictions.
         ramp = np.minimum(np.arange(1, SIZE + 1), np.arange(SIZE, 0, -1)).clip(max=32)
@@ -123,7 +130,7 @@ class ZlbV2:
             band = read_band(target, depth, rows)
             companion = read_band(context, depth, rows)
             if len(band.values) != self.history_days or len(companion.values) != self.history_days:
-                raise ValueError("Missing zlb history")
+                raise ValueError("Missing model history")
             if result is None:
                 result = np.zeros((len(leads), SIZE, width), dtype=band.values.dtype)
             for col in origins(width, True):
@@ -146,7 +153,7 @@ class ZlbV2:
             wet = np.isfinite(initial)
             denom = total[:n]
             if (denom[wet] <= 0).any():
-                raise ValueError("Incomplete zlb coverage")
+                raise ValueError("Incomplete model coverage")
             denom[~wet] = 1
             for plane, lead in zip(result[:, :n], leads, strict=True):
                 plane /= denom

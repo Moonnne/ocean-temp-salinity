@@ -3,7 +3,6 @@ import argparse
 from collections import defaultdict
 from datetime import date, timedelta
 import json
-from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -12,11 +11,11 @@ from server.datasets import service
 from server.datasets.cache import BlockCache
 from server.forecasting.algorithms import ALGORITHMS
 from server.forecasting.evaluation import Score
-from server.forecasting.models import zlb
+from server.forecasting.models import MODELS
 from server.forecasting.publish import _predict_layer
 from server.forecasting.repository import frame_on, history_for
 from .samples import check_versions, split_dates, verify_data
-from .settings import SOURCE, SPLITS, WORK
+from .settings import CONFIG, SOURCE, SPLITS, WORK
 
 METHODS = {"global-temperature": "damped_trend", "global-salinity": "recent_change"}
 
@@ -41,15 +40,14 @@ def read(frame, depth):
     return service.read_cells(grid.path, grid.variable, grid.direct, frame.time, z, slice(None), slice(None))
 
 
-def compare(key, day, region):
+def compare(key, day, region, model):
     base = frame_on(key, day, root=SOURCE)
     method = ALGORITHMS[METHODS[key]]
-    model = zlb.ZlbV2()
     frames = model.history(base)
     history = history_for(base, method.history_days)
     leads = list(range(1, 8))
     weights = np.cos(np.deg2rad(service.GLOBAL_LAT[region[0]]).reshape(-1, 1))
-    for depth in zlb.DEPTHS:
+    for depth in model.depths:
         started = perf_counter()
         planes = model.predict(frames, depth, leads, lambda: True)
         model_s = perf_counter() - started
@@ -72,7 +70,11 @@ def main():
     parser.add_argument("name")
     parser.add_argument("origins", nargs="+", type=date.fromisoformat)
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"))
+    parser.add_argument("--model-id", default=CONFIG.run, help="Installed release ID")
     args = parser.parse_args()
+    if args.model_id not in MODELS:
+        parser.error("Select an installed release with --model-id")
+    model = MODELS[args.model_id]
     if not args.name.replace("-", "").isalnum() or len(set(args.origins)) != len(args.origins):
         parser.error("Use an alphanumeric name and unique origin dates")
     start, end = SPLITS["test"]
@@ -82,7 +84,7 @@ def main():
     path = WORK / f"{args.name}-backtest.json"
     if path.exists():
         raise FileExistsError(path)
-    manifest = zlb.RELEASE / "manifest.json"
+    manifest = model.release / "manifest.json"
     release = json.loads(manifest.read_text(encoding="utf-8"))
     _, versions = verify_data(release["signature"], {k: [r] for k, r in release["models"].items()})
     scores = defaultdict(Score)
@@ -90,7 +92,7 @@ def main():
         # Independent trials. Prior-origin tendencies must not consume this day's spare capacity.
         service.BLOCKS = BlockCache(32 << 20, 256 << 20, 60)
         for key in METHODS:
-            for depth, lead, actual, weights, fields in compare(key, day, region):
+            for depth, lead, actual, weights, fields in compare(key, day, region, model):
                 for name, field in fields.items():
                     scores[key, depth, lead, name].add(field, actual, weights)
                     scores[key, None, None, name].add(field, actual, weights)

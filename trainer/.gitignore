@@ -3,5 +3,5 @@
 /datasets/
 /work/
 /output/
-/archive/*/*.pt
+/archive/
 /.venv/

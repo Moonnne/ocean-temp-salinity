@@ -16,7 +16,7 @@ from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.preprocess import publish_days, write_day
 from server.datasets.sync import NATIVE_OPTIONS, load_native, present_layers, select_depths
-from server.forecasting.models.zlb.features import DEPTHS
+from server.forecasting.models.features import DEPTHS
 from .samples import FIRST, LAST, days, source, inspect_day
 from .runtime import exclusive, free_mib, io_workers
 from . import auxiliary

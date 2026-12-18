@@ -8,7 +8,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from server.forecasting.models.zlb.features import DEPTHS, SIZE
+from server.forecasting.models.features import DEPTHS, SIZE
 from .settings import ROOT, CONFIG, KEYS, OUT, WORK, device_name
 from .checkpoints import FORMAT, resume, save, slot
 from .runtime import exclusive

@@ -6,7 +6,7 @@ import numpy as np
 
 from server.datasets import service
 from server.datasets.preprocess import write_day
-from server.forecasting.models.zlb.features import DEPTHS
+from server.forecasting.models.features import DEPTHS
 from .settings import AUXILIARY, SOURCE
 
 

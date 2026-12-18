@@ -10,8 +10,8 @@ from server import config
 
 class ConfigRepairTests(unittest.TestCase):
     def test_unregistered_model_is_rejected_without_rewriting_config(self):
-        original = self.text.replace("global-temperature: [zlb-v2]", "global-temperature: [zlb-v1]")
-        original = original.replace("global-salinity: [zlb-v2]", "global-salinity: []")
+        self.defaults["forecasting"]["models"] = {"global-temperature": ["not-registered"], "global-salinity": []}
+        original = yaml.safe_dump(self.defaults)
         self.path.write_text(original, encoding="utf-8")
         before = self.path.read_bytes()
         with self.assertRaises(config.ConfigError):

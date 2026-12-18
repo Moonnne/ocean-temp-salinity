@@ -33,7 +33,7 @@ forecasting:
   horizon_days: 7      # valid days after initialization, 1..7
   model_memory_mib: 192  # model array budget, excludes ONNX Runtime and map cache
   allowed_sources: [copernicus, local, upload, unknown]  # use [copernicus] on shared servers
-  models:              # zlb-v2 requires 7 aligned days of both temperature and salinity
+  models:              # IDs under server/forecasting/models/releases/, [] disables an output
     global-temperature: [zlb-v2]
     global-salinity: [zlb-v2]
   algorithms:          # persistence, damped_trend, recent_change. [] disables a dataset

@@ -12,7 +12,7 @@ import numpy as np
 
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
-from server.forecasting.models.zlb.features import DEPTHS, SIZE, encode, masked_history
+from server.forecasting.models.features import DEPTHS, SIZE, encode, masked_history
 from .runtime import free_mib
 from . import auxiliary
 from .settings import AUXILIARY, KEYS, SOURCE, SPLITS

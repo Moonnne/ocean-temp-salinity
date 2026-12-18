@@ -1521,7 +1521,7 @@
   "frozen_sha256": "3be9fa8dcf9953664ea5c261615ba8152047f24451fe9e3250bea5d2170aaac2",
   "models": {
     "global-temperature": {
-      "sha256": "0f6b7719a7ea407e83af94bdafe33837cc23267631a6eadb0f5e6fb40c191770",
+      "sha256": "840fe67122edbd285af606de8efb8a095bd7bc605c95ea8cfa8968258e5fc0ef",
       "units": "degrees_C",
       "epochs": [
         13,
@@ -1531,7 +1531,7 @@
       ]
     },
     "global-salinity": {
-      "sha256": "440f725ca59329265c01110d6b5abdf81c28bed9d93e45cd697c2ea7244dd587",
+      "sha256": "edc4b04057cd2a29d6b39795738de457f74dd06efd2496effbeed641b724ed2f",
       "units": "1e-3",
       "epochs": [
         12

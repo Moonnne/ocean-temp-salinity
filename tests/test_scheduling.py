@@ -4,14 +4,18 @@ from unittest.mock import patch
 
 from server.config import ForecastSettings
 from server.forecasting.load import LoadMonitor
+from server.forecasting.models import MODELS
 from server.forecasting.service import ForecastService
 from server.workers import model_lookback
+
+
+MODEL_ID = next(iter(MODELS))
 
 
 class SchedulingTests(unittest.TestCase):
     def setUp(self):
         self.settings = ForecastSettings(enabled=True, idle_seconds=10, horizon_days=7, algorithms={},
-                                         models={"global-salinity": ["zlb-v2"], "global-temperature": []})
+                                         models={"global-salinity": [MODEL_ID], "global-temperature": []})
         self.load = LoadMonitor(self.settings)
         self.sample = self.enterContext(patch("server.forecasting.load.host_sample"))
         self.clock = self.enterContext(patch("server.forecasting.load.monotonic"))
@@ -63,7 +67,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(model_lookback(self.settings), {})
 
     def test_joint_model_waits_for_both_syncs_but_algorithm_can_run(self):
-        self.settings.models["global-temperature"] = ["zlb-v2"]
+        self.settings.models["global-temperature"] = [MODEL_ID]
         self.settings.algorithms["global-temperature"] = ["damped_trend"]
         pending = {"global-salinity"}
         job = ForecastService(self.settings, awaiting_source=pending.__contains__)

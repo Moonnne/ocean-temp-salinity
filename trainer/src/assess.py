@@ -7,7 +7,7 @@ import os
 import numpy as np
 import torch
 
-from server.forecasting.models.zlb.features import DEPTHS
+from server.forecasting.models.features import DEPTHS
 from . import train as t
 from .checkpoints import FORMAT, FROZEN
 from .samples import check_versions, split_dates, verify_data

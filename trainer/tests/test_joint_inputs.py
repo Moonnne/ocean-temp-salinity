@@ -11,11 +11,11 @@ import torch
 import xarray as xr
 
 from server.datasets import service
-from server.forecasting.models.zlb.features import DEPTHS, SIZE
+from server.forecasting.models.features import DEPTHS, SIZE
 from trainer.src import auxiliary, checkpoints, download, samples, settings, train
 
 
-class ZlbV2Tests(unittest.TestCase):
+class JointInputTests(unittest.TestCase):
     def test_only_joint_inputs_are_supported(self):
         with self.assertRaises(ValueError):
             settings.Experiment(joint=False)
