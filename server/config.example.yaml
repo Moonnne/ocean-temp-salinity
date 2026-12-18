@@ -26,13 +26,16 @@ assistant:
 
 forecasting:
   enabled: true         # local CPU only, independent of Copernicus downloads
-  idle_seconds: 30     # no active request or recent business traffic
+  idle_seconds: 10     # quiet time after map, point or upload requests
+  cpu_soft_percent: 85 # pace work above this CPU load, never block on CPU alone
+  min_available_mib: 384  # pause at low available RAM, 0 disables this guard
+  backfill_model_history: true  # extend automatic source sync for enabled models
   horizon_days: 7      # valid days after initialization, 1..7
   model_memory_mib: 192  # model array budget, excludes ONNX Runtime and map cache
   allowed_sources: [copernicus, local, upload, unknown]  # use [copernicus] on shared servers
-  models:              # zlb-v1 requires 7 consecutive days at a trained depth
-    global-temperature: [zlb-v1]
-    global-salinity: [zlb-v1]
+  models:              # IDs under server/forecasting/models/releases/, [] disables an output
+    global-temperature: [zlb-v2]
+    global-salinity: [zlb-v2]
   algorithms:          # persistence, damped_trend, recent_change. [] disables a dataset
     global-temperature: [damped_trend]
     global-salinity: [recent_change]
@@ -49,7 +52,7 @@ copernicus:
   download_workers: 8  # parallel native chunks, 1-10
   check_interval_minutes: 60
   forecast_refresh_hours: 12
-  history_lookback_days: 0
+  history_lookback_days: 6
   variables:
     global-temperature: cmems_mod_glo_phy-thetao_anfc_0.083deg_P1D-m
     global-salinity: cmems_mod_glo_phy-so_anfc_0.083deg_P1D-m

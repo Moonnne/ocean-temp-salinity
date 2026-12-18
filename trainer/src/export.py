@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import io
-import re
 import json
 
 import numpy as np
@@ -10,30 +9,32 @@ import onnx
 import onnxruntime as ort
 import torch
 
-from server.forecasting.models import MODELS
-from server.forecasting.models.zlb.features import DEPTHS
+from server.forecasting.models import MODEL_ID, MODELS
+from server.forecasting.models.inference import METADATA_KEY
+from server.forecasting.models.features import DEPTHS
 from .assess import weights_digest
-from .settings import KEYS, OUT
+from .checkpoints import FROZEN
+from .settings import CONFIG, KEYS, OUT
 from .network import ResidualUNet
 
 
-def export(path, folder, version):
-    if not re.fullmatch(r"v[1-9][0-9]*", version):
-        raise ValueError("Expected a release such as v2")
-    method = f"zlb-{version}"
+def export(path, folder, method):
+    if not MODEL_ID.fullmatch(method):
+        raise ValueError("Invalid model ID")
     if method in MODELS:
         raise ValueError("Select an unpublished version to avoid reusing a registered model ID")
     frozen = torch.load(path, map_location="cpu", weights_only=True)
-    if frozen["format"] != "resunet20-7-inference-v1" or tuple(frozen["depths"]) != DEPTHS:
-        raise ValueError("Expected a frozen zlb pair")
+    if frozen["format"] != FROZEN or tuple(frozen["depths"]) != DEPTHS:
+        raise ValueError("Expected a frozen model pair")
     torch.set_num_threads(2)
-    x = torch.randn(1, 20, 128, 128, generator=torch.Generator().manual_seed(42))
+    channels = frozen["signature"]["channels"]
+    x = torch.randn(1, channels, 128, 128, generator=torch.Generator().manual_seed(42))
     artifacts = {}
     for key in KEYS:
         record = frozen["models"][key]
-        if "weights_sha256" in frozen and weights_digest(record) != frozen["weights_sha256"][key]:
+        if weights_digest(record) != frozen["weights_sha256"][key]:
             raise ValueError("Frozen weights changed")
-        model = ResidualUNet().eval()
+        model = ResidualUNet(channels).eval()
         model.load_state_dict(record["weights"])
         output = io.BytesIO()
         torch.onnx.export(model, x, output, opset_version=18, dynamo=False,
@@ -41,7 +42,8 @@ def export(path, folder, version):
         artifact = onnx.load_model_from_string(output.getvalue())
         meta = {k: record[k] for k in ("units", "stats", "epochs")}
         meta.update(dataset=key, method=method, depths=DEPTHS)
-        onnx.helper.set_model_props(artifact, {"zlb": json.dumps(meta, allow_nan=False)})
+        meta.update(channels=channels, experiment=frozen["signature"]["experiment"])
+        onnx.helper.set_model_props(artifact, {METADATA_KEY: json.dumps(meta, allow_nan=False)})
         onnx.checker.check_model(artifact)
         payload = artifact.SerializeToString()
         session = ort.InferenceSession(payload, providers=["CPUExecutionProvider"])
@@ -69,13 +71,11 @@ def export(path, folder, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", help="Name of the frozen pair, without .pt")
-    parser.add_argument("--version", required=True, help="New release ID, for example v2")
+    parser.add_argument("--model-id", default=CONFIG.run, help="New release ID (defaults to run)")
     args = parser.parse_args()
     if not args.name.replace("-", "").isalnum():
         parser.error("Use letters, numbers and hyphens")
-    if not re.fullmatch(r"v[1-9][0-9]*", args.version):
-        parser.error("Expected v followed by a positive integer")
-    export(OUT / f"{args.name}.pt", OUT / f"zlb-{args.version}", args.version)
+    export(OUT / f"{args.name}.pt", OUT / args.model_id, args.model_id)
 
 
 if __name__ == "__main__":

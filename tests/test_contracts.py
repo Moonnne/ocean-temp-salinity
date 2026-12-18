@@ -87,6 +87,15 @@ class ContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(published["data"], [])
         self.assertEqual({item["variable"] for item in allowed["data"]}, {"thetao", "so"})
 
+    async def test_directory_polling_does_not_reset_the_forecast_timer(self):
+        self.state.last_request = 123.
+        for url in ("/api/v1/forecasts", "/api/v1/datasets", "/api/v1/datasets/types"):
+            await self.call(url)
+            self.assertEqual(self.state.last_request, 123.)
+        await self.call("/api/v1/field/block")
+        self.assertNotEqual(self.state.last_request, 123.)
+        self.assertEqual(self.state.requests, 0)
+
     async def test_conditional_directory(self):
         status, headers, data = await self.call("/api/v1/forecasts")
         self.assertEqual((status, data["data"]), (200, []))

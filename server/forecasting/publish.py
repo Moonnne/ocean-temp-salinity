@@ -74,7 +74,8 @@ def publish(frames, method, valid, depths, target, idle, *, prediction=None, res
         require_space(staging.parent, size + (1 << 20), reserve_mib)
         diagnostics = {}
         for index, depth in enumerate(depths):
-            detail = dict(inputs=[dict(time=f.stamp.isoformat(), version=f.grid.version, origins=f.grid.origins)
+            detail = dict(inputs=[dict(dataset_id=f.grid.dataset_id, time=f.stamp.isoformat(),
+                                       version=f.grid.version, origins=f.grid.origins)
                                   for f in frames if f.has_depth(depth)])
             diagnostics[str(depth)] = detail
             plane = (prediction(depth) if prediction is not None else

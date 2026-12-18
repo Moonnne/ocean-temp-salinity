@@ -8,7 +8,8 @@ import torch
 
 from .settings import OUT
 
-FORMAT = "resunet20-7-v1"
+FORMAT = "resunet-7-v2"
+FROZEN = "resunet-7-inference-v2"
 KEEP = 5
 
 

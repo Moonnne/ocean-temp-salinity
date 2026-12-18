@@ -20,8 +20,10 @@ log = logging.getLogger(__name__)
 
 
 class ForecastService:
-    def __init__(self, settings, *, reserve_mib=512):
+    def __init__(self, settings, *, reserve_mib=512, awaiting_source=lambda key: False):
         self.reserve = reserve_mib
+        self.awaiting_source = awaiting_source
+        self._states = {}
         self._active = None
         self.settings = settings
         self.methods = [(key, registry[name], provider)
@@ -31,6 +33,12 @@ class ForecastService:
         self._lock = Lock()
         self._next = 0
         self._retry = {}
+
+    def _status(self, key, method, state, detail=""):
+        identity = key, method.name
+        if self._states.get(identity) != (state, detail):
+            self._states[identity] = state, detail
+            log.info("job=forecast dataset=%s method=%s state=%s %s", key, method.name, state, detail)
 
     def close(self):
         with self._lock:
@@ -54,13 +62,20 @@ class ForecastService:
                 if self._retry.get(index, 0) > monotonic():
                     continue
                 key, method, provider = self.methods[index]
+                inputs = method.inputs(key) if provider == "model" else (key,)
+                if any(self.awaiting_source(k) for k in inputs):
+                    self._status(key, method, "waiting_source_sync")
+                    continue
                 if provider == "model" and self._active and self._active.owner != (key, method.name):
+                    self._status(key, method, "queued", f"active={self._active.owner}")
                     continue
                 try:
-                    path = self._advance(key, method, provider, idle)
+                    path = self._advance(key, method, provider,
+                                         lambda inputs=inputs: not any(self.awaiting_source(k) for k in inputs) and idle())
                     if path:
                         return path
                 except Exception as exc:
+                    self._states.pop((key, method.name), None)
                     if provider == "model":
                         self._discard()
                     self._retry[index] = monotonic() + 60
@@ -75,6 +90,7 @@ class ForecastService:
         horizon = self.settings.horizon_days
         base = latest(key, horizon, now, self.settings.allowed_sources)
         if base is None:
+            self._status(key, method, "waiting_source", f"no eligible source in last {horizon} UTC days")
             if provider == "model":
                 self._discard()
             return None
@@ -90,32 +106,56 @@ class ForecastService:
                 continue
             start = monotonic()
             frames = history_for(base, method.history_days, self.settings.allowed_sources)
+            self._status(key, method, "running", f"run={base.stamp.date()} valid={valid.date()}")
             if publish(frames, method, valid, depths, target, idle, reserve_mib=self.reserve):
                 log.info("job=forecast dataset=%s method=%s run=%s valid=%s layers=%d elapsed_s=%.3f",
                          key, method.name, base.stamp, valid, len(depths), monotonic() - start)
                 return target
-            break
+            self._status(key, method, "deferred")
+            return None
+        self._status(key, method, "complete", f"run={base.stamp.date()}")
         return None
 
     def _model(self, base, method, leads, idle):
-        frames = history_for(base, method.history_days, self.settings.allowed_sources)
+        key = base.grid.dataset_id
+        frames = method.history(base, self.settings.allowed_sources)
         signature = tuple((f.grid.path, f.grid.version, f.time) for f in frames), tuple(leads)
         if self._active and self._active.signature != signature:
             self._discard()
-        if len(frames) != method.history_days:
+        if len(frames) != method.history_days * len(method.inputs(key)):
+            expected = [base.stamp.date() - timedelta(days=i) for i in reversed(range(method.history_days))]
+            details = []
+            for source in method.inputs(key):
+                available = {f.stamp.date() for f in frames if f.grid.dataset_id == source}
+                gaps = ",".join(str(day) for day in expected if day not in available)
+                if gaps:
+                    details.append(f"{source} days={len(available)}/{method.history_days} missing_or_incompatible={gaps}")
+            self._status(key, method, "waiting_history", f"utc={base.stamp.time()} " + " ".join(details))
             return None
         if not self._active:
+            supported = [z for z in base.grid.depths if grids.layer_index(method.depths, z) is not None]
+            if not supported:
+                self._status(key, method, "unsupported_depths", f"run={base.stamp.date()} depths={base.grid.depths}")
+                return None
+            missing = {z: [f"{f.grid.dataset_id}@{f.stamp.date()}" for f in frames if not f.has_depth(z)]
+                       for z in supported}
+            gaps = {z: days for z, days in missing.items() if days}
+            eligible = set(supported) - set(gaps)
+            detail = f"run={base.stamp.date()} missing_or_empty_layers={gaps}"
+            if not eligible:
+                self._status(key, method, "waiting_layers", detail)
+                return None
             pending = {}
             for lead in leads:
                 valid = base.stamp + timedelta(days=lead)
                 path = destination(base, method.name, valid, "model")
-                depths = [z for z in missing_depths(path, base, valid)
-                          if grids.layer_index(method.depths, z) is not None
-                          and all(f.has_depth(z) for f in frames)]
+                depths = [z for z in missing_depths(path, base, valid) if z in eligible]
                 if depths:
                     pending[lead] = (valid, path, depths)
             if not pending:
+                self._status(key, method, "waiting_layers" if gaps else "complete", detail)
                 return None
+            self._status(key, method, "running", f"{detail} leads={list(pending)}")
             self._active = ModelBatch(frames, method, pending, signature,
                                       self.settings.model_memory_mib, self.reserve)
         path = self._active.advance(idle)
@@ -164,6 +204,7 @@ class ModelBatch:
     def _compute(self):
         for depth in dict.fromkeys(z for _, z in self.offsets):
             leads = [lead for lead, z in self.offsets if z == depth]
+            milestone = 25
             require_space(self.folder, len(leads) * self.shape[0] * self.shape[1] * self.dtype.itemsize,
                           self.reserve)
             for item in self.method.bands(self.frames, depth, leads, lambda: self.idle()):
@@ -174,6 +215,10 @@ class ModelBatch:
                 for lead, values in zip(leads, band, strict=True):
                     self.spool.seek(self.offsets[lead, depth] + row * self.shape[1] * self.dtype.itemsize)
                     self.spool.write(memoryview(values).cast("B"))
+                if (row + band.shape[1]) * 100 >= milestone * self.shape[0]:
+                    log.info("job=model dataset=%s method=%s depth_m=%.3f progress=%d%%",
+                             *self.owner, depth, milestone)
+                    milestone += 25
         self.spool.flush()
 
     def _read(self, lead, depth):
