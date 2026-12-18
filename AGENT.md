@@ -76,14 +76,15 @@ ocean-temp-salinity/
 │   └── assistant/
 │       ├── service.py              # 规划：自然语言操作
 │       └── tools.py                # 规划：调用现有业务服务
-├── web/                            # 以下为可调整的前端示例
-│   ├── field-map.html              # /api/gui 单文件测试页
+├── web/                            # Vite + TypeScript，依赖独立管理
+│   ├── index.html                  # 页面模板
+│   ├── field-map.html              # npm run build 生成，供 /api/gui 返回
 │   └── src/
-│       ├── views/
-│       ├── map/
-│       ├── charts/
-│       ├── assistant/
-│       └── api/                    # 客户端统一设置 API 基址
+│       ├── main.ts                 # 页面入口和交互
+│       ├── map/                    # 数值块调度和地图渲染
+│       ├── demo/                   # 浏览器内演示数据
+│       ├── palettes/               # 本地科学色表
+│       └── api.ts                  # 客户端统一设置 API 基址
 ├── trainer/                        # 独立训练机，服务不安装 PyTorch
 │   ├── src/                        # 训练、配置模板、选模、全场回测、版本导出
 │   ├── tests/                      # 训练隔离及恢复测试

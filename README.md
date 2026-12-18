@@ -19,6 +19,20 @@
 
 客户端统一请求 `/api/v1/` 下的接口。首页 `/` 跳转到 `/api/v1/health`，通过 `SELECT 1` 检查 PostgreSQL 可用性。成功返回 HTTP 200，配置或连接异常返回 HTTP 503。完整请求示例见 [API 文档](API.md)，机器可读的接口描述见 [OpenAPI JSON](http://127.0.0.1:8000/api/v1/openapi.json)。
 
+## 前端开发
+
+使用 Node.js 22.12+。在项目根目录进入 `web/`，首次安装依赖后启动 Vite。
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+打开终端显示的地址，追加 `?demo=1` 即可离线浏览演示数据。开发时 `/api` 默认代理至 `http://127.0.0.1:8000`。真实数据模式需另启后端。标题卡每个会话显示一次，`?cover=1` 可强制显示，两个参数可合用为 `?demo=1&cover=1`。按 F 进入或退出全屏循环演示，Esc 也可退出。
+
+在 `web/` 下运行 `npm run build`，类型检查和构建通过后生成单文件 `web/field-map.html`，后端通过 `/api/gui` 提供该文件。请修改源码后重新构建。
+
 ## 数据导入
 
 使用 CMEMS 全球 1/12° 网格的 NetCDF 文件，可在地图页上传，也可将完整文件放入对应目录。文件名和扩展名可自定。
