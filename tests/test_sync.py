@@ -31,7 +31,7 @@ class SyncTests(unittest.TestCase):
         self.key = "global-salinity"
         defaults = yaml.safe_load(CONFIG_TEMPLATE.read_bytes())["copernicus"]
         self.config = CopernicusSettings.model_validate({
-            **defaults, "username": "example", "password": "example",
+            **defaults, "history_lookback_days": 0, "username": "example", "password": "example",
             "variables": {self.key: "example-remote"}})
         self.offset = 0
         self.offline = False
@@ -290,6 +290,23 @@ class SyncTests(unittest.TestCase):
                          f"{self.today + timedelta(days=7)}T23:59:59")
         yesterday = self.today - timedelta(days=1)
         self.assertEqual(timeseries(self.key, yesterday, 0., 1., 195.).data["forecast"]["series"], [])
+
+    def test_model_history_precedes_official_forecasts_and_manual_dates_stay_exact(self):
+        self.config.sync_forecasts = True
+        events = []
+        window = {self.key: 6}
+
+        def downloaded(remote, key, remote_id, day, *args, **kwargs):
+            events.append((day - self.today).days)
+            return "complete"
+
+        with patch("server.datasets.sync.sync_day", side_effect=downloaded):
+            synchronize(self.config, model_lookback=window, source_done=events.append)
+            self.assertEqual(events, [0, -1, -2, -3, -4, -5, -6, self.key, *range(1, 8)])
+            events.clear()
+            synchronize(self.config, self.today - timedelta(days=2), model_lookback=window)
+            self.assertEqual(events, [-2])
+            self.assertEqual(self.config.history_lookback_days, 0)
 
     def test_complete_source_window_skips_remote_until_selection_changes(self):
         synchronize(self.config)

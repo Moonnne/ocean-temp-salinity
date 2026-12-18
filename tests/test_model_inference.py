@@ -16,11 +16,15 @@ from server.datasets import service
 from server.datasets.forecast_catalog import list_batches, select_grid
 from server.datasets.preprocess import preprocess, publish_days
 from server.datasets.timeseries import point_series
-from server.forecasting.models.zlb import DEPTHS, load_model
+from server.forecasting.models import MODELS, discover
+from server.forecasting.models.inference import DEPTHS, load_model
 from server.forecasting.service import ForecastService
 
 
+MODEL_ID = next(iter(MODELS))
+MODEL = MODELS[MODEL_ID]
 KEY = "global-salinity"
+OTHER = "global-temperature"
 
 
 class ModelTests(unittest.TestCase):
@@ -34,29 +38,110 @@ class ModelTests(unittest.TestCase):
             self.enterContext(patch.object(service, name, value))
         self.options = dict(enabled=True, idle_seconds=5, horizon_days=7, algorithms={})
 
-    def add(self, day, depths, *, empty=False, hour=0):
+    def add(self, day, depths, *, empty=False, hour=0, keys=(KEY, OTHER)):
         coords = dict(time=[np.datetime64(self.today + timedelta(days=day), "s") + np.timedelta64(hour, "h")],
                       depth=list(depths), latitude=service.GLOBAL_LAT, longitude=service.GLOBAL_LON)
         arr = np.full((1, len(depths), 141, 173), 34 + day * .02, dtype=np.float32)
         arr[:, :, 0, 0] = np.nan
         if empty:
             arr[:, 0] = np.nan
-        xr.Dataset({"so": (tuple(coords), arr, {"units": "1e-3"})}, coords=coords).to_netcdf(self.source)
-        preprocess(self.source, KEY)
+        for key in keys:
+            var, units = ("so", "1e-3") if key == KEY else ("thetao", "degrees_C")
+            values = arr if key == KEY else arr - 15
+            xr.Dataset({var: (tuple(coords), values, {"units": units})}, coords=coords).to_netcdf(self.source)
+            preprocess(self.source, key)
+
+    def test_discovery_uses_release_id_and_rejects_mismatched_or_incomplete_bundles(self):
+        folder = self.source.parent / "releases" / "ocean-demo"
+        folder.mkdir(parents=True)
+        doc = {"method": folder.name, "models": {KEY: {}, OTHER: {}}}
+        manifest = folder / "manifest.json"
+        manifest.write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertLogs("server.forecasting.models", level="WARNING"):
+            self.assertFalse(discover(folder.parent))
+        for key in doc["models"]:
+            (folder / f"{key}.onnx").touch()
+        releases = discover(folder.parent)
+        self.assertEqual(releases[folder.name].name, folder.name)
+        with patch.dict(MODELS, releases):
+            cfg = ForecastSettings(**self.options, models={KEY: [folder.name]})
+            self.assertIs(ForecastService(cfg).methods[0][1], releases[folder.name])
+        doc["method"] = "another-model"
+        manifest.write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertLogs("server.forecasting.models", level="WARNING"):
+            self.assertFalse(discover(folder.parent))
 
     def test_models_are_registered_separately(self):
-        for names in (["persistence"], ["zlb-v1", "zlb-v1"], ["../bad"]):
+        for names in (["persistence"], ["unknown-model"], [MODEL_ID, MODEL_ID], ["../bad"]):
             with self.assertRaises(ValidationError):
                 ForecastSettings(**self.options, models={KEY: names})
         for key in (KEY, "global-temperature"):
-            runner, stats = load_model(key)
-            self.assertEqual(len(stats), 3)
-            y, = runner.run(None, {"features": np.zeros((1, 20, 128, 128), np.float32)})
+            runner, stats = load_model(MODEL.release, key)
+            self.assertEqual(set(stats), {KEY, OTHER})
+            y, = runner.run(None, {"features": np.zeros((1, 34, 128, 128), np.float32)})
             self.assertEqual(y.shape, (1, 7, 128, 128))
             self.assertTrue(np.isfinite(y).all())
 
+    def test_missing_history_is_logged_once_and_recovery_is_automatic(self):
+        for day in (-6, -5, -2, -1, 0):
+            self.add(day, DEPTHS[:1])
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: [MODEL_ID]}))
+        with self.assertLogs("server.forecasting.service", level="INFO") as logs:
+            for _ in range(2):
+                self.assertIsNone(job.run_once(lambda: True))
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("days=5/7", logs.output[0])
+        for day in (-4, -3):
+            self.assertIn(str(self.today + timedelta(days=day)), logs.output[0])
+            self.add(day, DEPTHS[:1])
+        self.assertIsNotNone(job.run_once(lambda: True))
+
+    def test_model_can_publish_while_official_forecasts_are_still_downloading(self):
+        import asyncio
+        from threading import Event
+        from types import SimpleNamespace
+        from server import workers
+
+        for day in range(-6, 1):
+            self.add(day, DEPTHS[:1])
+        settings = SimpleNamespace(
+            upload=SimpleNamespace(reserve_mib=0),
+            forecasting=ForecastSettings(**self.options, models={KEY: [MODEL_ID]}),
+            copernicus=SimpleNamespace(auto_sync=True, variables={KEY: "test"}, sync_forecasts=True,
+                                       check_interval_minutes=60, history_lookback_days=0))
+        ready, finish = Event(), Event()
+        tasks = {}
+
+        async def capture(stop, interval, action, **kwargs):
+            tasks[action.__name__] = action
+
+        def sync(config, **kwargs):
+            self.assertEqual(kwargs["model_lookback"], {KEY: 6, OTHER: 6})
+            kwargs["source_done"](KEY)
+            ready.set()
+            self.assertTrue(finish.wait(15))
+            return 0
+
+        async def exercise():
+            state = SimpleNamespace(requests=0, last_request=0.)
+            async with workers.background_tasks(state, settings):
+                await asyncio.sleep(0)
+                download = asyncio.create_task(tasks["sync"]())
+                try:
+                    self.assertTrue(await asyncio.to_thread(ready.wait, 5))
+                    await tasks["process_next"]()
+                    self.assertFalse(download.done())
+                    self.assertEqual(len(list_batches()[0]["times"]), 7)
+                finally:
+                    finish.set()
+                    await download
+
+        with (patch.object(workers, "periodic", capture), patch.object(workers, "synchronize", sync),
+              patch("server.forecasting.load.host_sample", return_value=(0, 100, 1024))):
+            asyncio.run(exercise())
+
     def test_model_roundtrip_and_supplement(self):
-        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: [MODEL_ID]}))
         for day in range(-5, 1):
             self.add(day, [*DEPTHS[:2], 5.])
         self.assertIsNone(job.run_once(lambda: True))
@@ -65,7 +150,7 @@ class ModelTests(unittest.TestCase):
         last = job.run_once(lambda: True)
         self.assertIsNotNone(last)
         batch, = list_batches()
-        self.assertEqual((batch["provider"], batch["method"]), ("model", "zlb-v1"))
+        self.assertEqual((batch["provider"], batch["method"]), ("model", MODEL_ID))
         self.assertEqual(len(batch["times"]), 7)
         grid = select_grid(KEY, batch["times"][0], batch["forecast_id"])
         self.assertEqual(grid.depths, [DEPTHS[0]])
@@ -87,21 +172,26 @@ class ModelTests(unittest.TestCase):
             np.testing.assert_allclose(nc["depth"][:], DEPTHS[:2])
 
     def test_partial_horizon_mask_and_nonnegative_salt(self):
-        from server.forecasting.models.zlb import ZlbV1
-        from server.forecasting.repository import frame_on, history_for
+        from server.forecasting.repository import frame_on
 
         for day in range(-6, 1):
             self.add(day, [DEPTHS[0]])
-        frames = history_for(frame_on(KEY, self.today), 7)
-        model = ZlbV1()
+        model = MODEL
+        frames = model.history(frame_on(KEY, self.today))
         self.assertIsNone(model.predict(frames, DEPTHS[0], [2], lambda: False))
-        with patch("server.forecasting.models.zlb.load_model") as load:
+        with patch("server.forecasting.models.inference.load_model") as load:
             delta = np.zeros((1, 7, 128, 128), np.float32)
             delta[:, 1] = -100
             delta[:, 6] = 1
-            load.return_value = (load, [(0, 2)])
+            load.return_value = (load, {KEY: [(0, 2)], OTHER: [(0, 1)]})
             load.run.return_value = [delta]
             a, b = model.predict(frames, DEPTHS[0], [2, 7], lambda: True)
+            features = load.run.call_args_list[0].args[1]["features"][0]
+            self.assertEqual(features.shape, (34, 128, 128))
+            self.assertAlmostEqual(float(features[6, 1, 1]), 17.)
+            self.assertAlmostEqual(float(features[26, 1, 1]), 19.)
+            self.assertTrue((features[27:, 1, 1] == 1).all())
+            self.assertTrue((features[20:, 0, 0] == 0).all())
             self.assertTrue(np.isnan(a[0, 0]))
             np.testing.assert_allclose(a.flat[1:], 0)
             np.testing.assert_allclose(b.flat[1:], 36)
@@ -109,7 +199,7 @@ class ModelTests(unittest.TestCase):
     def test_empty_surface_is_independent_and_repaired_without_republishing_depth(self):
         for day in range(-6, 1):
             self.add(day, DEPTHS[:2], empty=day == 0)
-        for provider, name in (("models", "zlb-v1"), ("algorithms", "recent_change")):
+        for provider, name in (("models", MODEL_ID), ("algorithms", "recent_change")):
             options = dict(self.options, horizon_days=1)
             options[provider] = {KEY: [name]}
             job = ForecastService(ForecastSettings(**options))
@@ -142,7 +232,7 @@ class ModelTests(unittest.TestCase):
 
         for day in range(-6, 1):
             self.add(day, DEPTHS[:2], empty=day == -3)
-        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: [MODEL_ID]}))
         with h5py.File(job.run_once(lambda: True)) as nc:
             np.testing.assert_equal(nc["depth"][:], [DEPTHS[1]])
         for hour in (6, 12):
@@ -152,10 +242,10 @@ class ModelTests(unittest.TestCase):
     def test_pause_resumes_without_duplicate_patches_and_groups_depths(self):
         for day in range(-6, 1):
             self.add(day, DEPTHS[:2])
-        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: [MODEL_ID]}))
         self.addCleanup(job.close)
-        with patch("server.forecasting.models.zlb.load_model") as load:
-            load.return_value = load, [(0, 1)] * 3
+        with patch("server.forecasting.models.inference.load_model") as load:
+            load.return_value = load, {KEY: [(0, 1)] * 3, OTHER: [(0, 1)] * 3}
             load.run.return_value = [np.zeros((1, 7, 128, 128), np.float32)]
             self.assertIsNone(job.run_once(lambda: load.run.call_count < 1))
             self.assertEqual(load.run.call_count, 1)
@@ -172,20 +262,36 @@ class ModelTests(unittest.TestCase):
     def test_interrupted_model_discards_changed_inputs(self):
         for day in range(-6, 1):
             self.add(day, DEPTHS[:1])
-        job = ForecastService(ForecastSettings(**self.options, models={KEY: ["zlb-v1"]}))
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: [MODEL_ID]}))
         self.addCleanup(job.close)
-        with patch("server.forecasting.models.zlb.load_model") as load:
-            load.return_value = load, [(0, 1)] * 3
+        with patch("server.forecasting.models.inference.load_model") as load:
+            load.return_value = load, {KEY: [(0, 1)] * 3, OTHER: [(0, 1)] * 3}
             load.run.return_value = [np.zeros((1, 7, 128, 128), np.float32)]
             self.assertIsNone(job.run_once(lambda: load.run.call_count < 1))
             spool = job._active.spool
-            self.add(-3, DEPTHS[1:2])
+            self.add(-3, DEPTHS[1:2], keys=(OTHER,))
             self.assertIsNotNone(job.run_once(lambda: True))
             self.assertTrue(spool.closed)
             self.assertEqual(load.run.call_count, 5)
+
+    def test_companion_day_and_depth_are_required(self):
+        for day in range(-6, 1):
+            self.add(day, DEPTHS[:2], keys=(KEY,))
+            if day != -2:
+                self.add(day, DEPTHS[:2], keys=(OTHER,))
+        job = ForecastService(ForecastSettings(**self.options, models={KEY: [MODEL_ID]}))
+        with self.assertLogs("server.forecasting.service", level="INFO") as logs:
+            self.assertIsNone(job.run_once(lambda: True))
+        self.assertIn("global-temperature days=6/7", logs.output[0])
+        self.add(-2, DEPTHS[:1], keys=(OTHER,))
+        with h5py.File(job.run_once(lambda: True)) as nc:
+            np.testing.assert_allclose(nc["depth"][:], DEPTHS[:1])
+            inputs = next(iter(json.loads(nc.attrs["layer_diagnostics"]).values()))["inputs"]
+            self.assertEqual(len(inputs), 14)
+            self.assertEqual({f["dataset_id"] for f in inputs}, {KEY, OTHER})
 
     def test_model_digest_checked_before_loading(self):
         load_model.cache_clear()
         with patch.object(Path, "read_bytes", return_value=b"damaged"):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
-                load_model(KEY)
+                load_model(MODEL.release, KEY)

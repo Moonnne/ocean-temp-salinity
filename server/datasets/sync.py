@@ -210,7 +210,8 @@ def local_status(key, selection, first, last):
     return deferred
 
 
-def synchronize(config, requested=None, stopping=lambda: False, *, reserve_mib=512):
+def synchronize(config, requested=None, stopping=lambda: False, *, reserve_mib=512,
+                model_lookback=None, source_done=None):
     today = datetime.now(UTC).date()
     if requested and requested > today:
         raise ValueError("Manual source synchronization requires today or an earlier UTC date")
@@ -218,7 +219,6 @@ def synchronize(config, requested=None, stopping=lambda: False, *, reserve_mib=5
         raise ValueError("Configure Copernicus credentials before synchronizing")
     import copernicusmarine
 
-    first = requested or today - timedelta(days=config.history_lookback_days)
     last = requested or (today + WEEK if config.sync_forecasts else today)
     service.RAW.mkdir(parents=True, exist_ok=True)
     with _scan_lock(".copernicus-sync.lock") as acquired:
@@ -235,6 +235,9 @@ def synchronize(config, requested=None, stopping=lambda: False, *, reserve_mib=5
             if stopping():
                 return failures + 1
             variable = FIELD_TYPES[key].variable
+            lookback = max(config.history_lookback_days, (model_lookback or {}).get(key, 0))
+            first = requested or today - timedelta(days=lookback)
+            released = False
             try:
                 source_only = requested is None and not config.sync_forecasts
                 selection = (service.SOURCE, remote_id, first, last, config.model_dump_json(include={"depths_m"}))
@@ -266,9 +269,13 @@ def synchronize(config, requested=None, stopping=lambda: False, *, reserve_mib=5
                         verified = {day: stamps[dates == np.datetime64(day)][0] for day in days
                                     if np.count_nonzero(dates == np.datetime64(day)) == 1}
                         _source_checks[key] = selection, tuple(targets), verified
-                    for day in sorted(days, key=lambda d: (d < today, abs(d-today))):
+                    # Finish the source window before spending time on official forecasts.
+                    for day in sorted(days, key=lambda d: (d > today, abs(d-today))):
                         if stopping() or datetime.now(UTC).date() != today:
                             return failures + 1
+                        if day > today and source_done and not released:
+                            source_done(key)
+                            released = True
                         try:
                             status = sync_day(remote, key, remote_id, day, today, targets, day > today,
                                               config.forecast_refresh_hours, manual=requested is not None,
@@ -282,6 +289,9 @@ def synchronize(config, requested=None, stopping=lambda: False, *, reserve_mib=5
             except Exception as exc:
                 failures += 1
                 log.warning("Cannot read Copernicus dataset %s (%s)", key, type(exc).__name__)
+            finally:
+                if source_done and not released:
+                    source_done(key)
         return failures
 
 
