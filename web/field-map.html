@@ -31,6 +31,29 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
 #probe{padding:10px 16px;min-height:48px;background:#edf2ef;font-size:13px;font-variant-numeric:tabular-nums}
 #message{color:#436265}footer{padding:10px 3vw 18px;color:#5d7171;font-size:12px}
 @media(max-width:820px){main{grid-template-columns:1fr}.frame{height:52vh}aside{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}aside h2,aside hr{grid-column:1/-1}header small{display:none}}
+#chatToggle{position:fixed;right:18px;bottom:18px;z-index:20;border-radius:999px;padding:7px 14px;background:#185e62;color:#fff;border-color:#185e62}
+#chat{position:fixed;right:18px;bottom:60px;z-index:20;width:min(350px,calc(100vw - 36px));background:#fff;border:1px solid #ccd7d5;border-radius:12px;box-shadow:0 10px 28px rgba(22,51,58,.18);display:none;flex-direction:column;overflow:hidden}
+#chat.open{display:flex}
+#chat header{padding:8px 12px;border-bottom:1px solid #e3eae7;gap:8px}
+#chat h2{font-size:14px;margin:0}
+#chatLog{max-height:48vh;min-height:90px;overflow:auto;padding:10px 12px;display:flex;flex-direction:column;gap:7px;font-size:13px;line-height:1.55}
+#chatLog p{margin:0;padding:7px 9px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+#chatLog .me{align-self:flex-end;background:#e6f1ee}
+#chatLog .ai{align-self:flex-start;background:#f4f7f5;border:1px solid #e3eae7;border-radius:8px;padding:7px 9px}
+#chatLog .ai p{margin:3px 0;padding:0;border:0;border-radius:0;background:none;white-space:normal}
+#chatLog .ai h3{font-size:13px;margin:7px 0 2px;color:#185e62}
+#chatLog .ai ul,#chatLog .ai ol{margin:3px 0;padding-left:17px}
+#chatLog .ai li{margin:2px 0}
+#chatLog .ai table{border-collapse:collapse;font-size:12px;margin:5px 0}
+#chatLog .ai th,#chatLog .ai td{border:1px solid #e0e8e5;padding:2px 5px;text-align:left}
+#chatLog .ai th{background:#eaf2ef}
+#chatLog .ai code{background:#eaf2ef;border-radius:3px;padding:0 3px;font-size:12px}
+#chatLog .meta{align-self:flex-start;font-size:11px;color:#6a8487;padding:0 2px}
+#chatLog .err{color:#8a3b2e}
+#chatLog .blocked{border-color:#e2c39c;background:#fdf7ee}
+#chat form{display:flex;gap:6px;padding:8px 12px;border-top:1px solid #e3eae7}
+#chat input[type=text]{flex:1;min-width:0;padding:6px 8px;border:1px solid #bcccca;border-radius:5px}
+#chat .hint{font-size:11px;color:#6a8487;padding:0 12px 8px}
 </style>
 </head>
 <body>
@@ -89,6 +112,16 @@ input[type=range]{width:100%;accent-color:#185e62}.line{margin:16px 0;border:0;b
 </aside>
 </main>
 <footer><span id="unit"></span>　｜　缺测透明，超出色标范围的数值使用端点颜色。</footer>
+<button id="chatToggle" type="button" aria-expanded="false" aria-controls="chat">数据问答</button>
+<section id="chat" aria-label="数据问答">
+  <header><h2>数据问答（测试）</h2><button id="chatNew" type="button">新对话</button></header>
+  <div id="chatLog" role="log" aria-live="polite"><p class="meta">问一句试试，例如「南海的水温怎么样」。</p></div>
+  <form id="chatForm">
+    <input id="chatInput" type="text" autocomplete="off" placeholder="例如：东经120 北纬20 表层盐度">
+    <button id="chatSend" type="submit">发送</button>
+  </form>
+  <div class="hint">同一会话自动记住上文，点「新对话」清空。</div>
+</section>
 <script src="https://cdn.jsdelivr.net/npm/ol@10.11.0/dist/ol.js"></script>
 <script>
 'use strict';
@@ -1035,6 +1068,169 @@ async function init(){
   await Promise.all([setColors(),loadView(),loadPoint()]);
 }
 init().catch(e=>{el('message').textContent=e.message;});
+</script>
+<script>
+'use strict';
+(() => {
+  const log = document.getElementById('chatLog');
+  const input = document.getElementById('chatInput');
+  const send = document.getElementById('chatSend');
+  const panel = document.getElementById('chat');
+  const toggle = document.getElementById('chatToggle');
+  const sessionKey = 'ots_assistant_session';
+  let busy = false;
+
+  const line = (text, className) => {
+    const node = document.createElement('p');
+    node.className = className;
+    node.textContent = text;
+    return node;
+  };
+
+  const inline = text => {
+    const fragment = document.createDocumentFragment();
+    const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+    let index = 0;
+    for (const match of text.matchAll(pattern)) {
+      if (match.index > index) fragment.append(text.slice(index, match.index));
+      const token = match[0];
+      let node;
+      if (token.startsWith('**')) {
+        node = document.createElement('strong');
+        node.textContent = token.slice(2, -2);
+      } else if (token.startsWith('`')) {
+        node = document.createElement('code');
+        node.textContent = token.slice(1, -1);
+      } else {
+        node = document.createElement('em');
+        node.textContent = token.slice(1, -1);
+      }
+      fragment.append(node);
+      index = match.index + token.length;
+    }
+    if (index < text.length) fragment.append(text.slice(index));
+    return fragment;
+  };
+
+  const cells = row => row.replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
+
+  // 把模型回复按行渲染：标题、列表、表格各成块，避免整段挤在一起。
+  const render = (text, className = 'ai') => {
+    const box = document.createElement('div');
+    box.className = className;
+    const lines = text.replace(/\r/g, '').split('\n');
+    let list = null;
+    let ordered = false;
+    const closeList = () => { list = null; };
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i].trim();
+      if (!raw) { closeList(); continue; }
+      const next = (lines[i + 1] || '').trim();
+      if (/^\|.*\|$/.test(raw) && /^\|[\s:|-]+\|$/.test(next)) {
+        closeList();
+        const table = document.createElement('table');
+        const head = document.createElement('tr');
+        cells(raw).forEach(text => {
+          const th = document.createElement('th');
+          th.append(inline(text));
+          head.append(th);
+        });
+        table.append(head);
+        i += 2;
+        while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) {
+          const row = document.createElement('tr');
+          cells(lines[i].trim()).forEach(text => {
+            const td = document.createElement('td');
+            td.append(inline(text));
+            row.append(td);
+          });
+          table.append(row);
+          i++;
+        }
+        i--;
+        box.append(table);
+        continue;
+      }
+      const heading = raw.match(/^#{1,6}\s+(.*)$/) || raw.match(/^\*\*([^*]+)\*\*$/);
+      if (heading) {
+        closeList();
+        const title = document.createElement('h3');
+        title.append(inline(heading[1]));
+        box.append(title);
+        continue;
+      }
+      const bullet = raw.match(/^[-*•]\s+(.*)$/);
+      const numbered = raw.match(/^\d+[.)]\s+(.*)$/);
+      if (bullet || numbered) {
+        const wantOrdered = Boolean(numbered);
+        if (!list || ordered !== wantOrdered) {
+          list = document.createElement(wantOrdered ? 'ol' : 'ul');
+          ordered = wantOrdered;
+          box.append(list);
+        }
+        const item = document.createElement('li');
+        item.append(inline((bullet || numbered)[1]));
+        list.append(item);
+        continue;
+      }
+      closeList();
+      const paragraph = document.createElement('p');
+      paragraph.append(inline(raw));
+      box.append(paragraph);
+    }
+    return box;
+  };
+
+  toggle.onclick = () => {
+    const open = panel.classList.toggle('open');
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) input.focus();
+  };
+
+  document.getElementById('chatNew').onclick = () => {
+    sessionStorage.removeItem(sessionKey);
+    log.replaceChildren(line('新对话已开始。', 'meta'));
+  };
+
+  document.getElementById('chatForm').onsubmit = async event => {
+    event.preventDefault();
+    const message = input.value.trim();
+    if (!message || busy) return;
+    busy = true;
+    send.disabled = true;
+    input.value = '';
+    log.append(line(message, 'me'));
+    const pending = line('正在查询…', 'meta');
+    log.append(pending);
+    log.scrollTop = log.scrollHeight;
+    try {
+      const body = {message};
+      const session = sessionStorage.getItem(sessionKey);
+      if (session) body.session_id = session;
+      const response = await fetch('/api/v1/assistant/chat', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+      });
+      const result = await response.json();
+      pending.remove();
+      if (result.code !== 0) {
+        const hint = response.status === 503 ? '（检查 config.yaml 的 assistant.api_key）' : '';
+        log.append(line('出错：' + result.message + hint, 'meta err'));
+      } else {
+        if (result.data.session_id) sessionStorage.setItem(sessionKey, result.data.session_id);
+        const tools = (result.data.tool_calls || []).map(item => item.name).join('、');
+        if (tools) log.append(line('工具：' + tools, 'meta'));
+        log.append(render(result.data.reply || '（空回答）', result.data.blocked ? 'ai blocked' : 'ai'));
+      }
+    } catch (error) {
+      pending.remove();
+      log.append(line('出错：' + error.message, 'meta err'));
+    } finally {
+      busy = false;
+      send.disabled = false;
+      log.scrollTop = log.scrollHeight;
+    }
+  };
+})();
 </script>
 </body>
 </html>

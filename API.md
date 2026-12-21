@@ -351,6 +351,9 @@ curl.exe "$api/datasets/global-salinity/metadata"
 | `session_id` | string | 本次会话标识，后续请求带上它即可沿用上文 |
 | `tool_calls` | array | 按执行顺序记录 `{name, arguments, ok}`；`ok` 为 false 表示工具返回了错误，模型会据此改写回答 |
 | `usage` | object \| null | 上游返回的 token 用量，原样透出 |
+| `blocked` | boolean | 仅在与平台无关的请求被拦截时出现并取 true；此时 `tool_calls` 为空、`usage` 为 null |
+
+与温盐数据无关的请求（写代码、翻译、写作、闲聊、其它领域知识）在调用上游模型前直接拦截，返回 `code` 为 0、`blocked` 为 true 和一段固定提示，不消耗 API 额度，也不写入会话记忆。拦截只覆盖明显越界的请求，其余问题由提示词约束模型说明能力边界。
 
 ### 会话记忆
 

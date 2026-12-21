@@ -15,7 +15,7 @@
 
 **地图与点值缓存**在各服务进程的内存中按需分配。`config.yaml` 的 `cache` 段可设置空闲目标 `min_mib`（默认 32）、上限 `max_mib`（256）和空闲秒数 `idle_seconds`（60）。超过上限时优先淘汰最久未用的块，空闲超过一个周期后向目标收缩，五个周期未访问的块全部释放。两个容量都设为 0 可禁用。配置修改后重启生效。
 
-按 `config.yaml` 的地址和端口打开 `/api/gui`。地图可连续播放源场与所选预报，拖动或暂停只落在真实时次。切换至“仅预报”可回看历史批次，也可独立浏览只有预报的数据集。选点可查看历史、分来源预报和所选批次相对源场的误差。
+按 `config.yaml` 的地址和端口打开 `/api/gui`。地图可连续播放源场与所选预报，拖动或暂停只落在真实时次。切换至“仅预报”可回看历史批次，也可独立浏览只有预报的数据集。选点可查看历史、分来源预报和所选批次相对源场的误差。页面右下角的「数据问答」按钮打开对话测试框，同一会话自动记住上文。
 
 客户端统一请求 `/api/v1/` 下的接口。首页 `/` 跳转到 `/api/v1/health`，通过 `SELECT 1` 检查 PostgreSQL 可用性。成功返回 HTTP 200，配置或连接异常返回 HTTP 503。完整请求示例见 [API 文档](API.md)，机器可读的接口描述见 [OpenAPI JSON](http://127.0.0.1:8000/api/v1/openapi.json)。
 
@@ -44,6 +44,6 @@
 
 源场和预报都按 `cmems_mod_glo_phy-<变量>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc` 命名，温盐变量使用 `zlib + shuffle` 一级无损压缩。算法和模型沿用源场的网格、深度、单位和缺测掩膜，更新数值及预测有效日。[预测日文件格式](API.md)
 
-**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，默认 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`。模型只能调用 `server/assistant/tools.py` 注册的四个只读工具读取已发布源场和预报，不能上传、同步、触发预测或修改配置。会话历史保存在进程内存，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)。
+**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，默认 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`。模型只能调用 `server/assistant/tools.py` 注册的四个只读工具读取已发布源场和预报，不能上传、同步、触发预测或修改配置。与温盐数据无关的请求（写代码、翻译、闲聊等）在调用模型前直接拦截并返回提示。会话历史保存在进程内存，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)。
 
 后端接口在 `server/api/`，数据处理在 `server/datasets/`，对话助手在 `server/assistant/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[协作规范](AGENT.md)。

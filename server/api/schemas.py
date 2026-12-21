@@ -163,3 +163,4 @@ class AssistantReply(TypedDict):
     session_id: str
     tool_calls: list[ToolCall]
     usage: NotRequired[dict | None]
+    blocked: NotRequired[bool]

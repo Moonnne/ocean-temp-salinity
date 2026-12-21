@@ -10,7 +10,7 @@ from uuid import uuid4
 import yaml
 
 from server import config
-from server.assistant import memory, service, tools
+from server.assistant import memory, scope, service, tools
 
 
 def assistant_settings(**overrides):
@@ -117,6 +117,27 @@ class MemoryTests(unittest.TestCase):
             memory.sessions.remember(session, [{"role": "user", "content": str(index)}], 4, 1800)
         self.assertEqual([item["content"] for item in memory.sessions.history(session, 4, 1800)],
                          ["11", "12", "13", "14"])
+
+
+class ScopeTests(unittest.TestCase):
+    def test_off_topic_requests_are_detected(self):
+        for message in ("写一个冒泡排序", "帮我翻译这段话", "推荐一部电影", "今天天气怎么样",
+                        "用 python 写个脚本", "给我一段 SQL"):
+            self.assertTrue(scope.off_topic(message), message)
+
+    def test_data_questions_are_kept(self):
+        for message in ("南海的水温怎么样", "换成下面一层", "2026-12-20 东经120 北纬20 表层盐度",
+                        "有哪些数据集", "哪个预报来源更准", "平台有哪些接口"):
+            self.assertFalse(scope.off_topic(message), message)
+
+    def test_off_topic_turns_skip_the_model(self):
+        session = uuid4().hex
+        with patch.object(service, "_complete") as complete:
+            result = service.chat(assistant_settings(), "写一个冒泡排序", session_id=session)
+        complete.assert_not_called()
+        self.assertEqual(result, dict(reply=scope.REFUSAL, model=assistant_settings().model,
+                                      tool_calls=[], usage=None, blocked=True))
+        self.assertEqual(memory.sessions.history(session, 20, 1800), [])
 
 
 class ChatTests(unittest.TestCase):
@@ -278,6 +299,14 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, result["code"]), (200, 0))
         self.assertEqual(result["data"], {**reply, "session_id": session_id})
         self.assertEqual(chat.call_args.args[1:3], ("有哪些数据集？", [{"role": "user", "content": "你好"}]))
+
+    async def test_blocked_reply_is_returned_in_band(self):
+        reply = dict(reply=scope.REFUSAL, model="deepseek-ai/DeepSeek-V4.1-Flash",
+                     tool_calls=[], blocked=True)
+        with patch.object(self.controller.assistant, "chat", return_value=reply):
+            status, result = await self.call({"message": "写一个冒泡排序"})
+        self.assertEqual((status, result["code"], result["data"]["blocked"]), (200, 0, True))
+        self.assertEqual(result["data"]["tool_calls"], [])
 
     async def test_client_session_id_is_reused(self):
         reply = dict(reply="好的。", model="deepseek-ai/DeepSeek-V4.1-Flash", tool_calls=[])
