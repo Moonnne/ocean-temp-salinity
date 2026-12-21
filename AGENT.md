@@ -18,7 +18,8 @@ ocean-temp-salinity/
 ├── config.yaml                     # 首次启动生成，本地配置
 ├── .venv/                          # 本地 Python 3.12 环境
 ├── docs/
-│   └── ocean-temperature-salinity-platform-plan.md
+│   ├── ocean-temperature-salinity-platform-plan.md
+│   └── 智能问答助手.md             # 对话功能的分层、流程、配置与安全边界
 ├── server/
 │   ├── __init__.py
 │   ├── main.py                     # 应用入口、挂载路由、首页跳转
@@ -131,13 +132,13 @@ ocean-temp-salinity/
 
 所有业务接口的 JSON 响应必须包含 `code`（整数业务码）、`message`（业务消息）和 `data`（业务数据，无数据时为 `null`）。Controller 声明返回类型 `ApiResponse[T]` 并用 `success(data)` 构造成功响应；无数据时调用 `success(None)`。Service 直接返回领域数据，响应只在 Controller 组装一次。
 
-成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。
+成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。对话流式接口 `POST /api/v1/assistant/chat/stream` 以 `text/event-stream` 逐帧推送，是 JSON 信封的例外：帧类型为 `delta`、`tool`、`replace`、`done`、`error`，`done` 下发 `session_id` 与完整回答，越界拦截在流内以 `blocked` 返回；参数校验和未配置密钥仍在建流前返回 JSON 错误。
 
 - **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
 - 新增同一全球网格上的标量数据时，在 `server/datasets/field_types/` 定义数据集 ID、NC 变量名与支持的物理单位，并在该包的 `__init__.py` 注册。显示名称和默认色标范围由前端维护。
 - **数据访问与算法**按职责放置。有元数据读写时，在所属模块的 `repository.py` 中组织 SQL，复用 `server/db.py` 的连接逻辑。预测算法接收带坐标的温盐数据及预测时效，返回预测结果；读取输入文件和登记批次由预测 Service 负责。
-- **内部预测**由 `server/workers.py` 在空闲时调用 `ForecastService.run_once`。新增算法在 `server/forecasting/algorithms/` 单独实现并显式注册，配置仅引用注册名。禁止新增算法 HTTP 路由、启动时训练或在请求路径触发预测。只读取已发布源场，不从 raw、预测结果或未来日期取训练值。发布走公共预处理。见[预测服务说明](docs/内部预测服务与回测.md)。
+- **内部预测**由 `server/workers.py` 在空闲时调用 `ForecastService.run_once`。新增算法在 `server/forecasting/algorithms/` 单独实现并显式注册，配置仅引用注册名。禁止新增算法 HTTP 路由、启动时训练或在请求路径触发预测。只读取已发布源场，不从 raw、预测结果或未来日期取训练值。发布走公共预处理。见[项目技术方案](docs/ocean-temperature-salinity-platform-plan.md)。
 - **预报地图**复用元数据、清单与分块接口，携带 `/api/v1/forecasts` 返回的 `forecast_id`。按 UTC 有效日保留前七天、当天及后七天。清理范围只包括已归档的过期预报。
 - **预测文件**由预处理按有效日输出为 `.nc`，与 `source` 共用日文件名和 zlib 一级加 shuffle 的无损编码。算法和模型将完整 NetCDF 交付到对应的批次目录，沿用源场的变量、坐标、数据类型、单位与缺测掩膜，只更新预测值、有效日期和批次属性。[预测日文件格式](API.md)
 
@@ -150,7 +151,7 @@ ocean-temp-salinity/
 - 工具参数逐项白名单校验：数据集 ID 取 `FIELD_TYPES`，预报 ID 与方法名只允许字母数字和 `._-`，来源限定注册标签，时间按 ISO 解析，经纬度与深度校验范围，未知参数直接拒绝。工具失败以数据形式回给模型，不向模型暴露路径、栈或配置。
 - 单轮对话最多执行 12 次工具调用，工具结果截断后进入上下文，避免上下文膨胀和批量读取。会话历史只存进程内存，按 `assistant.memory_messages`（默认 20 条）、`assistant.session_ttl_seconds`（默认 1800 秒）和 200 个会话上限回收，重启即清空，不落库。
 - **不得谎报数据**。没有对应时次、深度层、格点或数据集时直接说明缺失和原因，不能用邻近日期、邻近深度、邻近格点或区域平均值替代，不能把预报值表述为实测值，也不能确认用户给出的未核实数值。回答中的每个数值都必须能在工具返回结果中找到出处。
-- **只答本平台的问题**。与温盐数据无关的请求（写代码、翻译、写作、闲聊、其它领域知识）在 `server/assistant/scope.py` 于调用模型前拦截，返回固定提示并标记 `blocked`，不消耗上游额度、不写入会话记忆；提示词同样要求模型拒绝并提供可问的数据问题。新增越界词表时同步补测试，避免误伤数据提问。
+- **只答本平台的问题**。与温盐数据无关的请求（写代码、翻译、写作、闲聊、其它领域知识）在 `server/assistant/scope.py` 于调用模型前拦截，返回固定提示并标记 `blocked`，不消耗上游额度、不写入会话记忆；提示词同样要求模型拒绝并提供可问的数据问题。新增越界词表时同步补测试，避免误伤数据提问。分层、工具协议、会话记忆与流式实现见[智能问答助手](docs/智能问答助手.md)。
 
 ## 智能体交互约定
 

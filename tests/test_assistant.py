@@ -251,6 +251,45 @@ class ChatTests(unittest.TestCase):
                 service.chat(assistant_settings(), "你好")
 
 
+class StreamTests(unittest.TestCase):
+    def test_fragmented_tool_calls_are_merged(self):
+        rounds = [
+            iter([{"choices": [{"delta": {"tool_calls": [{
+                "index": 0, "id": "call_1",
+                "function": {"name": "point_times", "arguments": '{"dataset_id": '}}]}}]},
+                  {"choices": [{"delta": {"tool_calls": [{
+                      "index": 0, "function": {"name": "eries",
+                                               "arguments": '"global-temperature"}'}}]}}]}]),
+            iter([{"choices": [{"delta": {"content": "答"}}]},
+                  {"choices": [{"delta": {"content": "案"}}]}]),
+        ]
+        with patch.object(service, "_stream_chunks", side_effect=rounds), \
+                patch.object(tools, "call", return_value={"value": 1}) as call:
+            events = list(service.stream(assistant_settings(), "南海水温"))
+        self.assertEqual(call.call_args.args[:2],
+                         ("point_timeseries", {"dataset_id": "global-temperature"}))
+        self.assertIn({"type": "tool", "name": "point_timeseries", "ok": True,
+                       "arguments": {"dataset_id": "global-temperature"}}, events)
+        self.assertEqual("".join(event["text"] for event in events if event["type"] == "delta"), "答案")
+        self.assertEqual((events[-1]["type"], events[-1]["reply"]), ("done", "答案"))
+
+    def test_blocked_stream_skips_upstream(self):
+        with patch.object(service, "_stream_chunks") as chunks:
+            events = list(service.stream(assistant_settings(), "写一个冒泡排序"))
+        chunks.assert_not_called()
+        self.assertEqual(events[0], {"type": "delta", "text": scope.REFUSAL})
+        self.assertTrue(events[-1]["blocked"])
+
+    def test_upstream_failure_becomes_error_event(self):
+        def broken(*args, **kwargs):
+            raise service.UpstreamError("Assistant service is unavailable.")
+            yield  # pragma: no cover
+
+        with patch.object(service, "_stream_chunks", broken):
+            events = list(service.stream(assistant_settings(), "南海水温"))
+        self.assertEqual(events[-1], {"type": "error", "message": "Assistant service is unavailable."})
+
+
 class EndpointTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         import server.api.assistant as controller
@@ -330,3 +369,46 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
             status, result = await self.call({"message": "你好"})
         self.assertEqual((status, result["code"]), (503, 2001))
         self.assertEqual(result["message"], "Assistant service is unavailable.")
+
+    async def call_stream(self, payload):
+        body = json.dumps(payload).encode()
+        scope = dict(type="http", http_version="1.1", method="POST",
+                     path="/api/v1/assistant/chat/stream", query_string=b"", scheme="http",
+                     server=("localhost", 80),
+                     headers=[(b"content-type", b"application/json"),
+                              (b"content-length", str(len(body)).encode())])
+        chunks = iter([body])
+        messages = []
+
+        async def receive():
+            chunk = next(chunks, None)
+            if chunk is None:
+                await asyncio.Event().wait()
+            return dict(type="http.request", body=chunk, more_body=False)
+
+        async def send(message):
+            messages.append(message)
+
+        await self.app(scope, receive, send)
+        head = messages[0]
+        text = b"".join(m.get("body", b"") for m in messages
+                        if m["type"] == "http.response.body").decode()
+        return head["status"], dict(head["headers"]), text
+
+    async def test_stream_endpoint_emits_sse_frames(self):
+        events = [{"type": "delta", "text": "答"},
+                  {"type": "done", "reply": "答案", "model": "m", "tool_calls": []}]
+        with patch.object(self.controller.assistant, "stream", return_value=iter(events)) as stream:
+            status, headers, text = await self.call_stream({"message": "南海水温"})
+        session_id = stream.call_args.args[3]
+        frames = [json.loads(line[5:].strip()) for line in text.splitlines()
+                  if line.startswith("data:")]
+        self.assertEqual(status, 200)
+        self.assertEqual(headers[b"content-type"], b"text/event-stream; charset=utf-8")
+        self.assertEqual([frame["type"] for frame in frames], ["delta", "done"])
+        self.assertEqual(frames[-1], {**events[-1], "session_id": session_id})
+
+    async def test_unconfigured_stream_is_unavailable(self):
+        status, headers, text = await self.call_stream({"message": "你好"})
+        self.assertEqual((status, json.loads(text)["code"]), (503, 2001))
+        self.assertTrue(headers[b"content-type"].startswith(b"application/json"))

@@ -1,9 +1,11 @@
 """对话入口：校验请求参数，调用助手服务并映射上游故障。"""
 
+import json
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.api.dependencies import AppSettings
@@ -41,3 +43,23 @@ def chat(body: ChatRequest, settings: AppSettings) -> ApiResponse[AssistantReply
     except assistant.UpstreamError as exc:
         raise HTTPException(503, str(exc)) from None
     return success(AssistantReply(**reply, session_id=session_id))
+
+
+def _frames(events, session_id):
+    """Serialise service events as SSE frames; done carries the session id."""
+    for event in events:
+        if event["type"] == "done":
+            event = {**event, "session_id": session_id}
+        yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+
+
+@router.post("/chat/stream", responses=errors(422, 503))
+def chat_stream(body: ChatRequest, settings: AppSettings):
+    history = [dict(role=item.role, content=item.content) for item in body.history]
+    session_id = body.session_id or uuid4().hex
+    try:
+        events = assistant.stream(settings.assistant, body.message, history, session_id)
+    except assistant.NotConfigured:
+        raise HTTPException(503, "Assistant is not configured.") from None
+    return StreamingResponse(_frames(events, session_id), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

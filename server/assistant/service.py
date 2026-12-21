@@ -140,6 +140,136 @@ def _turn(settings, key, messages):
     return _answer(settings, key, messages, _message(body), trace, body.get("usage") or usage)
 
 
+def _stream_chunks(settings, key, messages, use_tools=True):
+    """Yield parsed upstream chunks; retry only while no token has been forwarded."""
+    payload = {"model": settings.model, "messages": messages, "stream": True}
+    if use_tools:
+        payload["tools"] = tools.specs()
+        payload["tool_choice"] = "auto"
+    request = urllib.request.Request(
+        settings.base_url.rstrip("/") + "/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                 "Accept": "text/event-stream"},
+        method="POST")
+    started = False
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(request, timeout=settings.timeout_seconds) as response:
+                for raw in response:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        return
+                    if not data:
+                        continue
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    started = True
+                    yield chunk
+                return
+        except urllib.error.HTTPError as exc:
+            log.warning("assistant upstream rejected the stream: HTTP %s", exc.code)
+            raise UpstreamError("Assistant service rejected the request.") from None
+        except (TimeoutError, urllib.error.URLError, OSError) as exc:
+            if attempt == 2 or started:
+                log.warning("assistant upstream stream is unreachable")
+                raise UpstreamError("Assistant service is unavailable.") from None
+            log.warning("assistant upstream stream retry after %s", exc.__class__.__name__)
+
+
+def _relay(settings, key, messages, use_tools=True):
+    """Stream one upstream round, returning the assembled assistant message."""
+    text, calls = [], {}
+    for chunk in _stream_chunks(settings, key, messages, use_tools):
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if piece:
+                text.append(piece)
+                yield {"type": "delta", "text": piece}
+            for part in delta.get("tool_calls") or []:
+                slot = calls.setdefault(part.get("index", 0), {
+                    "id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                if part.get("id"):
+                    slot["id"] = part["id"]
+                function = part.get("function") or {}
+                slot["function"]["name"] += function.get("name") or ""
+                slot["function"]["arguments"] += function.get("arguments") or ""
+    reply = {"role": "assistant", "content": "".join(text)}
+    if calls:
+        reply["tool_calls"] = [calls[index] for index in sorted(calls)]
+    return reply
+
+
+def _stream_turn(settings, key, messages):
+    trace = []
+    for _ in range(settings.max_rounds):
+        reply = yield from _relay(settings, key, messages)
+        calls = reply.get("tool_calls") or []
+        if not calls:
+            return reply, trace
+        messages.append({"role": "assistant", "content": reply.get("content") or "",
+                         "tool_calls": calls})
+        for item in calls:
+            name = (item.get("function") or {}).get("name") or ""
+            arguments = _arguments(item)
+            if len(trace) >= MAX_CALLS:
+                result = {"error": "Tool call budget for this turn is exhausted."}
+            elif arguments is None:
+                result = {"error": "Arguments must be a JSON object."}
+            else:
+                result = tools.call(name, arguments)
+            trace.append(dict(name=name, arguments=arguments or {}, ok="error" not in result))
+            yield {"type": "tool", "name": name, "arguments": arguments or {},
+                   "ok": "error" not in result}
+            messages.append({"role": "tool", "tool_call_id": item.get("id") or "",
+                             "content": tools.content(result)})
+    reply = yield from _relay(settings, key, messages, use_tools=False)
+    return reply, trace
+
+
+def _stream(settings, key, message, history, session_id):
+    if scope.off_topic(message):
+        yield {"type": "delta", "text": scope.REFUSAL}
+        yield {"type": "done", "reply": scope.REFUSAL, "model": settings.model,
+               "tool_calls": [], "blocked": True}
+        return
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history,
+                {"role": "user", "content": message}]
+    try:
+        reply, trace = yield from _stream_turn(settings, key, messages)
+    except AssistantError as exc:
+        yield {"type": "error", "message": str(exc)}
+        return
+    text = (reply.get("content") or "").strip()
+    if MARKUP in text:
+        log.warning("assistant returned tool markup in the stream")
+        text = FALLBACK
+        yield {"type": "replace", "text": text}
+    if not text:
+        text = FALLBACK
+        yield {"type": "replace", "text": text}
+    memory.sessions.remember(session_id, [{"role": "user", "content": message},
+                                          {"role": "assistant", "content": text}],
+                             settings.memory_messages, settings.session_ttl_seconds)
+    yield {"type": "done", "reply": text, "model": settings.model, "tool_calls": trace}
+
+
+def stream(settings, message, history=(), session_id=None):
+    """Stream one conversation turn as events; validation stays synchronous."""
+    key = settings.api_key.get_secret_value().strip()
+    if not key:
+        raise NotConfigured("Assistant is not configured.")
+    stored = memory.sessions.history(session_id, settings.memory_messages,
+                                     settings.session_ttl_seconds)
+    return _stream(settings, key, message, list(stored or history), session_id)
+
+
 def chat(settings, message, history=(), session_id=None):
     """Run one conversation turn; tools read published data only."""
     key = settings.api_key.get_secret_value().strip()

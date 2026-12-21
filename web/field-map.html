@@ -1200,34 +1200,79 @@ init().catch(e=>{el('message').textContent=e.message;});
     send.disabled = true;
     input.value = '';
     log.append(line(message, 'me'));
-    const pending = line('正在查询…', 'meta');
-    log.append(pending);
+    const bubble = document.createElement('div');
+    bubble.className = 'ai';
+    bubble.textContent = '正在查询…';
+    log.append(bubble);
     log.scrollTop = log.scrollHeight;
     try {
-      const body = {message};
-      const session = sessionStorage.getItem(sessionKey);
-      if (session) body.session_id = session;
-      const response = await fetch('/api/v1/assistant/chat', {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
-      });
-      const result = await response.json();
-      pending.remove();
-      if (result.code !== 0) {
-        const hint = response.status === 503 ? '（检查 config.yaml 的 assistant.api_key）' : '';
-        log.append(line('出错：' + result.message + hint, 'meta err'));
-      } else {
-        if (result.data.session_id) sessionStorage.setItem(sessionKey, result.data.session_id);
-        const tools = (result.data.tool_calls || []).map(item => item.name).join('、');
-        if (tools) log.append(line('工具：' + tools, 'meta'));
-        log.append(render(result.data.reply || '（空回答）', result.data.blocked ? 'ai blocked' : 'ai'));
-      }
+      await stream(message, bubble);
     } catch (error) {
-      pending.remove();
-      log.append(line('出错：' + error.message, 'meta err'));
+      const hint = String(error.message).includes('not configured')
+        ? '（检查 config.yaml 的 assistant.api_key）' : '';
+      bubble.className = 'meta err';
+      bubble.textContent = '出错：' + error.message + hint;
     } finally {
       busy = false;
       send.disabled = false;
       log.scrollTop = log.scrollHeight;
+    }
+  };
+
+  // 逐帧读取 SSE：先按 delta 追加文本，结束时再按 Markdown 重排一次。
+  const stream = async (message, bubble) => {
+    const body = {message};
+    const session = sessionStorage.getItem(sessionKey);
+    if (session) body.session_id = session;
+    const response = await fetch('/api/v1/assistant/chat/stream', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Accept: 'text/event-stream'},
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) {
+      let detail = '请求失败（HTTP ' + response.status + '）';
+      try {
+        const data = await response.json();
+        detail = data.message || detail;
+      } catch (error) { /* 非 JSON 错误体按状态码提示 */ }
+      throw new Error(detail);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let text = '';
+    const handle = event => {
+      if (event.type === 'delta') {
+        text += event.text;
+        bubble.textContent = text;
+      } else if (event.type === 'tool') {
+        log.append(line('工具：' + event.name + (event.ok ? '' : '（失败）'), 'meta'));
+      } else if (event.type === 'replace') {
+        text = event.text;
+        bubble.textContent = text;
+      } else if (event.type === 'done') {
+        if (event.session_id) sessionStorage.setItem(sessionKey, event.session_id);
+        bubble.className = event.blocked ? 'ai blocked' : 'ai';
+        bubble.replaceChildren(...render(event.reply || text || '（空回答）').childNodes);
+      } else if (event.type === 'error') {
+        bubble.className = 'meta err';
+        bubble.textContent = '出错：' + event.message;
+      }
+      log.scrollTop = log.scrollHeight;
+    };
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      let split;
+      while ((split = buffer.indexOf('\n\n')) >= 0) {
+        const frame = buffer.slice(0, split).trim();
+        buffer = buffer.slice(split + 2);
+        if (!frame.startsWith('data:')) continue;
+        try {
+          handle(JSON.parse(frame.slice(5).trim()));
+        } catch (error) { /* 忽略无法解析的帧 */ }
+      }
     }
   };
 })();

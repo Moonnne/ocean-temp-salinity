@@ -17,6 +17,7 @@
 | GET | `/api/v1/field/block` | 一个块的小端 Float32 二进制数据 |
 | GET | `/api/v1/field/timeseries` | 原生格点的历史七天、基准日及分来源的未来七天预报 |
 | POST | `/api/v1/assistant/chat` | 自然语言回答、会话标识、模型名与本次工具调用记录 |
+| POST | `/api/v1/assistant/chat/stream` | 同一对话的流式版本，`text/event-stream` 逐帧推送 |
 
 `/docs`、`/redoc` 和 `/docs/oauth2-redirect` 均已关闭。服务另提供 `GET /api/gui`（温盐地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
 
@@ -405,6 +406,26 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
 ```
 
 `config.yaml` 中 `assistant.api_key` 为空，或上游接口不可达、拒绝请求时返回 HTTP 503 和业务码 `2001`；参数校验失败返回 HTTP 422 和业务码 `1001`。
+
+### 流式对话
+
+`POST /api/v1/assistant/chat/stream` 的请求体与 `/chat` 完全一致，响应为 `text/event-stream`，每帧形如 `data: {"type": ...}\n\n`。
+
+| `type` | 含义 |
+| --- | --- |
+| `delta` | 回答增量，`text` 为本次新增文本，按顺序拼接即完整回答 |
+| `tool` | 一次工具执行结束，含 `name`、`arguments`、`ok` |
+| `replace` | 用 `text` 整体替换已显示的内容，用于空回答或模型输出异常标记时的兜底 |
+| `done` | 结束帧，含 `reply`、`model`、`tool_calls` 与 `session_id`；越界拦截时 `blocked` 为 true |
+| `error` | 上游故障，`message` 可直接展示 |
+
+流式接口是 JSON 信封的例外：参数校验失败仍在建流之前返回 HTTP 422 与 `{code, message, data}`；`api_key` 为空返回 HTTP 503。客户端断开连接后生成随即停止，已产生的回答不再写入会话记忆。
+
+```bash
+curl.exe -sN http://127.0.0.1:7891/api/v1/assistant/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"message":"南海的水温怎么样"}'
+```
 
 ## 完整用例：同一位置的概览与原生盐度
 

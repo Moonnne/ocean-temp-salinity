@@ -38,12 +38,12 @@
 
 额外设置 `sync_forecasts: true` 后才会自动下载未来七天的预报。`history_lookback_days` 可设为 0–7。启用温盐联合模型的任一输出时，预测要求同层连续七天温盐数据。自动同步默认至少回查配置中温盐变量的前六天。只同步当天需设为 0 并关闭 `forecasting.backfill_model_history`。运行 `python -m server.datasets.sync --date YYYY-MM-DD` 可单独补一天。[API 文档](API.md)
 
-**本地预测。** 通过 `forecasting.models` 为各变量选择 `server/forecasting/models/releases/` 下的模型 ID，默认 `zlb-v2`。默认在地图数据、点位查询或上传请求结束 10 秒后进入调度。目录轮询不重置计时。CPU 繁忙时降速，可用内存不足时暂停。模型要求同一深度连续七天、UTC 时次和单位一致且有有效海格。共享部署可将 `forecasting.allowed_sources` 设为 `[copernicus]`。设置 `forecasting.enabled: false` 可关闭本地预测。[配置与回测](docs/内部预测服务与回测.md)
+**本地预测。** 通过 `forecasting.models` 为各变量选择 `server/forecasting/models/releases/` 下的模型 ID，默认 `zlb-v2`。默认在地图数据、点位查询或上传请求结束 10 秒后进入调度。目录轮询不重置计时。CPU 繁忙时降速，可用内存不足时暂停。模型要求同一深度连续七天、UTC 时次和单位一致且有有效海格。共享部署可将 `forecasting.allowed_sources` 设为 `[copernicus]`。设置 `forecasting.enabled: false` 可关闭本地预测。[项目技术方案](docs/ocean-temperature-salinity-platform-plan.md)
 
 **预报存储。** `data/forecasts/` 下按来源分为 `copernicusmarine/`（官方同步）、`algorithm/`（算法预测）和 `model/`（模型预测）。各来源沿用 `<温盐分类>/<方法>/<UTC批次日期>/` 目录。算法和模型将完整的 `.nc` 放入对应批次目录，可一次提交多日。服务按有效日归档。三类预报保留 UTC 前七天、当天及后七天，启动及每小时清理更早的已归档预报。
 
 源场和预报都按 `cmems_mod_glo_phy-<变量>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc` 命名，温盐变量使用 `zlib + shuffle` 一级无损压缩。算法和模型沿用源场的网格、深度、单位和缺测掩膜，更新数值及预测有效日。[预测日文件格式](API.md)
 
-**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，默认 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`。模型只能调用 `server/assistant/tools.py` 注册的四个只读工具读取已发布源场和预报，不能上传、同步、触发预测或修改配置。与温盐数据无关的请求（写代码、翻译、闲聊等）在调用模型前直接拦截并返回提示。会话历史保存在进程内存，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)。
+**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，默认 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`；`POST /api/v1/assistant/chat/stream` 提供逐字推送。模型只能调用 `server/assistant/tools.py` 注册的四个只读工具读取已发布源场和预报，不能上传、同步、触发预测或修改配置。与温盐数据无关的请求（写代码、翻译、闲聊等）在调用模型前直接拦截并返回提示。会话历史保存在进程内存，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)，分层与实现细节见[智能问答助手](docs/智能问答助手.md)。
 
 后端接口在 `server/api/`，数据处理在 `server/datasets/`，对话助手在 `server/assistant/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[协作规范](AGENT.md)。
