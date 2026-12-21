@@ -55,6 +55,12 @@ class DatabaseSettings(ConfigSection):
 
 class AssistantSettings(ConfigSection):
     api_key: SecretStr
+    base_url: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^https?://[^\s]+$")]
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    timeout_seconds: int = Field(strict=True, ge=5, le=300)
+    max_rounds: int = Field(strict=True, ge=1, le=8)
+    memory_messages: int = Field(strict=True, ge=0, le=40)
+    session_ttl_seconds: int = Field(strict=True, ge=60, le=86400)
 
 
 DepthMetres = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]

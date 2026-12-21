@@ -1,6 +1,6 @@
 # 海洋温盐平台 HTTP API · v1
 
-当前服务提供数据库检查、NetCDF 上传和全球温盐数据读取，共 10 个业务接口。上传使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
+当前服务提供数据库检查、NetCDF 上传、全球温盐数据读取和自然语言对话，共 11 个业务接口。上传和对话使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
 
 ## 接口索引
 
@@ -16,6 +16,7 @@
 | GET | `/api/v1/field` | 视野对应的采样档位与数值块下载清单 |
 | GET | `/api/v1/field/block` | 一个块的小端 Float32 二进制数据 |
 | GET | `/api/v1/field/timeseries` | 原生格点的历史七天、基准日及分来源的未来七天预报 |
+| POST | `/api/v1/assistant/chat` | 自然语言回答、会话标识、模型名与本次工具调用记录 |
 
 `/docs`、`/redoc` 和 `/docs/oauth2-redirect` 均已关闭。服务另提供 `GET /api/gui`（温盐地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
 
@@ -324,6 +325,83 @@ curl.exe "$api/datasets/global-salinity/metadata"
 ### GET /api/v1/field/block
 
 按清单中的 `url` 请求。客户端通过 `Accept-Encoding: gzip` 接受无损压缩，服务返回 `Content-Encoding: gzip`。省略该请求头或指定 `gzip;q=0` 时返回未压缩数据。两种响应均包含 `Vary: Accept-Encoding`。浏览器 `fetch().arrayBuffer()` 自动解压，命令行可用 `curl --compressed`。HTTP 200 解压后的正文为裸字节，无文件头，长度为 `width × height × 4`。局部输出格第 `r` 行、第 `c` 列的字节偏移为 `4 × (r × width + c)`。用小端 IEEE 754 Float32 解码，按行从北向南排列，NaN 代表缺测。压缩时不要使用传输层的 `Content-Length` 推断格点数。响应头为 `Cache-Control: private, max-age=31536000, immutable`，缓存应使用带版本、时次、深度与档位的完整 URL。
+
+## 自然语言对话
+
+`POST /api/v1/assistant/chat` 把问题交给 `assistant.model` 指定的模型，模型只能通过下列只读工具读取已发布数据。对话不写文件、不触发同步或预测，服务端仅在内存中保存最近的问答用于多轮衔接。
+
+### 请求
+
+| 字段 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- |
+| `message` | string | 是 | 本轮问题，去除首尾空白后 1 到 4000 字符 |
+| `session_id` | string | 否 | 会话标识，32 位小写十六进制。不传则新建会话，响应会返回新的 `session_id` |
+| `history` | array | 否 | 仅在服务端没有该会话记录时使用，最多 20 条。元素为 `{role, content}`，`role` 取 `user` 或 `assistant`，`content` 为 1 到 4000 字符 |
+
+请求体为 `application/json`，出现未声明字段时返回 HTTP 422。
+
+### 响应
+
+`data` 的结构如下。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `reply` | string | 模型的最终中文回答 |
+| `model` | string | 本次使用的模型名 |
+| `session_id` | string | 本次会话标识，后续请求带上它即可沿用上文 |
+| `tool_calls` | array | 按执行顺序记录 `{name, arguments, ok}`；`ok` 为 false 表示工具返回了错误，模型会据此改写回答 |
+| `usage` | object \| null | 上游返回的 token 用量，原样透出 |
+
+### 会话记忆
+
+同一 `session_id` 的连续提问会自动携带上文，客户端不必重复回传 `history`。记忆只存在当前进程内存：`assistant.memory_messages` 控制每个会话保留的消息条数（默认 20，设为 0 关闭记忆），`assistant.session_ttl_seconds` 控制空闲回收时间（默认 1800 秒）；进程最多保留 200 个会话，超出后淘汰最久未用的一个。重启服务或换 `session_id` 即开始新对话，历史不落库。
+
+```bash
+# 第一轮：返回 session_id，记下它
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"帮我看看南海的水温"}'
+
+# 第二轮：带上 session_id，直接说“换成下面一层”即可，不必重复位置和日期
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"9a1c2d3e4f5061728394a5b6c7d8e9f0","message":"换成下面一层，就看今天"}'
+```
+
+### 工具
+
+| 工具 | 参数 | 返回 |
+| --- | --- | --- |
+| `list_datasets` | 无 | 数据集 ID 与 NC 变量名 |
+| `dataset_metadata` | `dataset_id`，可选 `time`、`forecast_id` | 版本、单位、最近 20 个 UTC 时次、原生深度层、网格尺寸；预报批次附带来源与方法 |
+| `list_forecast_batches` | 可选 `dataset_id`、`provider`、`method`、`batch_date` | 最近 10 个有效批次的标识、来源、方法与有效时次 |
+| `point_timeseries` | `dataset_id`、`base_date`、`longitude`、`latitude`、`depth_m`，可选 `forecast_id` | 与 `/field/timeseries` 同结构，日期为 ISO 字符串；传入 `forecast_id` 时附带误差统计 |
+
+`depth_m` 必须取元数据列出的原生层实际米数。工具参数按白名单校验：未知参数、含路径字符的标识符和越界坐标直接拒绝。工具结果超过 6000 字符时截断，单轮最多执行 12 次工具调用（`assistant.max_rounds` 控制工具循环轮数），随后强制模型基于已有结果作答。
+
+```bash
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"2026-12-20 东经120度、北纬20度表层的温度和未来三天预报是多少？"}'
+```
+
+响应示例（`tool_calls` 与 `usage` 依实际调用而定）。
+
+```json
+{
+  "code": 0,
+  "message": "Success",
+  "data": {
+    "reply": "……",
+    "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "session_id": "9a1c2d3e4f5061728394a5b6c7d8e9f0",
+    "tool_calls": [{"name": "point_timeseries", "arguments": {"dataset_id": "global-temperature", "base_date": "2026-12-20", "longitude": 120.0, "latitude": 20.0, "depth_m": 0.494}, "ok": true}],
+    "usage": {"prompt_tokens": 1774, "completion_tokens": 330, "total_tokens": 2104}
+  }
+}
+```
+
+`config.yaml` 中 `assistant.api_key` 为空，或上游接口不可达、拒绝请求时返回 HTTP 503 和业务码 `2001`；参数校验失败返回 HTTP 422 和业务码 `1001`。
 
 ## 完整用例：同一位置的概览与原生盐度
 

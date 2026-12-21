@@ -21,8 +21,14 @@ database:
   user: ""
   password: ""
 
-assistant:
-  api_key: ""
+assistant:              # POST /api/v1/assistant/chat, read-only dataset tools
+  api_key: ""           # SiliconFlow key, empty disables the endpoint
+  base_url: "https://api.siliconflow.cn/v1"
+  model: "deepseek-ai/DeepSeek-V4.1-Flash"
+  timeout_seconds: 90   # deadline for one upstream call
+  max_rounds: 4         # tool-calling rounds before the forced final answer
+  memory_messages: 20   # turns kept per session in memory, 0 disables memory
+  session_ttl_seconds: 1800 # idle seconds before a session is forgotten
 
 forecasting:
   enabled: true         # local CPU only, independent of Copernicus downloads
