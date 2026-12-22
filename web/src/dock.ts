@@ -49,6 +49,7 @@ export function labels({times,split}:Sequence,index:number){
     return tick
   }
   el('marks').replaceChildren(...marks)
+  el('ruler').style.backgroundSize=100/Math.max(1,n-1)*stride/4+'% 100%'
   // A historical boundary must not be called "today".
   const today=times.findIndex(t=>t.slice(0,10)===utcDay())
   el('today').hidden=today<0
@@ -77,6 +78,8 @@ export function setTime(seq:Sequence,i:number,weight:number){
   const name=weight?(i+1===split?'源场 → 预报':'时间插值'):forecast?'预报':'源场'
   const range=input('timeline')
   select('date').value=times[i];range.value=String(i)
+  button('prev').disabled=i<=0
+  button('next').disabled=i>=times.length-1
   range.setAttribute('aria-valuetext',time.slice(0,16).replace('T',' ')+' UTC · '+name)
   el('dateText').textContent=time.slice(0,10)
   el('clock').textContent=time.slice(11,16)+' UTC'

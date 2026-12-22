@@ -3,27 +3,32 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#06141f">
+  <meta name="theme-color" content="#080c14">
   <link rel="icon" href="data:,">
   <title>海洋温盐场监测与预测</title>
 </head>
 <body class="boot">
   <main id="stage" aria-label="海洋温盐地图">
     <div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放，点击固定格点"></div>
-    <canvas id="gpu" hidden></canvas><canvas id="raster"></canvas><canvas id="overlay"></canvas>
+    <canvas id="gpu" hidden></canvas><canvas id="raster"></canvas><canvas id="curves"></canvas><canvas id="overlay"></canvas>
     <div id="pin" hidden></div>
   </main>
   <header class="glass">
-    <div class="brand"><h1>海洋温盐场监测与预测</h1><span id="demo" hidden>演示数据</span></div>
+    <div class="brand"><i data-icon="ocean"></i><h1>海洋温盐场监测与预测</h1><span id="demo" hidden>演示数据</span></div>
+    <label class="region select"><i data-icon="world"></i><select id="region" aria-label="海区快捷视角">
+      <option value="world">全球视野</option><option value="south">中国近海 · 南海</option>
+      <option value="kuroshio">西北太平洋 · 黑潮</option><option value="equator">赤道太平洋</option>
+      <option value="guinea">几内亚湾 · 大西洋</option><option value="gulf">北大西洋 · 湾流</option>
+      <option value="manual" disabled>自定义视野</option>
+    </select></label>
     <div class="tools">
-      <div id="dataset" class="segments" role="group" aria-label="数据集"></div>
-      <label class="depth"><i data-icon="depth"></i>深度
-        <span class="select"><select id="depth" aria-label="原生深度（米）"></select></span>
-      </label>
+      <label><input type="checkbox" id="contours" checked><i data-icon="waves"></i>等值线</label>
+      <label><input type="checkbox" id="names" checked><i data-icon="place"></i>地名</label>
+      <label><input type="checkbox" id="lines" checked><i data-icon="grid"></i>经纬网</label>
     </div>
     <div class="actions">
       <button id="manage" title="管理" aria-label="管理" aria-expanded="false" aria-controls="management"><i data-icon="gear"></i><span>管理</span></button>
-      <button id="present" title="演示模式 (F)" aria-label="演示模式" aria-pressed="false" disabled><i data-icon="screen"></i><span id="presentLabel">演示模式</span></button>
+      <button id="present" title="演示模式 (F)" aria-label="演示模式" aria-pressed="false" disabled><i data-icon="screen"></i><span id="presentLabel">演示 (F)</span></button>
     </div>
   </header>
   <div id="notice" role="status" class="glass" hidden></div>
@@ -37,18 +42,31 @@
     </div>
   </section>
   <div id="layers">
-    <button id="layerToggle" class="glass" aria-controls="options" aria-expanded="false"><i data-icon="layers"></i>图层<i data-icon="right"></i></button>
-    <aside id="options" class="glass" hidden>
-      <div class="panelTitle"><i data-icon="layers"></i>图层设置<button id="close" aria-label="收起图层设置"><i data-icon="close"></i></button></div>
-      <label>科学色表<span class="select"><select id="palette">
-        <option value="thermal">温度 · thermal</option><option value="haline">盐度 · haline</option><option value="gray">灰阶 · gray</option>
-      </select></span></label>
-      <div class="pair"><label>最小值<input id="low" type="number" step="any"></label><label>最大值<input id="high" type="number" step="any"></label></div>
-      <label>颜色分级<span class="select"><select id="steps"><option value="256">连续</option><option value="6">6 级</option><option value="12">12 级</option><option value="24">24 级</option></select></span></label>
-      <label>图层透明度<output id="percent" for="opacity">0%</output><input id="opacity" type="range" min="0" max="100" value="0"></label>
-      <label class="switch">显示经纬网<input id="lines" type="checkbox" checked></label>
+    <button id="layerToggle" class="glass" aria-controls="options" aria-expanded="true" hidden><i data-icon="layers"></i>图层<i data-icon="right"></i></button>
+    <aside id="options" class="glass">
+      <div class="panelTitle"><i data-icon="layers"></i>图层工作台<small>LAYER</small><button id="close" aria-label="收起图层设置"><i data-icon="minus"></i></button></div>
+      <div id="dataset" class="segments" role="group" aria-label="数据集"></div>
+      <button id="info" aria-label="图层详情" aria-controls="layerInfo" aria-expanded="false"><span id="metadata"></span><i data-icon="info"></i></button>
+      <div id="layerInfo" hidden></div>
+      <section id="legend" aria-label="色标">
+        <div class="legendTitle"><span id="variable"></span><span id="unit"></span></div>
+        <div id="ramp"></div><div id="ticks"></div>
+        <div class="pair"><label>下限<input id="low" type="number" step="any"></label><label>上限<input id="high" type="number" step="any"></label></div>
+      </section>
+      <div class="pair paletteRow">
+        <div>科学色表<button id="paletteButton" aria-expanded="false" aria-controls="palettes"></button>
+          <div id="palettes" hidden></div><select id="palette" aria-label="科学色表" hidden></select></div>
+        <label>颜色分级<span class="select"><select id="steps"><option value="256">连续</option><option value="6">6 级</option><option value="12">12 级</option><option value="24">24 级</option></select></span></label>
+      </div>
+      <label class="opacity">不透明度<output id="percent" for="opacity">100%</output><input id="opacity" type="range" min="0" max="100" value="100"></label>
+      <div class="segments" id="smoothing"><button id="smooth" aria-pressed="true"><i data-icon="waves"></i>平滑流场</button><button id="raw" aria-pressed="false"><i data-icon="grid"></i>原生格点</button></div>
     </aside>
   </div>
+  <section id="rail" class="glass" hidden>
+    <label>DEPTH <small>(m)</small><select id="depth" aria-label="原生深度（米）"></select></label>
+    <div id="depthTrack" role="slider" aria-orientation="vertical" aria-label="水深（米）" tabindex="0"></div>
+  </section>
+  <div id="micro" class="glass"><span id="scaleBar"></span><span id="position"></span><span id="sampling"></span><span id="blocks"></span></div>
   <div class="zoom glass">
     <button id="plus" aria-label="放大" title="放大"><i data-icon="plus"></i></button>
     <button id="minus" aria-label="缩小" title="缩小"><i data-icon="minus"></i></button>
@@ -90,9 +108,14 @@
   </aside>
   <aside id="point" class="glass" aria-label="格点分析" hidden>
     <div class="pointHeader"><i id="pointIcon"></i><h2 id="pointTitle"></h2>
+      <button id="csv" disabled><i data-icon="download"></i>导出 CSV</button>
       <button id="clear" title="清除选点 (Esc)" aria-label="清除选点"><i data-icon="close"></i></button>
     </div>
     <p id="pointInfo" role="status"></p>
+    <div class="segments" id="tabs"><button id="timeTab" aria-pressed="true">时间序列与预测</button><button id="profileTab" aria-pressed="false">垂向深度剖面</button></div>
+    <section id="profile" hidden><div class="sectionTitle"><h3 id="profileTitle"></h3><span id="profileDate"></span></div>
+      <p id="profileNote" role="status"></p><svg id="profilePlot" role="img" aria-label="深度剖面"></svg>
+    </section>
     <div id="pointBody" hidden>
       <div class="baseline">
         <div><strong id="pointValue"></strong><span id="pointUnit"></span></div>
@@ -125,21 +148,20 @@
     </div>
   </aside>
   <div id="tooltip" role="tooltip" hidden></div>
-  <section id="legend" class="glass" aria-label="色标">
-    <button class="legendTitle" id="info" aria-label="切换图层详情" aria-controls="layerInfo" aria-expanded="false"><span id="variable"></span><i data-icon="info"></i><span id="unit"></span></button>
-    <div id="ramp"></div><div id="ticks"></div>
-    <div id="layerInfo" hidden></div>
-  </section>
   <footer class="glass">
     <div id="transport">
+      <button id="prev" aria-label="上一帧" disabled><i data-icon="prev"></i></button>
       <button id="play" disabled aria-label="播放"><i data-icon="play"></i></button>
+      <button id="next" aria-label="下一帧" disabled><i data-icon="next"></i></button>
+      <button id="speed" aria-label="播放倍速">1×</button>
       <div id="timeInfo">
         <label class="current"><span id="dateText">—</span><i data-icon="down"></i><select id="date" aria-label="有效时间 UTC"></select></label>
         <div class="timeCaption"><span id="clock">UTC</span><span id="kind">源场</span></div>
       </div>
     </div>
     <section class="timeline" aria-label="时间轴">
-      <div id="track"><div id="past"></div><div id="future"></div><div id="marks"></div><span id="today" hidden>今天</span><span id="thumb"></span></div>
+      <div id="track"><div id="past"></div><div id="future"></div><div id="ruler"></div><div id="marks"></div><span id="today" hidden>今天</span><span id="thumb"></span></div>
+      <span id="timeTip" hidden></span>
       <input id="timeline" type="range" min="0" max="0" step="1" value="0" disabled aria-label="时间轴 UTC">
     </section>
     <div id="sources"><span>预报来源</span><div id="provider" class="segments" role="group" aria-label="预报来源"></div></div>

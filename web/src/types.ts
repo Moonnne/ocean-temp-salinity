@@ -19,7 +19,7 @@ export interface Manifest {
   factor:number; scale_factor:number; blocks:Block[]; aggregation:string; depth_m:number
 }
 export interface Tile extends Block {factor:number; values:Float32Array}
-export interface Frame {metadata:Meta; depthIndex:number; factor:number; preview:boolean; tiles:Map<string,Tile>;blockCount?:number;bytes?:number}
+export interface Frame {metadata:Meta; depthIndex:number; factor:number; preview:boolean; tiles:Map<string,Tile>;blockCount?:number;bytes?:number;ready?:number}
 export interface Scene {left:Frame; right?:Frame; weight:number}
 type Value = number|null
 export interface Series extends Dataset {

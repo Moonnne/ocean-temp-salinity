@@ -2,7 +2,11 @@ import thermal from './palettes/thermal.txt?raw'
 import haline from './palettes/haline.txt?raw'
 import gray from './palettes/gray.txt?raw'
 
-const tables=new Map(Object.entries({thermal,haline,gray}).map(([name,source])=>{
+import balance from './palettes/balance.txt?raw'
+import deep from './palettes/deep.txt?raw'
+import dense from './palettes/dense.txt?raw'
+
+export const tables=new Map(Object.entries({thermal,haline,balance,deep,dense,gray}).map(([name,source])=>{
   const colors=source.trim().split(/\r?\n/).map(row=>row.trim().split(/\s+/).map(x=>Math.round(Number(x)*255)))
   if(colors.length!==256||colors.some(row=>row.length!==3||!row.every(Number.isFinite)))throw Error('无效的色表 '+name)
   return [name,colors]

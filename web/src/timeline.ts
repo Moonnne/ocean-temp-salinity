@@ -19,6 +19,7 @@ export class Timeline {
   private animated=false
   playing=false
   loop=false
+  speed=1
   index=0
   depth=0
   dataset=''
@@ -103,7 +104,7 @@ export class Timeline {
       if(!autoplay||i===times.length-1){
         if(autoplay&&this.loop&&times.length>1){
           // Never interpolate across the boundary between the last and first frame.
-          const timer=setTimeout(()=>this.seek(0,true),1500)
+          const timer=setTimeout(()=>this.seek(0,true),1500/this.speed)
           signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
         }else if(autoplay&&left.preview)this.seek(i)
         else this.stop()
@@ -119,7 +120,7 @@ export class Timeline {
       let last=performance.now(),fraction=0
       const tick=(now:number)=>{
         if(signal.aborted)return
-        fraction+=Math.max(0,Math.min(now-last,100))/1500;last=now
+        fraction+=Math.max(0,Math.min(now-last,100))*this.speed/1500;last=now
         if(fraction>=1)segment(i+1,next).catch(failed)
         else{
           this.show({left,right,weight:reason?0:fraction},i,reason)

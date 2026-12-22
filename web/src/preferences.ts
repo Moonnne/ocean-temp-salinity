@@ -1,6 +1,7 @@
 import {demo} from './types'
 
 export interface Preferences {
+  smooth?:boolean;contours?:boolean;names?:boolean
   center?:number[];zoom?:number;world?:boolean;dataset?:string;time?:string;mode?:string;forecastId?:string;point?:number[];depth?:number
   colorDataset?:string;cmoceanPalette?:string;minimum?:number;maximum?:number;steps?:string;opacity?:string;lines?:boolean
 }

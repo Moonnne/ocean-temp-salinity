@@ -1,7 +1,5 @@
 // Only ?demo=1 enters this transport. All seed dates are relative to a frozen UTC day.
-import topology from 'world-atlas/land-50m.json'
-import {feature} from 'topojson-client'
-import type {Topology} from 'topojson-specification'
+import {land} from '../map/atlas'
 import {utcDay} from '../types'
 import type {Batch,Block,Dataset,Provider,Series} from '../types'
 
@@ -11,7 +9,7 @@ const list=<T>(n:number,fn:(i:number)=>T)=>Array.from({length:n},(_,i)=>fn(i))
 const datasets:Dataset[]=[{variable:'thetao',dataset_id:'global-temperature'},{variable:'so',dataset_id:'global-salinity'}]
 const methods={copernicus:'operational',algorithm:'damped_trend',model:'zlb-v1'}
 const providers=Object.keys(methods) as Provider[]
-const times=list(8,i=>instant(i-7)), depths=[.494025,186.125595,1245.291016]
+const times=list(8,i=>instant(i-7)), depths=[.494025,25.211407,75.0,186.125595,540.0,1245.291016]
 const batches=datasets.flatMap(ds=>[0,-3].flatMap(offset=>providers.map(provider=>{
   const forecast_id=ds.variable+'-'+provider+offset
   const times=list(7,i=>instant(i+offset+1))
@@ -20,45 +18,6 @@ const batches=datasets.flatMap(ds=>[0,-3].flatMap(offset=>providers.map(provider
 })))
 const W=4320,H=2041
 const xs=list(W+1,i=>(i-.5)/12-180), ys=list(H+1,i=>Math.min(90,90-(i-.5)/12))
-let mask:Uint8Array|undefined
-function land(){
-  if(mask)return mask
-  const canvas=document.createElement('canvas')
-  canvas.width=W;canvas.height=H
-  const ctx=canvas.getContext('2d')!
-  const atlas=topology as unknown as Topology
-  const geo=feature(atlas,atlas.objects.land)
-  const features=geo.type==='FeatureCollection'?geo.features:[geo]
-  ctx.setTransform(12,0,0,-12,2160.5,1080.5)
-  for(const f of features){
-    const g=f.geometry
-    const polys=g.type==='MultiPolygon'?g.coordinates:g.type==='Polygon'?[g.coordinates]:[]
-    for(const polygon of polys){
-      ctx.beginPath()
-      for(const ring of polygon){
-        // Unwrap the antimeridian before planar rasterization, then clip both
-        // copies to the canvas. Otherwise Chukotka draws a stripe across Asia.
-        let last=ring[0][0],min=last,max=last
-        const points=ring.map(([lng,lat])=>{
-          const x=lng+360*Math.round((last-lng)/360)
-          last=x;min=Math.min(min,x);max=Math.max(max,x)
-          return [x,lat]
-        })
-        if(Math.abs(last-points[0][0])>180)points.push([last,-90],[points[0][0],-90])
-        for(let shift=Math.ceil((-180-max)/360);shift<=Math.floor((180-min)/360);shift++){
-          points.forEach(([x,y],i)=>i?ctx.lineTo(x+360*shift,y):ctx.moveTo(x+360*shift,y))
-          ctx.closePath()
-        }
-      }
-      ctx.fill('evenodd')
-    }
-  }
-  const pixels=ctx.getImageData(0,0,W,H).data
-  mask=new Uint8Array(W*H)
-  for(let i=0;i<mask.length;i++)mask[i]=pixels[4*i+3]>127?1:0
-  return mask
-}
-
 // Deterministic warped waves, with phase shared across days and spatial scales.
 const {sin,cos,exp,abs}=Math
 function field(x:number,y:number,d:number,depth:number,salt:boolean,provider?:Provider){
@@ -69,14 +28,48 @@ function field(x:number,y:number,d:number,depth:number,salt:boolean,provider?:Pr
     +.25*cos(4.3*warp+lon*127+3*sin(curl)-phase*2)+.12*sin(10*warp+lon*239+phase)
   const gyre=sin(lon*3+warp*.09)+.65*cos(lon*7-warp*.14+phase*.5)
   const bias=provider?({copernicus:.25,model:.1,algorithm:.46}[provider])*sin(phase*2+lon+providers.indexOf(provider)):0
-  const mix=depth===0?1:depth===1?.57:.13
+  // Local, moving eddy pairs distort the boundary current fronts.
+  const bell=(v:number)=>exp(-v*v)
+  const pacific=x>105&&x<180&&y>5&&y<52,atlantic=x> -85&&x< -25&&y>20&&y<58
+  let front=0,eddy=0
+  if(pacific||atlantic||(x> -25&&x<15&&y> -12&&y<14)){
+    const u=pacific?x-123:atlantic?x+80:x+10
+    const jet=pacific?26+11*Math.tanh(u/13):atlantic?30+12*Math.tanh(u/19):3-u*.15
+    const a=u+phase*.36,b=y-jet
+    // Overlap vortices with smoothly decaying influence at their boundaries.
+    let along=a,cross=b,shear=0
+    const cell=Math.floor(a/7)
+    for(let j=cell-1;j<=cell+1;j++){
+      const center=j*7+3.5,dx=a-center,dy=b-2.5*sin(.9*center)
+      const size=1.95+.44*cos(.55*center)
+      const radius=(dx*dx+dy*dy)/(size*size)
+      const swirl=exp(-radius*.58)*(5.7+.6*sin(center*2.1+phase))
+      const s=sin(swirl),c=cos(swirl)-1
+      along+=dx*c-dy*s;cross+=dx*s+dy*c
+      shear+=2.1*cos(center*.44)*exp(-radius)
+    }
+    cross+=1.3*sin(along*.88+phase*.32)+.45*sin(along*2)
+    front=bell((u-17)/20)*bell(b/8)*(2.1-4.9*Math.tanh(cross/1.35))
+    eddy=shear+.62*sin(3*cross+1.8*along)*bell(b/6)+.38*cos(2*cross+3*along+phase)
+    const fade=Math.min(1,pacific?(x-105)/6:atlantic?(x+85)/6:(x+25)/7,pacific?(180-x)/6:atlantic?(-25-x)/6:(15-x)/6,
+      pacific?(y-5)/6:atlantic?(y-20)/6:(y+12)/6,pacific?(52-y)/6:atlantic?(58-y)/6:(14-y)/6)
+    front*=fade;eddy*=fade
+  }
+  const cold=4.8*bell((y+1.2+sin(lon*13+phase*.3))/3.3)*bell((x+102)/35)
+  const mix=[1,.93,.76,.48,.2,.07][depth]
   if(salt){
-    const belts=2.5*exp(-(((abs(warp)-25)/14)**2))-1.15*exp(-((warp/8)**2))-2.7*exp(-(((abs(warp)-75)/18)**2))
-    return 34.55+mix*(belts+.68*gyre+.22*streak+bias*.42)
+    const belts=2.5*bell((abs(warp)-25)/14)-1.15*bell(warp/8)-2.7*bell((abs(warp)-75)/18)
+    return 34.7+mix*(belts+.68*gyre+.2*streak+bias*.42+.15*front+.22*eddy)+[0,.08,.28,-.18,-.48,-.08][depth]
   }
   const warm=Math.max(0,cos(Math.min(1,abs(warp)/78)*Math.PI/2))**1.65
-  const temp=-1.1+30.3*warm+1.55*gyre+streak*(.52+.42*warm)+bias
-  return Math.max(-1.9,depth===0?temp:depth===1?temp*.65-.45:1.4+warm*2.4+mix*(gyre+streak))
+  const temp=-1.1+30.3*warm+1.55*gyre+streak*(.52+.42*warm)+bias+front+eddy-cold
+  return Math.max(-1.9,mix*temp+(1-mix)*(1.6+warm*.7))
+}
+
+export function demoProfile(x:number,y:number,time:string,salt:boolean,provider?:Provider){
+  const d=(Date.parse(time)-origin)/86400000
+  const c=(Math.round((x+180)*12)+W)%W,r=Math.round((90-y)*12)
+  return depths.map((_,i)=>r<0||r>=H||land()[r*W+c]?null:Math.fround(field(c/12-180,90-r/12,d,i,salt,provider)))
 }
 
 const weights=ys.slice(0,-1).map((v,i)=>sin(v*Math.PI/180)-sin(ys[i+1]*Math.PI/180))

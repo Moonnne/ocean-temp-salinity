@@ -48,6 +48,7 @@ export class TileLoader {
     function distance({bbox:[w,s,e,n]}:Block){return Math.hypot(Math.max(w-cx,0,cx-e),Math.max(s-cy,0,cy-n))}
     const missing=blocks.filter(b=>!frame.tiles.has(key(b))).sort((a,b)=>distance(a)-distance(b))
     let cursor=0,ready=blocks.length-missing.length
+    frame.ready=ready
     progress?.(frame)
     frameProgress?.(ready,blocks.length)
     async function worker(){
@@ -56,6 +57,7 @@ export class TileLoader {
         signal.throwIfAborted()
         frame.tiles.set(key(b),decodeBlock(b,data,factor))
         frame.bytes=(frame.bytes??0)+data.byteLength
+        frame.ready=ready+1
         progress?.(frame)
         frameProgress?.(++ready,blocks.length)
       }

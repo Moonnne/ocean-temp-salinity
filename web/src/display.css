@@ -16,7 +16,7 @@ body:has(#cover[open]:not(.leaving))>:not(#stage,#cover){visibility:hidden}
   border-radius:var(--pill);padding:12px 24px;text-decoration:none;
 }
 #coverTitle:after{content:"";display:block;width:48px;height:1px;margin:16px auto 0;background:var(--accent);box-shadow:var(--accent-glow)}
-#enter{margin-top:70px;letter-spacing:.18em;height:48px;font-size:16px;padding:0 46px 0 52px;color:var(--accent);background:#103f49a6;border:1px solid #3ee0d08c}
+#enter{margin-top:70px;letter-spacing:.18em;height:48px;font-size:16px;padding:0 46px 0 52px;color:var(--accent);background:#143357a6;border:1px solid #38bdf88c}
 #enter:focus:not(:focus-visible),#enter:focus-visible{outline:none}
 #enter:hover,#enter:focus-visible:hover,.emptyActions button:hover{background:var(--accent);color:var(--abyss-950);box-shadow:var(--accent-glow)}
 #enter svg,.emptyActions svg{width:16px}
@@ -32,7 +32,7 @@ progress:indeterminate{background:linear-gradient(90deg,transparent,var(--accent
 @keyframes sweep{from{background-position:-20% center}to{background-position:120% center}}
 #empty,.boot #busy{
   position:fixed;display:grid;place-items:center;inset:0;max-width:none;transform:none;border-radius:0;
-  background:radial-gradient(ellipse at 50% -20%,#11506a99,transparent 68%),linear-gradient(160deg,#081f32,#030b14);
+  background:radial-gradient(ellipse at 50% -20%,#20417b99,transparent 68%),linear-gradient(160deg,#081f32,#030b14);
   overflow:hidden;animation:none
 }
 .boot #busy{z-index:5;pointer-events:auto}
@@ -40,13 +40,13 @@ progress:indeterminate{background:linear-gradient(90deg,transparent,var(--accent
 .boot progress{margin-top:24px}
 #empty:before,.boot #busy:before{
   content:"";position:absolute;inset:0;
-  background:radial-gradient(ellipse at 50% 42%,#167c9329,transparent 42%);
+  background:radial-gradient(ellipse at 50% 42%,#1867a929,transparent 42%);
 }
 #empty{z-index:1}
 .emptyContent{position:relative;text-align:center;margin-bottom:4vh;padding:16px}
 .emptyMark{width:86px;height:86px;margin:0 auto 32px;display:grid;place-items:center;color:var(--accent);
-  border-radius:50%;background:#3ee0d00c;border:1px solid #3ee0d047;
-  box-shadow:0 0 0 12px #3ee0d008,0 0 0 13px #3ee0d011,0 0 80px #3ee0d019}
+  border-radius:50%;background:#38bdf80c;border:1px solid #38bdf847;
+  box-shadow:0 0 0 12px #38bdf808,0 0 0 13px #38bdf811,0 0 80px #38bdf819}
 .emptyMark svg{width:36px;height:36px;stroke-width:1.3}
 .emptyContent h2{font-size:var(--xl);font-weight:500;margin:0 0 12px;letter-spacing:.08em}
 .emptyContent p{color:var(--text-2)}
@@ -55,12 +55,12 @@ progress:indeterminate{background:linear-gradient(90deg,transparent,var(--accent
 .emptyActions a{border:var(--stroke);color:var(--text-1);background:#abd7f009}
 .emptyActions a:hover{background:#abd7f016}
 .noData header{z-index:2}
-.noData .tools,.noData #present,.noData #layers,.noData .zoom,.noData #legend,.noData footer{display:none}
+.noData .tools,.noData .region,.noData #micro,.noData #present,.noData #layers,.noData .zoom,.noData #legend,.noData footer{display:none}
 .noData .actions{grid-column:3}
 #notice{z-index:6;background-color:#051624e8}
 .presentation #layers,.presentation .zoom{display:none}
-.presentation #present{border-color:#3ee0d055;color:var(--accent)}
-.presentation #point{width:min(480px,96vw)}
+.presentation #present{border-color:#38bdf855;color:var(--accent)}
+.presentation body{--drawer:480px}
 .presentation #point{--space:9px;--half:6px;--card:8px;--plot-height:min(290px,27vh)}
 .presentation #timeInfo{min-width:196px}
 .presentation #sources{padding-left:18px;gap:12px}
@@ -72,7 +72,7 @@ progress:indeterminate{background:linear-gradient(90deg,transparent,var(--accent
   .presentation .segments button{padding:0 12px}
   .presentation .tools{gap:4px}
   .presentation h1{font-size:var(--md)}
-  .presentation .depth{padding-left:6px}
+
 }
 @media(max-width:980px){
   #present{display:flex;padding:6px}
@@ -80,8 +80,8 @@ progress:indeterminate{background:linear-gradient(90deg,transparent,var(--accent
   .brand{gap:8px}
   #demo{padding-inline:6px}
   h1{font-size:var(--md)}
-  .depth>i,.segments button i{display:none}
-  .tools{gap:8px}.depth{padding-left:8px}
+  .segments button i{display:none}
+  .tools{gap:4px}
 }
 @media(max-width:760px){
   .brand{padding-right:38px}

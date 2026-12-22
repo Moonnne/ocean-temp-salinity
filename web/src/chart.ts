@@ -61,7 +61,7 @@ export function drawChart(data:Series){
   }
   const label=(x:number,y:number,text:string,anchor='middle',color='var(--text-2)')=>
     shape('text',{x,y,'text-anchor':anchor,fill:color,stroke:'none'},svg,text)
-  shape('rect',{x:x(base),y:top,width:right-x(base),height:bottom-top,fill:'#4cc9f00c',stroke:'none'})
+  shape('rect',{x:x(base),y:top,width:right-x(base),height:bottom-top,fill:'#38bdf80c',stroke:'none'})
   for(let i=0;i<=4;i++){
     const v=min+(max-min)*i/4
     shape('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'var(--line)','stroke-width':1})
@@ -75,7 +75,7 @@ export function drawChart(data:Series){
   const guide=shape('g',{})
   const dismiss=()=>{guide.replaceChildren();tip.hidden=true}
   for(const line of lines){
-    const group=shape('g',{stroke:line.color,'stroke-width':line.model?3:2,fill:'none'})
+    const group=shape('g',{stroke:line.color,'stroke-width':line.model?2.5:2,fill:'none'})
     if(line.model)group.classList.add('aiCurve')
     let path='',connected=false
     line.values.forEach((v,i)=>{

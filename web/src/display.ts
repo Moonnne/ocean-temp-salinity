@@ -26,14 +26,11 @@ export function status(message:string,ready?:number,total?:number){
 }
 export function cover(){
   const dialog=el<HTMLDialogElement>('cover')
-  let seen=false
-  try{seen=sessionStorage.getItem('oceanIntro')==='1'}catch{/* local file storage may be unavailable */}
-  if(seen&&new URLSearchParams(location.search).get('cover')!=='1')return
+  if(new URLSearchParams(location.search).get('cover')!=='1')return
   dialog.showModal()
   const dismiss=()=>{
     if(dialog.classList.contains('leaving'))return
     dialog.classList.add('leaving')
-    try{sessionStorage.setItem('oceanIntro','1')}catch{/* private browsing */}
     setTimeout(()=>{dialog.close();window.removeEventListener('keydown',key,true)},320)
   }
   function key(e:KeyboardEvent){
@@ -52,7 +49,7 @@ export function presentation(onChange:(active:boolean)=>void,closeOverlays:()=>v
     document.documentElement.classList.toggle('presentation',active)
     btn.ariaPressed=String(active)
     btn.title=active?'退出演示 (F / Esc)':'演示模式 (F)'
-    el('presentLabel').textContent=active?'退出演示':'演示模式'
+    el('presentLabel').textContent=active?'退出演示':'演示 (F)'
     onChange(active)
   }
   function exit(){

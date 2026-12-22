@@ -1,9 +1,9 @@
 #point{
-  top:76px;right:var(--gutter);width:min(440px,calc(100vw - 2 * var(--gutter)));
-  padding:22px;max-height:calc(100dvh - var(--dock) - 124px);overflow:auto;scrollbar-width:thin;
-  background:linear-gradient(155deg,rgba(12,40,57,.95),rgba(4,18,31,.97));
-  border-color:rgba(145,221,240,.25);animation:drawer var(--motion);z-index:3;
-  --space:15px;--half:10px;--card:11px;--plot-height:292px;
+  top:64px;right:var(--gutter);width:min(var(--drawer),calc(100vw - 2 * var(--gutter)));
+  padding:22px;max-height:calc(100dvh - var(--dock) - 82px);overflow:auto;scrollbar-width:thin;
+  background:linear-gradient(155deg,rgba(23,34,54,.96),rgba(13,20,35,.97));
+  border-color:rgba(148,163,184,.28);animation:drawer var(--motion);z-index:3;
+  --space:12px;--half:8px;--card:9px;--plot-height:292px;
 }
 @keyframes drawer{from{opacity:0;transform:translateX(50px)}}
 #point:not([hidden])~#legend{display:none}
@@ -24,8 +24,8 @@
 #series{position:relative;margin:var(--half) 0}
 #plot{width:100%;height:var(--plot-height);font:500 var(--sm) var(--number);cursor:crosshair;touch-action:pan-y}
 #plot:focus-visible{outline:1px solid var(--accent)}
-.aiCurve{filter:drop-shadow(0 0 4px #ff5fa26b)}
-#tooltip{position:fixed;pointer-events:none;z-index:5;font-size:var(--sm);background:#06141ff7;border:1px solid #7cc9dd52;border-radius:var(--control);padding:10px 12px;min-width:168px;max-width:min(95vw,320px)}
+.aiCurve{filter:drop-shadow(0 0 4px #f472b66b)}
+#tooltip{position:fixed;pointer-events:none;z-index:5;font-size:var(--sm);background:#0d1423f7;border:1px solid #7cc9dd52;border-radius:var(--control);padding:10px 12px;min-width:168px;max-width:min(95vw,320px)}
 #tooltip strong{font-weight:500;display:block;color:var(--text-2);margin-bottom:6px}
 #tooltip div{display:flex;align-items:center;gap:6px;line-height:1.65}
 #tooltip b{margin-left:auto;padding-left:6px;font-weight:600;color:var(--curve)}
@@ -45,7 +45,7 @@
 #daily summary{color:var(--text-2)}
 #point table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 #point td,#point th{padding:4px;border-top:var(--stroke)}
-#point th{font-weight:500;color:var(--text-2);background:#06141f80}
+#point th{font-weight:500;color:var(--text-2);background:#0d142380}
 #point tr>:first-child{text-align:left}
 #point .baseDay{color:var(--accent)}
 #errors td span{color:var(--warn);padding:1px 6px;background:#ffb54714;border-radius:4px}
@@ -55,3 +55,12 @@
   #point{top:112px;max-height:calc(100dvh - var(--dock) - 140px);padding:16px}
   #keys{column-gap:4px}
 }
+#point{font-size:var(--sm)}
+#point p{margin-top:5px}
+#csv{margin-left:auto;color:var(--accent);font-size:13px;gap:4px;padding:5px 8px}
+#csv:disabled{opacity:.45}
+#clear{margin-left:6px}
+#tabs{margin-top:12px}
+#profilePlot{width:100%;height:clamp(300px,53vh,550px);font:500 14px var(--number)}
+#profileNote{font-size:var(--sm)}
+@media(max-height:850px){#tabs{margin-top:6px}#tabs button{height:26px}#profilePlot{height:46vh}}
