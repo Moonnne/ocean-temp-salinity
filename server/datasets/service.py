@@ -268,7 +268,9 @@ def open_field(path):
         yield ds
 
 
-@lru_cache(maxsize=32)
+# Two variables × (15 source days + 3 methods × 15 forecast days), plus headroom.
+# Cache only validated grid descriptors, never file handles or field values.
+@lru_cache(maxsize=128)
 def prepare(path, version, dataset_id=None):
     with open_field(path) as ds:
         variable = FIELD_TYPES[dataset_id or path.parent.name].variable
