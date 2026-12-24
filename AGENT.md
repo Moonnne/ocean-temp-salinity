@@ -50,10 +50,10 @@ ocean-temp-salinity/
 │   │   ├── repository.py           # 可选 PostgreSQL 日文件索引 SQL
 │   │   ├── import_raw.py           # 本地 NC 导入命令
 │   │   ├── preprocess.py           # 按日拆分、同日补层与发布
-│   │   ├── forecast_storage.py     # 预报分类目录与批次定位
-│   │   ├── forecast_catalog.py     # 已发布预报的目录、批次标识、版本与有效日清理
+│   │   ├── forecast_storage.py     # 预报分类目录与序列定位
+│   │   ├── forecast_catalog.py     # 已发布预报的目录、序列标识、版本与有效日清理
 │   │   ├── sync.py                 # Copernicus 源场和官方预报同步
-│   │   ├── timeseries.py           # 逐日原生格点、多来源预报和同批次误差统计
+│   │   ├── timeseries.py           # 逐日原生格点、多来源预报和同序列误差统计
 │   │   └── register.py             # 本地预处理命令、可选的已发布日文件索引
 │   ├── analysis/
 │   │   ├── service.py              # 规划：分析流程
@@ -62,7 +62,7 @@ ocean-temp-salinity/
 │   │   ├── __init__.py
 │   │   ├── service.py              # 轮转、单次工作预算与失败重试
 │   │   ├── load.py                 # 主机负载采样与预测线程让步
-│   │   ├── repository.py           # 已发布日文件与批次缺层检查
+│   │   ├── repository.py           # 已发布日文件与序列缺层检查
 │   │   ├── contract.py             # 原生网格历史与内部算法约定
 │   │   ├── publish.py              # 分带计算、临时文件与发布
 │   │   ├── evaluation.py           # 离线面积加权误差
@@ -85,7 +85,7 @@ ocean-temp-salinity/
 │   └── src/
 │       ├── main.ts                 # 页面入口和交互
 │       ├── map/                    # 数值块调度和地图渲染
-│       ├── demo/                   # 浏览器内演示数据
+│       ├── logo.svg                # 顶栏与浏览器标签页共用图标
 │       ├── palettes/               # 本地科学色表
 │       └── api.ts                  # 客户端统一设置 API 基址
 ├── trainer/                        # 独立训练机，服务不安装 PyTorch
@@ -106,11 +106,11 @@ ocean-temp-salinity/
 │   ├── assistant/
 │   └── integration/
 └── data/
-    ├── downloading/                # 上传、同步和模型批次各自独立的暂存文件
+    ├── downloading/                # 上传、同步和模型序列各自独立的暂存文件
     ├── raw/                        # 按温度、盐度分类的外部原件
     ├── source/                     # 通过全球网格校验、按 UTC 日发布的 NC
     ├── derived/                    # 旧版概览目录，在线读取不再依赖
-    └── forecasts/                  # 每个分类下按 <方法>/<UTC批次日期>/ 存放日文件
+    └── forecasts/                  # 每个分类下按 <方法>/ 存放日文件
         ├── copernicusmarine/       # 官方预报，方法为 operational
         │   ├── global-temperature/
         │   └── global-salinity/
@@ -136,16 +136,16 @@ ocean-temp-salinity/
 - **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
 - 新增同一全球网格上的标量数据时，在 `server/datasets/field_types/` 定义数据集 ID、NC 变量名与支持的物理单位，并在该包的 `__init__.py` 注册。显示名称和默认色标范围由前端维护。
-- **数据访问与算法**按职责放置。有元数据读写时，在所属模块的 `repository.py` 中组织 SQL，复用 `server/db.py` 的连接逻辑。预测算法接收带坐标的温盐数据及预测时效，返回预测结果；读取输入文件和登记批次由预测 Service 负责。
-- **内部预测**由 `server/workers.py` 在空闲时调用 `ForecastService.run_once`。新增算法在 `server/forecasting/algorithms/` 单独实现并显式注册，配置仅引用注册名。禁止新增算法 HTTP 路由、启动时训练或在请求路径触发预测。只读取已发布源场，不从 raw、预测结果或未来日期取训练值。发布走公共预处理。见[预测服务说明](docs/内部预测服务与回测.md)。
+- **数据访问与算法**按职责放置。有元数据读写时，在所属模块的 `repository.py` 中组织 SQL，复用 `server/db.py` 的连接逻辑。预测算法接收带坐标的温盐数据及预测时效，返回预测结果；读取输入文件和登记序列由预测 Service 负责。
+- **内部预测**由 `server/workers.py` 在空闲时调用 `ForecastService.run_once`。新增算法在 `server/forecasting/algorithms/` 单独实现并显式注册，配置仅引用注册名。禁止新增算法 HTTP 路由、启动时训练或在请求路径触发预测。只读取已发布源场，不从 raw、预测结果或未来日期取训练值。发布走公共预处理。见[预测服务说明](API.md)。
 - **预报地图**复用元数据、清单与分块接口，携带 `/api/v1/forecasts` 返回的 `forecast_id`。按 UTC 有效日保留前七天、当天及后七天。清理范围只包括已归档的过期预报。
-- **预测文件**由预处理按有效日输出为 `.nc`，与 `source` 共用日文件名和 zlib 一级加 shuffle 的无损编码。算法和模型将完整 NetCDF 交付到对应的批次目录，沿用源场的变量、坐标、数据类型、单位与缺测掩膜，只更新预测值、有效日期和批次属性。[预测日文件格式](API.md)
+- **预测文件**由预处理按有效日输出为 `.nc`，与 `source` 共用日文件名和 zlib 一级加 shuffle 的无损编码。算法和模型将完整 NetCDF 交付到对应的方法目录，沿用源场的变量、坐标、数据类型、单位与缺测掩膜，只更新预测值、有效日期和序列属性。[预测日文件格式](API.md)
 
 例如，新增区域均值功能时，请求参数校验放在 `server/api/analysis.py`，统计逻辑放在 `server/analysis/`。侧栏请求同一统计量时，直接复用分析 Service。变更接口时，用同一个样本核对 API 响应中的单位、实际深度及缺测值与源数据一致。
 
 ## 依赖与配置
 
-本地模型按 `forecasting.models` 指定的发布 ID 调度。目录名、清单和 ONNX 元数据中的 ID 必须一致。业务代码、前端和训练机禁止硬编码模型品牌、版本前缀或固定发布路径。当前推理实现 使用连续七天同一 UTC 时次、同层的温度和盐度联合预测随后七天。34 个通道顺序为目标变量的 20 个基础特征、另一变量的七天标准化值和七天有效掩码。支持约 0.49、186.13、1245.29 米。缺日或缺层时跳过该层，保留独立的算法结果。经度循环拼接，重叠块边缘加权融合，盐度下限为零。服务只安装 ONNX Runtime，禁止从用户上传路径加载模型。部署新权重时使用新版本名，随两个 ONNX 文件提交 `manifest.json` 并核对 SHA-256，防止混用旧批次。训练、选模和测试使用独立日期区间，核验日文件签名。空层判断复用 `service.wet_layer`，只发布有有效海格的层。不得绕开 `forecasting.allowed_sources` 或 `upload.reserve_mib`。
+本地模型按 `forecasting.models` 指定的发布 ID 调度。目录名、清单和 ONNX 元数据中的 ID 必须一致。业务代码、前端和训练机禁止硬编码模型品牌、版本前缀或固定发布路径。当前推理实现 使用连续七天同一 UTC 时次、同层的温度和盐度联合预测随后七天。34 个通道顺序为目标变量的 20 个基础特征、另一变量的七天标准化值和七天有效掩码。支持约 0.49、186.13、1245.29 米。缺日或缺层时跳过该层，保留独立的算法结果。经度循环拼接，重叠块边缘加权融合，盐度下限为零。服务只安装 ONNX Runtime，禁止从用户上传路径加载模型。部署新权重时使用新版本名，随两个 ONNX 文件提交 `manifest.json` 并核对 SHA-256，防止混用旧序列。训练、选模和测试使用独立日期区间，核验日文件签名。空层判断复用 `service.wet_layer`，只发布有有效海格的层。不得绕开 `forecasting.allowed_sources` 或 `upload.reserve_mib`。
 
 - 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
 - 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。
