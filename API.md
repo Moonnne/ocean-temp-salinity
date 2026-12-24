@@ -17,7 +17,13 @@
 | GET | `/api/v1/field/block` | 一个块的小端 Float32 二进制数据 |
 | GET | `/api/v1/field/timeseries` | 原生格点前后各七天及基准日的源场和分来源预报 |
 
-`/docs`、`/redoc` 和 `/docs/oauth2-redirect` 均已关闭。服务另提供 `GET /api/gui`（温盐地图 HTML 页面）和 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/api/v1/health`。
+`/docs`、`/redoc` 和 `/docs/oauth2-redirect` 均已关闭。服务另提供 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/dashboard`。
+
+### 地图页面
+
+`GET /dashboard` 和 `GET /dashboard/` 返回编译后的 HTML，支持 HEAD。脚本启动期间返回可自动刷新的 HTTP 503 准备页，构建成功后返回 HTTP 200。缺少构建产物或构建失败时返回 HTTP 503，请检查服务终端输出。
+
+`/dashboard/assets/`、`/dashboard/osm/` 和 `/dashboard/countries-10m.json.gz` 提供本地静态资源。页面和静态文件不采用业务 JSON 封装，不列入 OpenAPI。温盐数据请求仍使用 `/api/v1`。
 
 ## 响应约定
 
@@ -111,7 +117,7 @@ readForecast().then(console.log).catch(console.error);
 
 ## 点位时间序列
 
-**地图测试入口**：在 `/api/gui` 单击地图选点。悬停显示当前地图采样值；选点查询独立使用原生 1×1 格、所选 UTC 日期和实际层深。源场和预报各自成线，基准日也分别保留两者的数值，预报按来源和方法标识。缺测处断线；没有预测序列时显示空状态。再次点击可换点，“清除选点”关闭时间序列。
+**地图测试入口**：在 [地图页面](web/README.md) 的 `/dashboard` 入口单击地图选点。悬停显示当前地图采样值；选点查询独立使用原生 1×1 格、所选 UTC 日期和实际层深。源场和预报各自成线，基准日也分别保留两者的数值，预报按来源和方法标识。缺测处断线；没有预测序列时显示空状态。再次点击可换点，“清除选点”关闭时间序列。
 
 `GET /api/v1/field/timeseries` 需要五个参数，包括`dataset_id`、UTC 日期 `base_date`（YYYY-MM-DD）、`longitude`（−180～180）、`latitude`（−90～90，且在产品覆盖区内）、`depth_m`（从日元数据选择实际层深，匹配容差 0.0001 m）。即使地图显示 3×3 概览，响应也取点击位置所属的原生格。示例中的深度为表层实际深度。
 

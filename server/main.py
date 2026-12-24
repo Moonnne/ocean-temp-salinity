@@ -1,17 +1,18 @@
 """FastAPI application entry point."""
 
-from pathlib import Path
+import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from time import monotonic
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 
 from server.api.errors import register_error_handlers
 from server.api.router import API_PREFIX, router
 from server.config import ConfigError, startup_settings
+from server.dashboard import DashboardServer, router as dashboard_router
 from server.datasets import service
 from server.datasets.cache import BlockCache
 from server.workers import background_tasks
@@ -44,8 +45,8 @@ app.state.last_request = monotonic()
 
 
 class RequestActivity:
-    # In particular, the GUI polls /forecasts even when nobody is using the map.
-    lightweight = frozenset(("/", "/api/gui", f"{API_PREFIX}/health", f"{API_PREFIX}/forecasts",
+    # Dashboard assets and directory polling do not compete for NetCDF readers.
+    lightweight = frozenset(("/", f"{API_PREFIX}/health", f"{API_PREFIX}/forecasts",
                              f"{API_PREFIX}/datasets", f"{API_PREFIX}/datasets/types",
                              f"{API_PREFIX}/openapi.json"))
 
@@ -58,7 +59,7 @@ class RequestActivity:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path = scope["path"]
-        lightweight = path in self.lightweight
+        lightweight = path in self.lightweight or path == "/dashboard" or path.startswith("/dashboard/")
         if path in self.metadata_paths:
             # The compact directory probe has no selected date or forecast.
             lightweight = scope.get("query_string") == b"include_grid=false"
@@ -78,19 +79,18 @@ class RequestActivity:
 app.add_middleware(RequestActivity)
 register_error_handlers(app)
 app.include_router(router)
-
-
-@app.get("/api/gui", include_in_schema=False)
-def field_map() -> FileResponse:
-    return FileResponse(Path(__file__).resolve().parents[1] / "web/field-map.html")
+app.include_router(dashboard_router)
 
 
 @app.get("/", include_in_schema=False)
 def homepage(request: Request) -> RedirectResponse:
-    return RedirectResponse(request.url_for("health").path)
+    return RedirectResponse(request.url_for("dashboard").path)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--build-dashboard", action="store_true", help="Build the Vite dashboard after binding")
+    options = parser.parse_args()
     try:
         app.state.boot_settings = startup_settings()
     except ConfigError as exc:
@@ -101,4 +101,9 @@ if __name__ == "__main__":
     loggers = dict(defaults["loggers"])
     for name in ("server.workers", "server.forecasting", "server.datasets.sync"):
         loggers[name] = dict(handlers=["default"], level="INFO", propagate=False)
-    uvicorn.run(app, host=listener.host, port=listener.port, log_config={**defaults, "loggers": loggers})
+    server_class = DashboardServer if options.build_dashboard else uvicorn.Server
+    config = uvicorn.Config(app, host=listener.host, port=listener.port, log_config={**defaults, "loggers": loggers})
+    server = server_class(config)
+    server.run()
+    if not server.started:
+        raise SystemExit(1)

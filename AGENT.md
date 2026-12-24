@@ -22,6 +22,7 @@ ocean-temp-salinity/
 ├── server/
 │   ├── __init__.py
 │   ├── main.py                     # 应用入口、挂载路由、首页跳转
+│   ├── dashboard.py                # 前端构建任务与 /dashboard 静态页面
 │   ├── workers.py                  # 后台扫描、预报清理、同步和缓存回收
 │   ├── config.py
 │   ├── config.example.yaml         # 首次启动时复制的模板
@@ -81,13 +82,18 @@ ocean-temp-salinity/
 │       └── tools.py                # 规划：调用现有业务服务
 ├── web/                            # Vite + TypeScript，依赖独立管理
 │   ├── index.html                  # 页面模板
-│   ├── field-map.html              # npm run build 生成，供 /api/gui 返回
+│   ├── maps/                       # Vite 静态地图资源
+│   ├── tools/build_atlas.py        # 独立离线制图工具
+│   ├── tests/                      # 前端回归测试
 │   └── src/
-│       ├── main.ts                 # 页面入口和交互
-│       ├── map/                    # 数值块调度和地图渲染
-│       ├── logo.svg                # 顶栏与浏览器标签页共用图标
-│       ├── palettes/               # 本地科学色表
-│       └── api.ts                  # 客户端统一设置 API 基址
+│       ├── main.ts                 # 前端入口
+│       ├── app.ts                  # 应用协调
+│       ├── data/                   # API、数据契约、目录和时间轴
+│       ├── analysis/               # 选点、曲线、剖面和 CSV
+│       ├── map/                    # 视野、数值块、海岸和等值线
+│       ├── ui/                     # 控件、交互和格式化
+│       ├── styles/                 # 页面样式
+│       └── palettes/               # 本地科学色表
 ├── trainer/                        # 独立训练机，服务不安装 PyTorch
 │   ├── src/                        # 训练、配置模板、选模、全场回测、版本导出
 │   ├── tests/                      # 训练隔离及恢复测试
@@ -124,7 +130,7 @@ ocean-temp-salinity/
 
 ## API URI 约定
 
-- 业务接口使用 `/api/v1/<资源路径>`。`server/api/router.py` 统一定义版本前缀，Controller 声明相对路径，例如 `/health`。地图页面入口为 `/api/gui`。
+- 业务接口使用 `/api/v1/<资源路径>`。`server/api/router.py` 统一定义版本前缀，Controller 声明相对路径，例如 `/health`。前端由 Vite 编译，FastAPI 在 `/dashboard` 提供页面和静态资源。开发与发布方式见 [web/README.md](web/README.md)。
 - 新增接口经总路由注册，在 `/api/v1/openapi.json` 核对请求路径，并同步更新 [API 文档](API.md)里的调用示例。
 
 ## 后端必须分离 Controller 与 Service

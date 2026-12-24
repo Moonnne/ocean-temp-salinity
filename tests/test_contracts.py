@@ -36,7 +36,7 @@ class ContractTests(unittest.IsolatedAsyncioTestCase):
         await self.enterAsyncContext(main.lifespan(self.app))
         self.state = self.app.state
 
-    async def call(self, url, *, headers=(), data=None):
+    async def call(self, url, *, headers=(), data=None, raw=False):
         path, _, query = url.partition("?")
         scope = dict(type="http", http_version="1.1", method="GET" if data is None else "POST",
                      path=path, query_string=query.encode(), scheme="http", server=("localhost", 80),
@@ -55,7 +55,57 @@ class ContractTests(unittest.IsolatedAsyncioTestCase):
 
         await self.app(scope, receive, send)
         body = b"".join(m.get("body", b"") for m in messages)
-        return messages[0]["status"], dict(messages[0]["headers"]), json.loads(body) if body else None
+        result = body if raw else json.loads(body) if body else None
+        return messages[0]["status"], dict(messages[0]["headers"]), result
+
+    def test_dashboard_without_node_uses_portable_build(self):
+        from server import dashboard
+
+        with patch.object(dashboard, "DIST", self.root), patch.object(dashboard.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "prebuilt"):
+                dashboard.build_dashboard()
+            (self.root / "index.html").write_text("portable", encoding="utf-8")
+            (self.root / "assets").mkdir()
+            with patch.object(dashboard.subprocess, "run") as run:
+                dashboard.build_dashboard()
+                run.assert_not_called()
+
+    async def test_dashboard_states_and_static_assets(self):
+        from server import dashboard
+
+        dist = self.root / "dist"
+        self.enterContext(patch.object(dashboard, "DIST", dist))
+        self.enterContext(patch.object(dashboard, "files", dashboard.StaticFiles(directory=dist, check_dir=False)))
+        self.assertEqual((await self.call("/dashboard", raw=True))[0], 503)
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_bytes(b"<html>map</html>")
+        (dist / "assets/map-123.js").write_bytes(b"export {}")
+        activity = self.state.last_request
+        with patch.object(self.state, "dashboard", "building", create=True):
+            code, headers, page = await self.call("/dashboard", raw=True)
+            self.assertEqual(code, 503)
+            self.assertIn(b"refresh", page)
+            self.assertIn(b"retry-after", headers)
+            self.assertEqual((await self.call("/api/v1/openapi.json"))[0], 200)
+            self.state.dashboard = "failed"
+            self.assertEqual((await self.call("/dashboard/", raw=True))[0], 503)
+            self.state.dashboard = "ready"
+            for path in ("/dashboard", "/dashboard/", "/dashboard/index.html"):
+                code, headers, page = await self.call(path, raw=True)
+                self.assertEqual((code, page), (200, b"<html>map</html>"))
+                self.assertEqual(headers[b"cache-control"], b"no-cache")
+            url = "/dashboard/assets/map-123.js"
+            code, headers, body = await self.call(url, raw=True)
+            self.assertEqual((code, body), (200, b"export {}"))
+            self.assertIn(b"immutable", headers[b"cache-control"])
+            code, _, _ = await self.call(url, headers=[(b"if-none-match", headers[b"etag"])], raw=True)
+            self.assertEqual(code, 304)
+            for path in ("/dashboard/osm/missing.bin.gz", "/dashboard/unknown", "/dashboard/package.json"):
+                self.assertEqual((await self.call(path, raw=True))[0], 404)
+        self.assertEqual(self.state.last_request, activity)
+        self.assertEqual((await self.call("/api/gui"))[0], 404)
+        status, headers, _ = await self.call("/")
+        self.assertEqual((status, headers[b"location"]), (307, b"/dashboard"))
 
     async def test_routes_and_openapi_errors(self):
         for path in ("/docs", "/redoc", "/docs/oauth2-redirect"):
