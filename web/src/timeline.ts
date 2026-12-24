@@ -1,14 +1,17 @@
 import * as api from './api'
-import type {Batch,Frame,Meta,Mode,Scene} from './types'
+import type {Forecast,Frame,Meta,Mode,Scene} from './types'
 import {TileLoader} from './map/tiles'
 import type {Viewport} from './map/tiles'
 
-export type Sequence={times:string[];split:number;batch?:Batch}
-export function sequence(source:Meta|undefined,batch:Batch|undefined,mode:Mode):Sequence{
+export type Sequence={times:string[];split:number;forecast?:Forecast}
+export function sequence(source:Meta|undefined,forecast:Forecast|undefined,mode:Mode,base?:string):Sequence{
   const past=mode==='forecast'?[]:source?.times??[]
   const last=past.at(-1)?.slice(0,10)??''
-  const future=mode==='source'?[]:batch?.times.filter(t=>t.slice(0,10)>last)??[]
-  return {times:[...past,...future],split:past.length,batch}
+  const future=mode==='source'?[]:forecast?.times.filter(t=>t.slice(0,10)>last)??[]
+  const center=Date.parse(base??'')
+  const inside=(stamp:string)=>!base||Math.abs(Date.parse(stamp.slice(0,10))-center)<=7*86400000
+  const visible=past.filter(inside)
+  return {times:[...visible,...future.filter(inside)],split:visible.length,forecast}
 }
 export class Timeline {
   private controller?:AbortController
@@ -16,7 +19,8 @@ export class Timeline {
   private cache=new Map<number,Frame>()
   private loader=new TileLoader()
   private meta?:Meta
-  private animated=false
+  private displayed?:Frame
+  private viewKey=""
   playing=false
   loop=false
   speed=1
@@ -29,7 +33,7 @@ export class Timeline {
   configure(dataset:string,seq:Sequence,source:Meta|undefined,depth:number){
     this.stop()
     this.seq=seq;this.dataset=dataset;this.depth=depth;this.meta=source
-    this.cache.clear();this.loader.clear();this.animated=false
+    this.cache.clear();this.displayed=undefined
   }
   stop(){
     this.controller?.abort()
@@ -37,11 +41,10 @@ export class Timeline {
     this.playing=false;this.toggle(false)
   }
   reload(){
-    this.cache.clear()
-    if(this.index>=0)this.seek(this.index,this.playing,this.animated)
+    if(this.index>=0)this.seek(this.index,this.playing)
   }
   private async metadata(i:number,signal:AbortSignal){
-    const {times,split,batch}=this.seq,time=times[i],b=i>=split?batch:undefined
+    const {times,split,forecast}=this.seq,time=times[i],b=i>=split?forecast:undefined
     const m=this.meta
     if(m?.selected_time===time&&m.forecast_id===b?.forecast_id&&(!b||m.version===b.versions[time]))return m
     const p=new URLSearchParams({time})
@@ -60,45 +63,42 @@ export class Timeline {
     if(b&&result.version!==b.versions[time])throw Error('预报已更新，请刷新目录')
     return result
   }
-  seek(index:number,autoplay=false,animated=true){
+  seek(index:number,autoplay=false){
     this.stop()
     this.index=index
-    if(index<0){this.show(undefined,index,'所选批次缺少该时次');return}
+    if(index<0){this.show(undefined,index,'所选来源缺少该时次');return}
     this.playing=autoplay;this.toggle(autoplay)
-    this.animated=animated
     const controller=this.controller=new AbortController(),signal=controller.signal
     const view=this.view(),{times}=this.seq
-    if(animated)this.loader.clear()
+    const key=[view.resolution,...view.extent].join('/')
+    if(this.viewKey!==key){this.cache.clear();this.viewKey=key}
     for(const [i,frame] of this.cache){
       if(autoplay?frame.factor===1&&frame.tiles.size>32:frame.preview)this.cache.delete(i)
     }
     const load=async(i:number)=>{
       const cached=this.cache.get(i)
-      if(cached&&animated)return cached
+      if(cached)return cached
       const m=await this.metadata(i,signal)
       signal.throwIfAborted()
       if(!Number.isFinite(this.depth))this.depth=m.depths_m[0]
-      const field=await this.loader.load(m,this.depth,view,signal,autoplay,animated?undefined:(left)=>{
-        this.show({left,weight:0},i)
-      },(ready,total)=>{
-        if(i===this.index)this.status(ready<total?'正在读取 '+ready+' / '+total+' 块':'',ready,total)
+      const field=await this.loader.load(m,this.depth,view,signal,autoplay,this.displayed,(ready,total)=>{
+        if(i===this.index&&ready<total)this.status('正在加载地图…',ready,total)
       })
       signal.throwIfAborted()
-      if(animated){
-        this.cache.set(i,field)
-        while(this.cache.size>3)this.cache.delete(this.cache.keys().next().value!)
-      }
+      this.cache.set(i,field)
+      while(this.cache.size>3)this.cache.delete(this.cache.keys().next().value!)
       return field
     }
     const failed=(e:Error)=>{
       if(signal.aborted)return
-      this.stop();this.cache.clear();this.loader.clear();this.status('')
+      this.stop();this.cache.clear();this.displayed=undefined;this.status('')
       this.show(undefined,this.index,e.message)
     }
     const segment=async(i:number,prefetched?:Promise<Frame>)=>{
       this.index=i;this.status('正在读取温盐场…')
       const left=await load(i)
       signal.throwIfAborted()
+      this.displayed=left
       this.meta=left.metadata
       this.show({left,weight:0},i);this.status('')
       if(!autoplay||i===times.length-1){
@@ -117,13 +117,19 @@ export class Timeline {
       const reason=Date.parse(times[i+1])-Date.parse(times[i])>86400000?'跨缺日，保留起始帧':
         left.metadata.units!==right.metadata.units?'单位不同，保留起始帧':
         left.depthIndex<0||right.depthIndex<0?'所选深度缺层':''
-      let last=performance.now(),fraction=0
+      // At most 60 draws/s even on 144/240 Hz displays. Keep elapsed time, not frame count.
+      let last=performance.now(),fraction=0,painted=-Infinity,held=false
+      const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
       const tick=(now:number)=>{
         if(signal.aborted)return
         fraction+=Math.max(0,Math.min(now-last,100))*this.speed/1500;last=now
         if(fraction>=1)segment(i+1,next).catch(failed)
         else{
-          this.show({left,right,weight:reason?0:fraction},i,reason)
+          if(now-painted>=1000/60-1){
+            painted=now
+            if(!reason&&!reduced)this.show({left,right,weight:fraction},i)
+            else if(!held){this.show({left,weight:0},i,reason);held=true}
+          }
           this.clock=requestAnimationFrame(tick)
         }
       }

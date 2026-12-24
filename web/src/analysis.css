@@ -2,11 +2,10 @@
   top:64px;right:var(--gutter);width:min(var(--drawer),calc(100vw - 2 * var(--gutter)));
   padding:22px;max-height:calc(100dvh - var(--dock) - 82px);overflow:auto;scrollbar-width:thin;
   background:linear-gradient(155deg,rgba(23,34,54,.96),rgba(13,20,35,.97));
-  border-color:rgba(148,163,184,.28);animation:drawer var(--motion);z-index:3;
+  border-color:rgba(148,163,184,.28);z-index:3;
   --space:12px;--half:8px;--card:9px;--plot-height:292px;
 }
-@keyframes drawer{from{opacity:0;transform:translateX(50px)}}
-#point:not([hidden])~#legend{display:none}
+
 #point h2,#point h3{font-size:var(--lg);font-weight:500;letter-spacing:.04em;margin:0}
 #point h3{font-size:var(--md)}
 .pointHeader,.sectionTitle,.baseline,#keys button,#errors summary{display:flex;align-items:center}
@@ -52,7 +51,7 @@
 .scrollTable{overflow:auto}
 @media(max-height:850px){#point{--plot-height:182px}}
 @media(max-width:760px){
-  #point{top:112px;max-height:calc(100dvh - var(--dock) - 140px);padding:16px}
+  #point{top:60px;max-height:calc(100dvh - var(--dock) - 72px);padding:16px}
   #keys{column-gap:4px}
 }
 #point{font-size:var(--sm)}
@@ -64,3 +63,14 @@
 #profilePlot{width:100%;height:clamp(300px,53vh,550px);font:500 14px var(--number)}
 #profileNote{font-size:var(--sm)}
 @media(max-height:850px){#tabs{margin-top:6px}#tabs button{height:26px}#profilePlot{height:46vh}}
+
+@media(max-width:760px){
+  #point{--space:8px;--half:4px;--plot-height:clamp(140px,23vh,200px);padding:12px}
+  #point h2{font-size:17px}
+  #pointValue{font-size:34px}
+  #pointInfo{font-size:14px}
+  #csv{font-size:12px;padding-inline:4px}
+  #point .refDate b{font-size:17px}
+  #profilePlot{height:clamp(150px,36vh,385px)}
+  #tabs button{font-size:13px}
+}

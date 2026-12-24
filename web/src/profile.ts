@@ -1,9 +1,9 @@
-import {demo,element as el,unitLabel,matchDepth} from './types'
+import {element as el,unitLabel,matchDepth} from './types'
 import type {Meta,Series} from './types'
 import {column,cell} from './map/raster'
 import {binary} from './api'
-import {demoProfile} from './demo/fields'
 import {fmt} from './chart'
+import {alignSeries} from './series'
 
 type Value=number|null
 export type Profile={values:Value[];center:number[];meta:Meta}
@@ -18,26 +18,24 @@ export async function profileAt(m:Meta,location:number[],signal:AbortSignal):Pro
   const key=[m.dataset_id,m.forecast_id,m.version,m.selected_time,m.grid_id,x,y].join('/')
   const cached=cache.get(key)
   if(cached)return {...cached,meta:m}
-  const values:Value[]=demo?demoProfile(center[0],center[1],m.selected_time,m.variable==='so',m.provider):[]
-  if(!demo){
-    const size=m.block_size,row=Math.floor(y/size),col=Math.floor(x/size)
-    const w=Math.min(size,m.width-col*size),h=Math.min(size,m.height-row*size)
-    let cursor=0
-    async function worker(){
-      while(cursor<m.depths_m.length){
-        signal.throwIfAborted()
-        const index=cursor++
-        const params=new URLSearchParams({dataset_id:m.dataset_id,version:m.version,variable:m.variable,
-          time:m.selected_time,depth_index:String(index),factor:'1',row:String(row),col:String(col)})
-        if(m.forecast_id)params.set('forecast_id',m.forecast_id)
-        const buffer=await binary('/field/block?'+params,signal)
-        if(buffer.byteLength!==w*h*4)throw Error('剖面数值块长度错误')
-        const value=new DataView(buffer).getFloat32(((y%size)*w+x%size)*4,true)
-        values[index]=Number.isFinite(value)?value:null
-      }
+  const values:Value[]=[]
+  const size=m.block_size,row=Math.floor(y/size),col=Math.floor(x/size)
+  const w=Math.min(size,m.width-col*size),h=Math.min(size,m.height-row*size)
+  let cursor=0
+  async function worker(){
+    while(cursor<m.depths_m.length){
+      signal.throwIfAborted()
+      const index=cursor++
+      const params=new URLSearchParams({dataset_id:m.dataset_id,version:m.version,variable:m.variable,
+        time:m.selected_time,depth_index:String(index),factor:'1',row:String(row),col:String(col)})
+      if(m.forecast_id)params.set('forecast_id',m.forecast_id)
+      const buffer=await binary('/field/block?'+params,signal)
+      if(buffer.byteLength!==w*h*4)throw Error('剖面数值块长度错误')
+      const value=new DataView(buffer).getFloat32(((y%size)*w+x%size)*4,true)
+      values[index]=Number.isFinite(value)?value:null
     }
-    await Promise.all(Array.from({length:Math.min(m.depths_m.length,4)},worker))
   }
+  await Promise.all(Array.from({length:Math.min(m.depths_m.length,4)},worker))
   signal.throwIfAborted()
   const result={values,center,meta:m}
   cache.set(key,result)
@@ -103,16 +101,13 @@ export function plotProfile({values,meta:m}:Profile,depth:number){
 
 type Row=(string|number|null)[]
 export function downloadSeries(data:Series){
-  const {history,forecast,baseline}=data
+  const {dates,predictions,observations}=alignSeries(data)
   const rows:Row[]=[['date_utc','longitude','latitude','depth_m','units','source',
-    ...forecast.series.map(s=>[s.provider,s.method,s.batch_date,s.run_time,s.forecast_id].filter(Boolean).join('/'))]]
-  const dates=[...history.dates,baseline.date,...forecast.dates]
+    ...predictions.map(s=>[s.provider,s.method,s.forecast_id].join('/'))]]
   dates.forEach((date,i)=>{
-    const j=i-history.dates.length
-    rows.push([date,...data.cell.center,data.depth_m,data.units,j===0?baseline.value:history.values[i]??null,
-      ...forecast.series.map(s=>s.values[j-1]??null)])
+    rows.push([date,...data.cell.center,data.depth_m,data.units,observations[i],...predictions.map(s=>s.values[i])])
   })
-  download(data.variable+'-'+baseline.date+'-series',rows)
+  download(data.variable+'-'+data.baseline.date+'-series',rows)
 }
 export function downloadProfile({meta:m,center,values}:Profile){
   download(m.variable+'-'+m.selected_time.slice(0,10)+'-profile',[

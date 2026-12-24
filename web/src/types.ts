@@ -2,9 +2,9 @@ export interface Dataset {dataset_id:string; variable:string}
 export type Provider = 'copernicus'|'algorithm'|'model'
 export type Mode = 'source'|'forecast'|'combined'
 export interface Run {
-  provider:Provider; method:string; forecast_id:string; batch_date:string; run_time:string|null
+  provider:Provider; method:string; forecast_id:string
 }
-export interface Batch extends Run, Dataset {times:string[]; versions:Record<string,string>}
+export interface Forecast extends Run, Dataset {times:string[]; versions:Record<string,string>}
 export interface Meta extends Dataset, Partial<Run> {
   version:string; times:string[]; selected_time:string; depths_m:number[]; units:string
   width:number; height:number; longitude_edges:number[]; latitude_edges:number[]
@@ -19,16 +19,20 @@ export interface Manifest {
   factor:number; scale_factor:number; blocks:Block[]; aggregation:string; depth_m:number
 }
 export interface Tile extends Block {factor:number; values:Float32Array}
-export interface Frame {metadata:Meta; depthIndex:number; factor:number; preview:boolean; tiles:Map<string,Tile>;blockCount?:number;bytes?:number;ready?:number}
+export interface Frame {metadata:Meta; depthIndex:number; factor:number; preview:boolean; tiles:Map<string,Tile>}
 export interface Scene {left:Frame; right?:Frame; weight:number}
 type Value = number|null
+export type Prediction=Run & {values:Value[]}
+export interface Scores {start:string;count:number;units:string|null;mae:Value;rmse:Value}
 export interface Series extends Dataset {
   units:string|null; depth_m:number; cell:{center:number[];bbox:number[];factor:number}
+  source_after:{dates:string[];values:Value[]}
   history:{dates:string[];values:Value[]}; baseline:{date:string;value:Value}
-  forecast:{dates:string[];series:(Run & {values:Value[]})[]}
-  comparison?:Run & Dataset & {
+  forecast_history:{dates:string[];series:Prediction[]}
+  forecast:{dates:string[];series:Prediction[]}
+  comparison?:Run & Dataset & Scores & {
     rows:{time:string;version:string;available_at:string|null;on_time:boolean;prediction:Value;reference:Value;error:Value;units:string}[]
-    count:number; units:string|null; mae:Value; rmse:Value
+    daily:Record<string,Scores>
   }
 }
 export const providers = {copernicus:'官方', algorithm:'算法', model:'模型'}
@@ -36,7 +40,6 @@ export const styles:Record<string,{label:string;palette:string;range:number[]}> 
   thetao:{label:'海水位温',palette:'thermal',range:[-2,35]},
   so:{label:'实用盐度',palette:'haline',range:[30,38]}
 }
-export const demo = new URLSearchParams(location.search).get('demo')==='1'
 export const utcDay = (date=new Date())=>date.toISOString().slice(0,10)
 export const matchDepth = (levels:number[],depth:number)=>levels.findIndex(z=>Math.abs(z-depth)<=.0001)
 export const unitLabel = (u:string)=>u==='degrees_C'?'°C':u==='1e-3'?'PSU':u

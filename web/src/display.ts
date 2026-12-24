@@ -2,11 +2,6 @@ import {element as el,button} from './types'
 
 let toastTimer=0
 export function toast(message:string){
-  const intro=el<HTMLDialogElement>('cover')
-  if(intro.open){
-    intro.onclose=()=>{intro.onclose=null;toast(message)}
-    return
-  }
   clearTimeout(toastTimer)
   const notice=el('notice')
   notice.textContent=message;notice.hidden=false
@@ -15,30 +10,21 @@ export function toast(message:string){
 export function status(message:string,ready?:number,total?:number){
   const box=el('busy'),progress=el<HTMLProgressElement>('progress')
   if(!message){
-    document.body.classList.remove('boot')
-    box.hidden=true
+    if(document.body.classList.contains('boot')){
+      // Allow the final canvas draw to run before revealing the workbench.
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if(el('busyText').textContent)return
+        document.body.classList.remove('boot')
+        box.hidden=true
+      }))
+      el('busyText').textContent=''
+    }else box.hidden=true
     return
   }
   el('busyText').textContent=message
   if(total&&ready!==undefined){progress.max=total;progress.value=ready}
   else progress.removeAttribute('value')
   box.hidden=false
-}
-export function cover(){
-  const dialog=el<HTMLDialogElement>('cover')
-  if(new URLSearchParams(location.search).get('cover')!=='1')return
-  dialog.showModal()
-  const dismiss=()=>{
-    if(dialog.classList.contains('leaving'))return
-    dialog.classList.add('leaving')
-    setTimeout(()=>{dialog.close();window.removeEventListener('keydown',key,true)},320)
-  }
-  function key(e:KeyboardEvent){
-    e.preventDefault();e.stopImmediatePropagation();dismiss()
-  }
-  window.addEventListener('keydown',key,true)
-  dialog.oncancel=e=>{e.preventDefault();dismiss()}
-  button('enter').onclick=dismiss
 }
 export function presentation(onChange:(active:boolean)=>void,closeOverlays:()=>void){
   let active=false
@@ -48,8 +34,9 @@ export function presentation(onChange:(active:boolean)=>void,closeOverlays:()=>v
     active=next
     document.documentElement.classList.toggle('presentation',active)
     btn.ariaPressed=String(active)
-    btn.title=active?'退出演示 (F / Esc)':'演示模式 (F)'
-    el('presentLabel').textContent=active?'退出演示':'演示 (F)'
+    btn.ariaLabel=active?'退出全屏':'全屏'
+    btn.title=active?'退出全屏 (F / Esc)':'全屏 (F)'
+    el('presentLabel').textContent=active?'退出全屏':'全屏 (F)'
     onChange(active)
   }
   function exit(){
@@ -60,9 +47,9 @@ export function presentation(onChange:(active:boolean)=>void,closeOverlays:()=>v
     if(active){exit();return}
     if(btn.disabled)return
     change(true)
-    if(!document.fullscreenEnabled){toast('浏览器未开放全屏，已在窗口内演示');return}
+    if(!document.fullscreenEnabled){toast('浏览器未开放全屏，已切换到窗口视图');return}
     if(!document.fullscreenElement)void document.documentElement.requestFullscreen().catch(()=>{
-      if(active)toast('浏览器未开放全屏，已在窗口内演示')
+      if(active)toast('浏览器未开放全屏，已切换到窗口视图')
     })
   }
   btn.onclick=toggle

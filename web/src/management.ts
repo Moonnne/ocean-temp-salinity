@@ -1,6 +1,6 @@
 import {types,upload} from './api'
 import type {UploadStage} from './api'
-import {button,demo,element as el,input,select,styles} from './types'
+import {button,element as el,input,select,styles} from './types'
 import {options} from './dock'
 
 export function manage(open:boolean){
@@ -9,7 +9,10 @@ export function manage(open:boolean){
   if(open)el('management').scrollTop=0
 }
 
+let configured=false
 export async function bindUpload(){
+  if(configured)return
+  configured=true
   const form=el<HTMLFormElement>('upload'),controls=el<HTMLFieldSetElement>('fileControls')
   const drop=el('drop'),picker=input('uploadFile'),submit=button('submitUpload')
   const status=el('uploadStatus'),steps=el('stepsUpload')
@@ -35,9 +38,10 @@ export async function bindUpload(){
   }
   function choose(files:FileList|null){
     if(controls.disabled||!files?.length)return
-    selected=files.length===1?files[0]:undefined
+    const file=files.length===1?files[0]:undefined
+    selected=file&&file.size>0?file:undefined
     form.dataset.state='ready'
-    status.textContent=selected?'':'请一次选择一个 NetCDF 文件'
+    status.textContent=selected?'':!file?'请一次选择一个文件':'文件为空'
     steps.hidden=true
     el('fileName').textContent=selected?.name??'重新选择文件'
     el('fileName').title=selected?.name??''
@@ -57,10 +61,10 @@ export async function bindUpload(){
     drop.classList.remove('dragging')
     choose(e.dataTransfer?.files??null)
   }
-  if(demo){status.textContent='演示数据模式不支持上传';return}
   let list
-  try{list=await types()}catch{status.textContent='上传分类暂不可用，请刷新目录';return}
+  try{list=await types()}catch{configured=false;status.textContent='上传分类暂不可用，请重新打开管理面板';return}
   if(!list.length){status.textContent='暂无可用的上传分类';return}
+  status.textContent=''
   options('uploadDataset',list.map(t=>[t.dataset_id,styles[t.variable]?.label??t.variable]))
   controls.disabled=false
   form.onsubmit=async e=>{

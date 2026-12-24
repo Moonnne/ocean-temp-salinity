@@ -1,9 +1,10 @@
+import {longitude} from './world'
 import {land} from './atlas'
 import type {Frame} from '../types'
 import type {Scale} from '../palette'
 
 export interface MapSettings {
-  moving:boolean;lines:boolean;names:boolean;contours:boolean;smooth:boolean;left:number;right:number
+  moving:boolean;lines:boolean;names:boolean;contours:boolean;smooth:boolean;left:number;right:number;bottom:number
 }
 // Longitude, latitude, maximum degrees/pixel, Chinese label, English subtitle.
 // Country names use the land style. The small scale labels give way to local names.
@@ -36,7 +37,7 @@ function reserve(x:number,y:number,rx:number,ry:number){
 
 export function geography(ctx:CanvasRenderingContext2D,west:number,north:number,r:number,settings:MapSettings){
   const {width:w,height:h}=ctx.canvas,edge=w-settings.right-10
-  const top=document.querySelector('header')!.offsetHeight,bottom=document.querySelector('footer')!.offsetTop
+  const top=document.querySelector('header')!.offsetHeight,bottom=settings.bottom
   occupied.length=0
   ctx.save();ctx.lineJoin='round'
   const size=Number(getComputedStyle(document.documentElement).getPropertyValue('--scale'))
@@ -45,15 +46,16 @@ export function geography(ctx:CanvasRenderingContext2D,west:number,north:number,
     const label=(v:number,axis:string)=>Math.abs(+v.toFixed(2))+'°'+(Math.abs(v)<.0001?'':axis)
     const labels:[string,number,number][]=[]
     ctx.beginPath()
-    for(let v=Math.ceil(Math.max(-180,west)/step)*step;v<=Math.min(180,west+w*r)+1e-6;v+=step){
+    for(let v=Math.ceil(west/step)*step;v<=west+w*r+1e-6;v+=step){
       const x=(v-west)/r
       ctx.moveTo(x,0);ctx.lineTo(x,h)
-      if(x>32&&x<edge-36&&Math.abs(v)<180)labels.push([label(v,v<0?'W':'E'),x,top+15])
+      const lon=longitude(v)
+      if(x>32&&x<edge-36)labels.push([label(lon,lon<0?'W':'E'),x,top+15])
     }
     for(let v=Math.ceil(Math.max(-90,north-h*r)/step)*step;v<=Math.min(90,north)+1e-6;v+=step){
       const y=(north-v)/r
       ctx.moveTo(0,y);ctx.lineTo(w,y)
-      if(y>top+35&&y<bottom-10&&Math.abs(v)<90)labels.push([label(v,v<0?'S':'N'),Math.min(edge-22,(180-west)/r-22),y-9])
+      if(y>top+35&&y<bottom-10&&Math.abs(v)<90)labels.push([label(v,v<0?'S':'N'),edge-22,y-9])
     }
     ctx.lineWidth=1;ctx.strokeStyle='#e2ebff23';ctx.stroke()
     ctx.font='600 '+13*size+'px Barlow,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle'
@@ -63,7 +65,8 @@ export function geography(ctx:CanvasRenderingContext2D,west:number,north:number,
       ctx.strokeText(label,x,y);ctx.fillText(label,x,y)
     }
   }
-  if(settings.names)for(const [lon,lat,max,name,en] of places){
+  if(settings.names)for(const [lng,lat,max,name,en] of places)
+  for(let lon=lng+360*Math.ceil((west-lng)/360);lon<=west+w*r;lon+=360){
     const x=(lon-west)/r,y=(north-lat)/r,major=max===1
     if((name==='中国'&&major&&r<.055)||r>max||(major&&en&&r<.095)||x<55||x>edge-50||y<top+46||y>bottom-48)continue
     if(x<settings.left+45&&y<536)continue
@@ -95,11 +98,13 @@ export function isolines(ctx:CanvasRenderingContext2D,west:number,north:number,r
   const stride=f*Math.max(1,Math.floor(r*m.width/360*5/f))
   function axis(edges:number[],start:number,direction:number,limit:number){
     const result:number[][]=[]
-    for(let i=0;i<edges.length-1;i+=stride){
-      const p=((edges[i]+edges[Math.min(i+f,edges.length-1)])/2-start)*direction/r
-      if(p< -Math.max(8,stride/r))continue
+    const first=direction===1?Math.floor((start-edges[0])/360)-1:0
+    const last=direction===1?Math.floor((start+limit*r-edges[0])/360)+1:0
+    for(let world=first;world<=last;world++)for(let i=0;i<edges.length-1;i+=stride){
+      const p=((edges[i]+edges[Math.min(i+f,edges.length-1)])/2+360*world-start)*direction/r
+      if(p< -Math.max(8,stride*360/m.width/r))continue
       result.push([p,i])
-      if(p>limit)break
+      if(p>limit)return result
     }
     return result
   }
@@ -109,12 +114,12 @@ export function isolines(ctx:CanvasRenderingContext2D,west:number,north:number,r
   const count=occupied.length,mask=land()
   function clearOfCoast(x:number,y:number){
     for(let j=-11;j<=11;j+=5.5)for(let i=-23;i<=23;i+=4.6){
-      const row=Math.round((90-north+(y+j)*r)*12),col=Math.round((west+(x+i)*r+180)*12)
+      const row=Math.round((90-north+(y+j)*r)*12),col=Math.round((longitude(west+(x+i)*r)+180)*12)%4320
       if(mask[row*4320+col])return false
     }
     return true
   }
-  const bottom=document.querySelector('footer')!.offsetTop
+  const bottom=settings.bottom
   for(let j=1;j<ys.length;j++)for(let i=1;i<xs.length;i++){
     const a=data[j-1][i-1],b=data[j-1][i],c=data[j][i],d=data[j][i-1]
     if(!Number.isFinite(a+b+c+d))continue
@@ -146,7 +151,7 @@ export function isolines(ctx:CanvasRenderingContext2D,west:number,north:number,r
   ctx.lineWidth=.65;ctx.strokeStyle='rgba(255,255,255,.25)';ctx.translate(0,1);ctx.stroke(major);ctx.translate(0,-1)
   ctx.font='600 12px Barlow,sans-serif';ctx.textBaseline='middle';ctx.textAlign='center'
   for(const [x,y,t] of labels){
-    const label=salt?t.toFixed(interval<.25?2:1):+t.toFixed(2)+'°C',width=ctx.measureText(label).width+14
+    const label=salt?String(+t.toFixed(6)):(+t.toFixed(6))+'°C',width=ctx.measureText(label).width+14
     ctx.beginPath();ctx.roundRect(x-width/2,y-9,width,18,9)
     ctx.fillStyle='#091324b8';ctx.fill();ctx.strokeStyle='#f8fafc55';ctx.stroke()
     ctx.fillStyle='#f8fafc';ctx.fillText(label,x,y+.3)

@@ -1,7 +1,7 @@
 // Inline line icons, without a font or sprite request.
 const paths:Record<string,string>={
-  ocean:'M2 10q2-3 5 0t5 0t5 0t5 0M2 15q2-3 5 0t5 0t5 0t5 0M5 6a9 9 0 0 1 15 1M5 19a10 10 0 0 0 14 0',
   waves:'M2 6q2-3 5 0t5 0t5 0t5 0M2 12q2-3 5 0t5 0t5 0t5 0M2 18q2-3 5 0t5 0t5 0t5 0',
+  calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM8 3v4m8-4v4M3 10h18M8 15h3v3H8Z',
   grid:'M3 3h18v18H3ZM9 3v18M15 3v18M3 9h18M3 15h18',
   place:'M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 1 1 14 0ZM15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
@@ -18,6 +18,7 @@ const paths:Record<string,string>={
   reset:'M4 5v6h6M4 11a8 8 0 1 1 1 6',refresh:'M4 5v6h6M4 11a8 8 0 0 1 14-5M20 19v-6h-6m6 0a8 8 0 0 1-14 5',
   plus:'M5 12h14M12 5v14',minus:'M5 12h14',
   world:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM2.5 12h19M12 2.5c-5 5-5 14 0 19 5-5 5-14 0-19Z',
+  repeat:'M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3',
   play:'M6 3v18l15-9Z',pause:'M5 4h4v16H5zm10 0h4v16h-4z'
 }
 export const icon=(id:string)=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[id]+'"/></svg>'

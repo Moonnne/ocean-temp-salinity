@@ -1,16 +1,23 @@
-import {demo} from './types'
-
 export interface Preferences {
+  dockClosed?:boolean;depthClosed?:boolean
   smooth?:boolean;contours?:boolean;names?:boolean
-  center?:number[];zoom?:number;world?:boolean;dataset?:string;time?:string;mode?:string;forecastId?:string;point?:number[];depth?:number
+  center?:number[];zoom?:number;world?:boolean;dataset?:string;mode?:string;forecastId?:string;point?:number[];depth?:number
   colorDataset?:string;cmoceanPalette?:string;minimum?:number;maximum?:number;steps?:string;opacity?:string;lines?:boolean
 }
-// Keep previews separate from the user's real view and dataset.
-const key=demo?'ots_salinity_map_demo':'ots_salinity_map'
+const key='ots_salinity_map'
 export function readPrefs():Preferences {
   try{
     const part=document.cookie.split('; ').find(x=>x.startsWith(key+'='))
-    return part?JSON.parse(decodeURIComponent(part.slice(key.length+1)))??{}:{}
+    if(!part)return {}
+    const prefs:Preferences=JSON.parse(decodeURIComponent(part.slice(key.length+1)))
+    for(const name of ['center','point'] as const){
+      const coords=prefs[name]
+      if(!Array.isArray(coords)||coords.length!==2||!coords.every(Number.isFinite)||Math.abs(coords[1])>90){
+        delete prefs[name]
+      }
+    }
+    if(!Number.isFinite(prefs.depth)||prefs.depth!<0)delete prefs.depth
+    return prefs
   }catch{return {}}
 }
 export function savePrefs(prefs?:Preferences){

@@ -1,4 +1,5 @@
 import {element as el, runLabel, unitLabel, utcDay} from './types'
+import {alignSeries} from './series'
 import type {Series} from './types'
 
 type Value=number|null
@@ -6,26 +7,27 @@ type Line={name:string; title:string; color:string; values:Value[]; key:string; 
 const hidden=new Set<string>()
 export const fmt=(v:Value)=>v===null||!Number.isFinite(v)?'—':v.toFixed(2).replace(/^-0\.00$/,'0.00')
 let observer:ResizeObserver|undefined
-export function stopChart(){observer?.disconnect()}
+let cursor:((position:number,value:Value)=>void)|undefined
+export function moveCursor(position:number,value:Value){cursor?.(position,value)}
+export function stopChart(){observer?.disconnect();cursor=undefined}
 
-export function drawChart(data:Series){
+export function drawChart(data:Series,aligned:ReturnType<typeof alignSeries>,refresh:()=>void){
   const svg=document.querySelector<SVGSVGElement>('#plot')!
   const keys=el('keys'),tip=el('tooltip')
-  const {history,baseline,forecast}=data
-  const dates=[...history.dates,baseline.date,...forecast.dates],base=history.dates.length
+  const {history}=data
+  const {dates,observations,predictions}=aligned,base=history.dates.length
   const unit=unitLabel(data.units??'')
   el('chartUnits').textContent=unit
   const lines:Line[]=[{
-    name:'历史源场',title:'历史源场',key:'source',color:'var(--source)',
-    values:[...history.values,baseline.value,...forecast.dates.map(()=>null)]
+    name:'源场',title:'已发布源场',key:'source',color:'var(--source)',
+    values:observations
   }]
-  // Each run owns its own array. Only the observed baseline is shared.
-  for(const run of forecast.series){
+  for(const run of predictions){
     const name=run.provider==='copernicus'?'Copernicus':runLabel(run)
-    lines.push({key:run.provider+'/'+run.method,name,
-      title:runLabel(run)+' · '+run.batch_date+' 批次'+(run.run_time?' · '+run.run_time:''),
+    lines.push({key:run.forecast_id,name,
+      title:runLabel(run),
       color:'var(--'+run.provider+')',model:run.provider==='model',
-      values:[...history.dates.map(()=>null),baseline.value,...run.values]})
+      values:run.values})
   }
   svg.replaceChildren();keys.replaceChildren();tip.hidden=true
   const table=el<HTMLTableElement>('dayTable')
@@ -39,12 +41,12 @@ export function drawChart(data:Series){
     const row=body.insertRow()
     if(i===base)row.className='baseDay'
     row.insertCell().textContent=date
-    for(const line of lines)row.insertCell().textContent=fmt(i===base&&line.key!=='source'?null:line.values[i])
+    for(const line of lines)row.insertCell().textContent=fmt(line.values[i])
   })
   const w=svg.clientWidth,h=svg.clientHeight,left=49,right=w-22,top=30,bottom=h-32
   stopChart()
   observer=new ResizeObserver(()=>{
-    if(svg.clientWidth&&(svg.clientWidth!==w||svg.clientHeight!==h))drawChart(data)
+    if(svg.clientWidth&&(svg.clientWidth!==w||svg.clientHeight!==h))drawChart(data,aligned,refresh)
   })
   observer.observe(svg)
   svg.setAttribute('viewBox','0 0 '+w+' '+h)
@@ -61,32 +63,52 @@ export function drawChart(data:Series){
   }
   const label=(x:number,y:number,text:string,anchor='middle',color='var(--text-2)')=>
     shape('text',{x,y,'text-anchor':anchor,fill:color,stroke:'none'},svg,text)
-  shape('rect',{x:x(base),y:top,width:right-x(base),height:bottom-top,fill:'#38bdf80c',stroke:'none'})
+  const today=utcDay()
+  const lastPast=dates.filter(day=>day<=today).length-1
+  if(lastPast<dates.length-1){
+    const start=x(Math.max(0,lastPast))
+    shape('rect',{x:start,y:top,width:right-start,height:bottom-top,fill:'#38bdf80c',stroke:'none'})
+  }
   for(let i=0;i<=4;i++){
     const v=min+(max-min)*i/4
     shape('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'var(--line)','stroke-width':1})
     if(numbers.length)label(left-7,y(v)+5,fmt(v),'end')
   }
-  for(const i of [0,3,base,base+4,dates.length-1])
+  for(const i of (right-left<240?[0,base,dates.length-1]:[0,3,base,base+4,dates.length-1]))
     label(x(i),h-8,dates[i].slice(5).replace('-','/'),'middle',i===base?'var(--accent)':'var(--text-2)')
   shape('line',{x1:x(base),x2:x(base),y1:top-6,y2:bottom,stroke:'var(--accent)','stroke-width':1,'stroke-dasharray':'4 4'})
-  label(x(base),16,baseline.date===utcDay()?'今天':'基准日','middle','var(--accent)')
-  label(right-5,16,'预报','end')
+  label(x(base),16,'基准日','middle','var(--accent)')
+  if(lastPast>=0&&predictions.some(l=>l.values.slice(0,lastPast+1).some(v=>v!==null)))label(left,16,'历史预报','start')
+  if(lastPast<dates.length-1)label(right-5,16,'未来预报','end')
   const guide=shape('g',{})
   const dismiss=()=>{guide.replaceChildren();tip.hidden=true}
   for(const line of lines){
     const group=shape('g',{stroke:line.color,'stroke-width':line.model?2.5:2,fill:'none'})
     if(line.model)group.classList.add('aiCurve')
-    let path='',connected=false
+    const source=line.key==='source'
+    const path=(from:number,to:number,dashed:boolean)=>{
+      let d='',connected=false
+      for(let i=from;i<=to;i++){
+        const v=line.values[i]
+        if(v===null||!Number.isFinite(v)){connected=false;continue}
+        d+=(connected?'L':'M')+x(i)+','+y(v)
+        connected=true
+      }
+      if(d)shape('path',{d,'stroke-dasharray':dashed?'4 3':'none'},group)
+    }
+    if(source)path(0,dates.length-1,false)
+    else{
+      path(0,lastPast,true)
+      if(lastPast<dates.length-1)path(Math.max(0,lastPast),dates.length-1,false)
+    }
     line.values.forEach((v,i)=>{
-      if(v===null||!Number.isFinite(v)){connected=false;return}
-      path+=(connected?'L':'M')+x(i)+','+y(v)
-      connected=true
-      if(i!==base)shape('circle',{cx:x(i),cy:y(v),r:line.model?2.9:2.45,fill:line.color,stroke:'none'},group)
+      if(v===null||!Number.isFinite(v))return
+      const past=!source&&i<=lastPast
+      shape('circle',{cx:x(i),cy:y(v),r:source&&i===base?3.4:past?3.1:2.5,fill:past?'var(--abyss-900)':line.color,
+        stroke:past?line.color:'none','stroke-width':1.6},group)
     })
-    shape('path',{d:path},group)
     const key=document.createElement('button')
-    key.textContent=line.name;key.title=line.title;key.style.setProperty('--curve',line.color)
+    key.textContent=line.name;key.title=line.title+(source?'':' · 虚线为历史预报');key.style.setProperty('--curve',line.color)
     const sync=()=>{
       const on=!hidden.has(line.key)
       group.style.display=on?'':'none';key.ariaPressed=String(on)
@@ -94,13 +116,23 @@ export function drawChart(data:Series){
     key.onclick=()=>{if(hidden.has(line.key))hidden.delete(line.key);else hidden.add(line.key);sync();dismiss()}
     sync();keys.append(key)
   }
-  if(baseline.value!==null)
-    shape('circle',{cx:x(base),cy:y(baseline.value),r:4.5,fill:'var(--accent)',stroke:'#e6f4fa','stroke-width':2})
   if(!numbers.length)label((left+right)/2,h/2,'此格点暂无有效值')
-  else if(!forecast.series.length)label((x(base)+right)/2,top+18,'暂无可用预报')
+  else if(!predictions.length)label(right,top+16,'暂无可用预报','end')
+  // Reposition two SVG elements during playback without rebuilding paths or the daily table.
+  const marker=shape('g',{id:'playhead','pointer-events':'none'})
+  shape('line',{y1:top,y2:bottom,stroke:'#f8fafc','stroke-width':1.4,opacity:.85},marker)
+  const dot=shape('circle',{r:4.6,fill:'#071626',stroke:'#fff','stroke-width':2},marker)
+  cursor=(position,value)=>{
+    marker.setAttribute('visibility',position<0?'hidden':'visible')
+    marker.setAttribute('transform','translate('+x(position)+' 0)')
+    dot.setAttribute('visibility',value===null||position<0?'hidden':'visible')
+    if(value!==null)dot.setAttribute('cy',String(y(value)))
+  }
+  refresh()
   svg.append(guide)
   let current=base
   function inspect(i:number){
+    if(i===current&&!tip.hidden)return
     current=i;guide.replaceChildren()
     const px=x(i)
     shape('line',{x1:px,x2:px,y1:top-3,y2:bottom,stroke:'#d7effaaa','stroke-width':1},guide)
@@ -108,9 +140,9 @@ export function drawChart(data:Series){
     title.textContent=dates[i]+'  ·  '+unit
     tip.replaceChildren(title)
     for(const line of lines){
-      // A branch starts at the source observation. It is not a D+0 forecast.
-      const val=i===base&&line.key!=='source'?null:line.values[i]
-      if(!hidden.has(line.key)&&val!==null&&Number.isFinite(val)){
+      const val=line.values[i]
+      if(hidden.has(line.key))continue
+      if(val!==null&&Number.isFinite(val)){
         shape('circle',{cx:px,cy:y(val),r:4,stroke:line.color,fill:'var(--abyss-900)','stroke-width':2},guide)
       }
       const row=document.createElement('div'),number=document.createElement('b')

@@ -1,16 +1,24 @@
-import {demo} from './types'
-import type {Batch,Dataset,Manifest,Meta,Series} from './types'
-import {simulate} from './demo/fields'
+import type {Forecast,Dataset,Manifest,Meta,Series} from './types'
 
 const base='/api/v1'
 async function send(path:string, init:RequestInit={}) {
   const url=path.startsWith('/api/')?path:base+path
-  const response=await (demo?simulate(url,init.signal):fetch(url,init))
+  init.signal?.throwIfAborted()
+  const timeout=AbortSignal.timeout(init.method==='POST'?600000:30000)
+  const signal=init.signal?AbortSignal.any([init.signal,timeout]):timeout
+  let response:Response
+  try{response=await fetch(url,{...init,signal})}
+  catch(error){
+    if(init.signal?.aborted)throw error
+    if(timeout.aborted)throw Error('请求超时，请重试')
+    throw Error('无法连接数据服务，请检查网络')
+  }
   if(response.status===304)return response
   if(!response.ok){
     if([404,409].includes(response.status)&&url.includes('forecast_id='))throw Error('预报已更新或过期，请刷新目录')
     if(response.status===409)throw Error('数据版本已更新，请刷新目录')
     const body=await response.json().catch(()=>({}))
+    if(response.status===503)throw Error('数据服务暂不可用，请稍后重试')
     throw Error(body.message || 'HTTP '+response.status)
   }
   return response
@@ -25,7 +33,7 @@ export const types=()=>get<Dataset[]>('/datasets/types')
 export const sources=()=>get<Dataset[]>('/datasets')
 export async function catalog(tag?:string|null){
   const res=await send('/forecasts',{headers:tag?{'If-None-Match':tag}:{}})
-  return {tag:res.headers.get('ETag'),batches:res.status===304?null:await unwrap<Batch[]>(res)}
+  return {tag:res.headers.get('ETag'),forecasts:res.status===304?null:await unwrap<Forecast[]>(res)}
 }
 export function metadata(dataset:string,params=new URLSearchParams(),signal?:AbortSignal){
   return get<Meta>('/datasets/'+encodeURIComponent(dataset)+'/metadata?'+params,signal)
@@ -42,7 +50,6 @@ type Receipt={upload_id:string;original_filename:string;filename:string;status:'
 type Task={status:'queued'|'processing'|'failed'|'published';reason:string|null}
 export type UploadStage='uploading'|'queued'|'processing'|'published'|'pending'
 export async function upload(dataset:string,file:File,report:(stage:UploadStage,message:string)=>void){
-  if(demo)throw Error('演示数据不支持上传')
   const data=new FormData()
   data.set('dataset_id',dataset);data.set('file',file);data.set('filename',file.name)
   report('uploading','正在上传文件…')
@@ -50,7 +57,12 @@ export async function upload(dataset:string,file:File,report:(stage:UploadStage,
   report('queued',receipt.original_filename+' 已加入预处理队列')
   for(let i=0;i<60;i++){
     await new Promise(resolve=>setTimeout(resolve,2000))
-    const task=await get<Task>('/datasets/uploads/'+receipt.upload_id)
+    let task:Task
+    try{task=await get<Task>('/datasets/uploads/'+encodeURIComponent(receipt.upload_id))}
+    catch{
+      report('pending','文件已提交，暂时无法查询进度。任务编号 '+receipt.upload_id)
+      return
+    }
     if(task.status==='failed')throw Error(task.reason||'预处理失败')
     if(task.status==='published'){report('published',receipt.original_filename+' 已发布，请刷新目录。');return}
     report(task.status,task.status==='processing'?'正在预处理文件，请稍候…':'正在排队，等待预处理…')

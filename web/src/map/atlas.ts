@@ -2,7 +2,7 @@ import topology from 'world-atlas/countries-50m.json'
 import {feature,mesh} from 'topojson-client'
 import type {Topology,GeometryObject} from 'topojson-specification'
 
-// Keep the same unwrapped rings for the display, pointer tests and synthetic mask.
+// Keep the same unwrapped rings for the display, pointer tests and contour mask.
 const atlas=topology as unknown as Topology
 let shape:Path2D,borders:Path2D
 function trace(path:Path2D,ring:number[][],closed:boolean){
@@ -60,7 +60,7 @@ export function landLayer(ctx:CanvasRenderingContext2D,west:number,north:number,
   ctx.restore()
 }
 
-// Rasterize the demo mask once. Also used for contour label clearance.
+// Rasterize the land mask once for contour label clearance.
 const W=4320,H=2041
 let mask:Uint8Array|undefined
 export function land(){

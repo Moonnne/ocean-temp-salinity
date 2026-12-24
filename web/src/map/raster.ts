@@ -1,3 +1,4 @@
+import {longitude} from './world'
 import {landLayer} from './atlas'
 import {geography,isolines} from './cartography'
 import type {MapSettings} from './cartography'
@@ -15,7 +16,7 @@ export function cell(edges:number[],value:number,ascending:boolean) {
   return left;
 }
 export function column(meta:Meta,lon:number) {
-  if (lon < -180 || lon > 180) return -1;
+  lon=longitude(lon)
   const edges=meta.longitude_edges;
   if(lon<edges[0])lon+=360;
   else if(lon>=edges.at(-1)!)lon-=360;
@@ -24,8 +25,7 @@ export function column(meta:Meta,lon:number) {
 
 function frameTile(field:Frame,row:number,col:number){
   const f=field.factor;
-  const at=(n:number)=>field.tiles.get(tileKey(n,Math.floor(row/n),Math.floor(col/n)))
-  return at(f)??at(f===1?3:1)
+  return field.tiles.get(tileKey(f,Math.floor(row/f),Math.floor(col/f)))
 }
 function fieldValue(weight:number,tile:Tile,next:Tile|null|undefined,col:number,row:number){
   const value=sample(tile,col,row);
@@ -72,7 +72,7 @@ function spatial(data:Float32Array,stride:number,x:number,y:number,smooth:boolea
 }
 
 function pixelAxes(w:number,h:number,[west,south,east,north]:number[],meta:Meta){
-  const key=[w,h,west,south,east,north,meta.version].join('/');
+  const key=[w,h,west,south,east,north,meta.grid_id].join('/');
 
   const position=(edges:number[],i:number,v:number)=>{
     if(i<0)return -1
@@ -87,17 +87,19 @@ function pixelAxes(w:number,h:number,[west,south,east,north]:number[],meta:Meta)
     const v=north-(y+.5)*(north-south)/h
     return position(meta.latitude_edges,cell(meta.latitude_edges,v,false),v)
   })
-  function runs(indices:Float32Array){
+  function runs(indices:Float32Array,factor:number){
     const result=[];
     for(let start=0,end;start<indices.length;start=end){
-      const block=Math.floor(indices[start]/meta.block_size);
+      const span=meta.block_size*factor,block=Math.floor(indices[start]/span);
       end=start+1;
-      while(end<indices.length && Math.floor(indices[end]/meta.block_size)===block)end++;
-      if(block>=0)result.push({start,end,block});
+      while(end<indices.length && Math.floor(indices[end]/span)===block)end++;
+      if(block>=0)result.push({start,end,block:block*factor});
     }
     return result;
   }
-  return {key,cols,rows,xRuns:runs(cols),yRuns:runs(rows)};
+  const native={xRuns:runs(cols,1),yRuns:runs(rows,1)}
+  const coarse={xRuns:runs(cols,3),yRuns:runs(rows,3)}
+  return {key,cols,rows,runs:(factor:number)=>factor===3?coarse:native}
 
 }
 
@@ -186,6 +188,7 @@ export function makeRenderer(surface:HTMLCanvasElement){
       textures.set(data,texture(unit))
       gl.texImage2D(gl.TEXTURE_2D,0,gl.R32UI,tile.width+2,tile.height+2,0,gl.RED_INTEGER,gl.UNSIGNED_INT,new Uint32Array(data.buffer))
     }
+    return textures.get(data)!
   }
   const visible=new Set<Float32Array>()
   return (w:number,h:number,lookup:Axes,blend:Scene,{minimum,maximum,colorTable}:Scale,smooth:boolean)=>{
@@ -209,12 +212,15 @@ export function makeRenderer(surface:HTMLCanvasElement){
     gl.uniform1f(u.low,minimum);gl.uniform1f(u.high,maximum);
     gl.uniform1f(u.fraction,blend?.weight||0);
     gl.enable(gl.SCISSOR_TEST);
-    for(const y of lookup.yRuns)for(const x of lookup.xRuns){
+    const {xRuns,yRuns}=lookup.runs(blend.left.factor)
+    for(const y of yRuns)for(const x of xRuns){
       const a=frameTile(blend.left,y.block,x.block);
       const b=blend?.weight?frameTile(blend.right!,y.block,x.block):a;
       if(!a||!b||a.factor!==b.factor)continue;
 
-      field(3,a,blend.left);field(4,b,blend.weight?blend.right!:blend.left);
+      const first=field(3,a,blend.left)
+      if(blend.weight)field(4,b,blend.right!)
+      else bind(4,first)
       gl.uniform2i(u.origin,a.source_col_start,a.source_row_start);
       gl.uniform1i(u.factor,a.factor);
       gl.scissor(x.start,h-y.end,x.end-x.start,y.end-y.start);
@@ -233,7 +239,8 @@ function paintCPU(ctx:CanvasRenderingContext2D,w:number,h:number,lookup:Axes,ble
     imageBuffer=ctx.createImageData(w,h);
   const pixels=new Uint32Array(imageBuffer.data.buffer), colors=new Uint32Array(colorTable.buffer);
   pixels.fill(0);
-  for(const y of lookup.yRuns)for(const x of lookup.xRuns){
+  const {xRuns,yRuns}=lookup.runs(blend.left.factor)
+  for(const y of yRuns)for(const x of xRuns){
     const tile=frameTile(blend.left,y.block,x.block);
     if(!tile)continue;
     const next=blend?.weight?frameTile(blend.right!,y.block,x.block):null;
@@ -253,14 +260,15 @@ function paintCPU(ctx:CanvasRenderingContext2D,w:number,h:number,lookup:Axes,ble
 }
 
 
-export function probe({left}:Scene,coord:number[]){
+export function probe({left,right,weight}:Scene,coord:number[]){
   const m=left.metadata,c=column(m,coord[0]),r=cell(m.latitude_edges,coord[1],false)
   if(c<0||r<0)return null
   const row=Math.floor(r/m.block_size),col=Math.floor(c/m.block_size)
   const tile=frameTile(left,row,col)
   if(!tile)return null
   const f=tile.factor,x=c-c%f,y=r-r%f
-  return {factor:f,value:sample(tile,c,r),
+  const next=right&&frameTile(right,row,col)
+  return {value:fieldValue(weight,tile,next?.factor===f?next:null,c,r),
     box:[m.longitude_edges[x],m.latitude_edges[Math.min(y+f,m.height)],m.longitude_edges[Math.min(x+f,m.width)],m.latitude_edges[y]]}
 }
 
@@ -279,10 +287,12 @@ export function renderer(surface:HTMLCanvasElement,canvas:HTMLCanvasElement,over
     if(!w||!h)return
     for(const c of [canvas,overlay,curves.canvas])if(c.width!==w||c.height!==h){c.width=w;c.height=h}
     const [west,,east,north]=extent,res=(east-west)/w
-    const overlayKey=[w,h,...extent,settings.lines,settings.names,settings.right,settings.left,document.documentElement.className].join('/')
+    const overlayKey=[w,h,...extent,settings.lines,settings.names,settings.right,settings.left,settings.bottom,document.documentElement.className].join('/')
     if(last!==overlayKey){
       top.clearRect(0,0,w,h)
-      landLayer(top,west,north,res)
+      for(let world=Math.floor((west+180)/360);world<=Math.floor((east+180)/360);world++){
+        landLayer(top,west-360*world,north,res)
+      }
       geography(top,west,north,res,settings)
       last=overlayKey
     }
@@ -294,7 +304,7 @@ export function renderer(surface:HTMLCanvasElement,canvas:HTMLCanvasElement,over
       return
     }
     const meta=scene.left.metadata
-    const key=[w,h,...extent,meta.version].join('/')
+    const key=[w,h,...extent,meta.grid_id].join('/')
     if(axes?.key!==key)axes=pixelAxes(w,h,extent,meta)
     const accelerated=gpu?.(w,h,axes,scene,scale,settings.smooth)??false
     surface.hidden=!accelerated;canvas.hidden=accelerated
@@ -311,12 +321,17 @@ export function renderer(surface:HTMLCanvasElement,canvas:HTMLCanvasElement,over
     if(lastCurves!==curveKey){
       curves.clearRect(0,0,w,h)
       if(settings.contours&&scene.left.depthIndex>=0){
-        const size=meta.block_size
+        // A contour pass can visit >50,000 cells. Index the tiles once, outside that loop.
+        const span=meta.block_size*scene.left.factor,cols=Math.ceil(meta.width/span)
+        const table=(frame:Frame)=>{
+          const tiles:Tile[]=[]
+          for(const tile of frame.tiles.values())tiles[tile.block_row*cols+tile.block_col]=tile
+          return tiles
+        }
+        const left=table(scene.left),right=scene.right&&table(scene.right)
         isolines(curves,west,north,res,scene.left,scale,settings,(c,r)=>{
-          const row=Math.floor(r/size),col=Math.floor(c/size)
-          const a=frameTile(scene.left,row,col)
-          if(!a||a.factor!==scene.left.factor)return NaN
-          return fieldValue(scene.weight,a,scene.right&&frameTile(scene.right,row,col),c,r)
+          const i=Math.floor(r/span)*cols+Math.floor(c/span)
+          return left[i]?fieldValue(scene.weight,left[i],right?.[i],c,r):NaN
         })
       }
       lastCurves=curveKey

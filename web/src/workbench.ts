@@ -1,12 +1,7 @@
-import {button,element as el,select,input} from './types'
+import {button,element as el,select} from './types'
 import {tables,colorScale} from './palette'
 import {icon} from './icons'
 import {options} from './dock'
-
-export const regions:Record<string,number[]>={
-  south:[103,4,127,26],kuroshio:[119,20,149,42],equator:[-146,-13,-94,16],
-  guinea:[-21,-10,12,15],gulf:[-83,23,-48,48]
-}
 
 export function palettePicker(){
   const box=el('palettes'),trigger=button('paletteButton'),value=select('palette')
@@ -15,7 +10,7 @@ export function palettePicker(){
   for(const name of tables.keys()){
     const b=document.createElement('button'),bar=document.createElement('span')
     bar.style.background=colorScale(name,0,1,32,0).gradient
-    b.append(bar,name);b.value=name
+    b.append(bar,name);b.value=name;b.title='使用 '+name
     b.onclick=()=>{
       value.value=name;value.dispatchEvent(new Event('input'))
       show(false);trigger.focus()
@@ -85,6 +80,7 @@ export function depthRail(){
     el('rail').hidden=false
     if(levels.join()!==values.join()){
       clearTimeout(timer);levels=values
+      track.classList.toggle('single',levels.length===1)
       const last=levels.at(-1)??1
       positions=levels.map((v,i)=>levels.length===1?0:100*(.7*i/(levels.length-1)+.3*(v-levels[0])/Math.max(1,last-levels[0])))
       track.replaceChildren(...levels.map((v,i)=>{
@@ -105,21 +101,12 @@ export function depthRail(){
   }
 }
 
-export function scaleBar(res:number,lat:number){
+export function scaleBar(res:number,lat:number,minRes:number){
   const km=res*111.195*Math.max(.01,Math.cos(lat*Math.PI/180))
-  const mag=10**Math.floor(Math.log10(120*km)),length=mag*([5,2,1].find(n=>mag*n<=120*km)??1)
+  // At the zoom limit aim for 10 km, using shorter distances near the poles.
+  const target=Math.min(144*km,10*(res/minRes))
+  const mag=10**Math.floor(Math.log10(target)),length=mag*([5,2,1].find(n=>mag*n<=target)??1)
   const bar=el('scaleBar')
   bar.style.width=length/km+'px'
   bar.textContent=+length.toPrecision(4)+' km'
-}
-export function previewTime(times:()=>string[]){
-  const slider=input('timeline'),tip=el('timeTip')
-  slider.onpointermove=e=>{
-    const rect=el('track').getBoundingClientRect(),list=times(),n=list.length-1
-    if(n<=0)return
-    const i=Math.max(0,Math.min(n,Math.round((e.clientX-rect.left)*n/rect.width)))
-    tip.style.left=i/n*100+'%'
-    tip.textContent=list[i].slice(0,16).replace('T',' ')+' UTC';tip.hidden=false
-  }
-  slider.onpointerleave=()=>tip.hidden=true
 }
