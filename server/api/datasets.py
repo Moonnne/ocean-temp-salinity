@@ -24,8 +24,12 @@ def forecasts(dataset_id: str | None = None, provider: str | None = None,
     if dataset_id is not None and dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
     entries = forecast_catalog.list_series(dataset_id, provider, method)
+    return directory_response(entries, if_none_match, response)
+
+
+def directory_response(entries, if_none_match, response, revisions=()):
     if response is not None:
-        tag = blake2s(repr(entries).encode(), digest_size=16).hexdigest()
+        tag = blake2s(repr((entries, revisions)).encode(), digest_size=16).hexdigest()
         headers = {"ETag": f'W/"{tag}"', "Cache-Control": "private, no-cache"}
         if if_none_match and any(t.strip().removeprefix("W/") in ("*", f'"{tag}"')
                                  for t in if_none_match.split(",")):
@@ -70,9 +74,12 @@ def timeseries(dataset_id: str, base_date: date, longitude: Annotated[float, Que
         raise HTTPException(422, "Invalid point, date or layer.") from None
 
 
-@router.get("/datasets")
-def datasets() -> ApiResponse[list[schemas.Dataset]]:
-    return success(service.dataset_entries(published_only=True))
+@router.get("/datasets", responses={304: {"description": "Unchanged source directory"}})
+def datasets(if_none_match: Annotated[str | None, Header()] = None,
+             response: Response = None) -> ApiResponse[list[schemas.Dataset]]:
+    entries = service.dataset_entries(published_only=True)
+    revisions = service.dataset_revisions(entries) if response is not None else ()
+    return directory_response(entries, if_none_match, response, revisions)
 
 
 @router.get("/datasets/types")

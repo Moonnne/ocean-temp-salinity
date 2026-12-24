@@ -49,12 +49,22 @@ class RequestActivity:
                              f"{API_PREFIX}/datasets", f"{API_PREFIX}/datasets/types",
                              f"{API_PREFIX}/openapi.json"))
 
+    metadata_paths = frozenset(f"{API_PREFIX}/datasets/{key}/metadata" for key in service.FIELD_TYPES)
+
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or (scope["method"] in ("GET", "HEAD")
-                                       and scope["path"] in self.lightweight):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        lightweight = path in self.lightweight
+        if path in self.metadata_paths:
+            # The compact directory probe has no selected date or forecast.
+            lightweight = scope.get("query_string") == b"include_grid=false"
+        if path.startswith(f"{API_PREFIX}/datasets/uploads/"):
+            lightweight = True
+        if scope["method"] in ("GET", "HEAD") and lightweight:
             return await self.app(scope, receive, send)
         state = scope["app"].state
         state.requests += 1

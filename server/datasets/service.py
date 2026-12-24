@@ -53,6 +53,20 @@ def dataset_entries(published_only=False):
             if not published_only or next(available_files(key), None)]
 
 
+def dataset_revisions(entries):
+    """Detect daily additions, replacements and removals without reading field values."""
+    revisions = []
+    for entry in entries:
+        key = entry["dataset_id"]
+        for path in daily_files(key):
+            try:
+                revisions.append((key, source_version(path)))
+            except OSError:
+                # A publisher may be replacing the file during enumeration.
+                continue
+    return revisions
+
+
 def source_version(path):
     stat = path.stat()
     day = DAY_SUFFIX.search(path.name)[1]

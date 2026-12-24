@@ -89,12 +89,33 @@ class ContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_directory_polling_does_not_reset_the_forecast_timer(self):
         self.state.last_request = 123.
-        for url in ("/api/v1/forecasts", "/api/v1/datasets", "/api/v1/datasets/types"):
+        for url in ("/api/v1/forecasts", "/api/v1/datasets", "/api/v1/datasets/types",
+                    "/api/v1/datasets/global-temperature/metadata?include_grid=false",
+                    "/api/v1/datasets/uploads/00000000-0000-0000-0000-000000000000"):
             await self.call(url)
             self.assertEqual(self.state.last_request, 123.)
+        await self.call("/api/v1/datasets/global-temperature/metadata")
+        self.assertNotEqual(self.state.last_request, 123.)
+        self.state.last_request = 123.
         await self.call("/api/v1/field/block")
         self.assertNotEqual(self.state.last_request, 123.)
         self.assertEqual(self.state.requests, 0)
+
+    async def test_source_tag_changes_even_if_dataset_names_stay_the_same(self):
+        folder = service.SOURCE / "global-temperature"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "test_2026_12_23.nc"
+        path.write_bytes(b"v1")
+        with patch.object(service, "file_times", return_value=("2026-12-23",)):
+            url = "/api/v1/datasets"
+            status, headers, original = await self.call(url)
+            self.assertEqual(status, 200)
+            check = [(b"if-none-match", headers[b"etag"])]
+            self.assertEqual((await self.call(url, headers=check))[0], 304)
+            path.write_bytes(b"replaced")
+            status, updated, data = await self.call(url, headers=check)
+            self.assertEqual((status, data), (200, original))
+            self.assertNotEqual(updated[b"etag"], headers[b"etag"])
 
     async def test_conditional_directory(self):
         status, headers, data = await self.call("/api/v1/forecasts")

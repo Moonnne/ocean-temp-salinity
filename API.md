@@ -237,7 +237,7 @@ curl.exe "$api/datasets/types"
 {"code":0,"message":"Success","data":[{"dataset_id":"global-salinity","variable":"so"},{"dataset_id":"global-temperature","variable":"thetao"}]}
 ```
 
-**`GET /api/v1/datasets`** 无参数。返回至少有一份通过校验的源场按日 NC 的分类。均为空时返回空数组。
+**`GET /api/v1/datasets`** 无参数。返回至少有一份通过校验的源场按日 NC 的分类。均为空时返回空数组。源场目录支持 `ETag` 与 `If-None-Match`，未变返回 HTTP 304，无正文。日文件新增、替换或移除会更新标签，即使分类名称不变。
 
 ```powershell
 curl.exe "$api/datasets"
