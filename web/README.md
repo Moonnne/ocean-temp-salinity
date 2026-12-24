@@ -1,0 +1,62 @@
+# 温盐地图前端
+
+常规启动使用仓库根目录的 `start.cmd` 或 `start.sh`。FastAPI 监听成功后，脚本检查 Node.js 和 npm，运行 `npm install --include=dev --prefer-offline --no-save --no-audit --no-fund` 和 `npm run build`。访问同一端口的 `/dashboard`，业务请求仍走 `/api/v1`。Vite 只执行构建，不额外监听开发端口。
+
+首页 `/` 跳转到 `/dashboard`。缺少 Node.js 或 npm 时，启动脚本可以直接使用完整的 `web/dist/`，仍需后端的 uv 和 Python 环境。已安装 Node.js 和 npm 时会扫描依赖并重新构建。直接执行 `python -m server.main` 可跳过编译，使用已有 `web/dist/`。仅部署构建产物时请将完整的 `dist/` 放在项目的 `web/` 下。
+
+## 开发
+
+在 `web/` 使用 Node.js 22.12+。首次安装运行 `npm ci`，开发运行 `npm run dev`，使用开发地址的根路径。默认代理地址为 `http://127.0.0.1:8000`，可在 `web/.env.local` 设置 `VITE_API_TARGET=http://127.0.0.1:7891`。不要将凭据放在前端配置里。
+
+- `npm run check` 执行严格类型检查、Prettier 校验和测试。`npm run format` 统一源码格式。
+- `npm run build` 生成 `dist/`。`npm run preview` 通过 `/dashboard/` 验证生产构建。构建保留已有输出，发布使用干净工作区生成的目录。
+- 如需独立部署，在站点的 `/dashboard/` 发布整个 `dist/`，并将 `/api/v1/` 转发到后端。保留静态文件的原始路径，`.gz` 文件以原始压缩字节提供，交给浏览器的 DecompressionStream 解压。
+
+## 自动刷新
+
+可见且未播放的页面每 5 分钟通过 `If-None-Match` 检查源场与预报目录。两者均未变化时无需读取元数据。隐藏期间不发起轮询，返回页面后若距上次检查已满 5 分钟会立即检查。手动刷新仍在管理菜单中。地图、点位和上传请求参与后端空闲判断，目录检查不打断后台预测。
+
+## 维护
+
+| 位置 | 负责内容 |
+| --- | --- |
+| `src/main.ts`、`src/app.ts` | 启动和协调数据、图层、时间轴与选点 |
+| `src/data/` | 接口契约、请求、目录刷新、日期窗口、播放和偏好 |
+| `src/map/` | OpenLayers 视野、坐标、分块、WebGL 和 Canvas 绘制、海岸、地名和等值线 |
+| `src/analysis/` | 选点、对齐各来源的序列、图表、剖面和 CSV |
+| `src/ui/`、`src/styles/` | 控件、显示名称、单位、样式 |
+| `src/palettes/` | cmocean 的六套 256 级 RGB 色表和许可 |
+
+`map/placeNames.ts` 保留手工标注的海域、洋流与地理名称，`places.json` 是生成的双语索引。海域优先，城市只保留首都或 Natural Earth 的 `POP_MAX` 达到 200 万的城市，按人口和视野避让。缺少某语言时仅显示已有名称。不要对海域套用城市过滤。
+
+地图按 CSS 像素选择数据采样档位，标注和等值线单独使用高分屏画布。等值线按当前 1×1 或 3×3 图层的每个格点中心计算，不再根据屏幕尺寸跳格。平滑模式下，Worker 对高倍率下穿过等值线的网格按双线性曲面细分。拖动和缩放期间同步变换地图各层，停稳后按实际视野重绘。缺测区域不造值。海岸线只影响绘制和陆地拾取，不改变温盐数值或网格精度。
+
+## 离线制图
+
+Vite 从 `web/maps/` 复制现有资源。浏览器按需从同源 `/dashboard/osm/` 获取索引和分块，每次最多并发 4 个分块，已加载的分块在浏览器内存中复用。静态服务支持 ETag 复验。地图页不会从 OpenStreetMap 在线拉取瓦片。
+
+Natural Earth 提供适合全球和区域视野的简化海岸线，10m 表示 1∶1000 万。OSM Land Polygons 在沿岸放大时呈现更细的岛礁和岸线。分辨率达到 0.012 度/CSS 像素或更细时，优先按需读取本地 5° × 5° OSM 分块。缺少分块时继续使用 Natural Earth。分块目录 `web/maps/osm/` 不纳入 Git，可从已制图的工作区复制整个目录后重新构建。
+
+### 首次构建和离线部署
+
+- `npm run build` 在 Vite 构建前检查分块清单，优先使用完整的 `maps/osm/`，也可复用已打包的 `dist/osm/`。开发模式 `npm run dev` 仅读取本地 `maps/`。
+- 缺失时通过 uv 隔离安装制图依赖，复用或下载下方 WGS84 ZIP，生成分块并最后发布索引。不会重建地名，也不会向 npm 或 Git 提交地图。首次原料约 891 MiB，解压约 1.24 GiB，建议预留 3 GiB。后续有完整分块时不会访问地图源。
+- 网络不可用、制图失败或缺少 uv 时仍可构建 Natural Earth 地图。只使用本地地图可在启动前设置环境变量 `OTS_OSM=local`。此开关只控制制图，依赖安装可能联网。
+- 离线部署直接复制完整的 `web/dist/`，其中包含构建时可用的分块。只需给另一台开发机复用地图时，可将 `dist/osm/` 复制到其 `web/maps/osm/`。
+- 放大后平移时，地图各层一起移动，越过预绘边缘或停止拖动后按实际视野重绘。额外绘制每侧最多 320 × 180 CSS 像素的边距。
+
+### 手动更新海岸线和双语地名
+
+先安装前端依赖，再把以下原料放到项目根目录的 `data/cartography/raw/`。
+
+- 从 [OSM Land Polygons](https://osmdata.openstreetmap.de/data/land-polygons.html) 下载 WGS84 分片版 [land-polygons-split-4326.zip](https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip)。
+- 从 [Natural Earth 官方 GeoJSON](https://github.com/nvkelso/natural-earth-vector/tree/master/geojson) 下载 `ne_10m_geography_marine_polys.geojson`、`ne_110m_admin_0_countries.geojson`、`ne_10m_populated_places.geojson`。
+
+在项目根目录运行以下命令。更新输入时请使用新的原料目录，避免复用已有的解压文件。
+
+```sh
+uv run --no-project --python 3.12 --with shapely --with numpy --with orjson python web/tools/build_atlas.py
+npm --prefix web run build
+```
+
+[自然地理数据 Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) 为公有领域。海岸数据 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，由 [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/info/license.html) 提供。派生海岸分块按 ODbL 1.0 提供。发布时保留署名并提供相应派生数据库或重建所需的变更和方法。前端第三方许可见构建后的 `assets/NOTICE.txt`。

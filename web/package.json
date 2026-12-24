@@ -1,0 +1,27 @@
+{
+  "name": "ocean-fields",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "dev": "vite",
+    "prebuild": "node tools/prepare-maps.mjs",
+    "build": "tsc --noEmit && vite build && node publish.mjs",
+    "preview": "vite preview",
+    "format": "prettier --write \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
+    "format:check": "prettier --check \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
+    "check": "tsc --noEmit && npm run format:check && npm test"
+  },
+  "dependencies": {
+    "@fontsource/barlow": "^5.2.0",
+    "ol": "10.11.0",
+    "topojson-client": "3.1.0",
+    "world-atlas": "2.0.2"
+  },
+  "devDependencies": {
+    "@types/topojson-client": "^3.1.5",
+    "prettier": "3.6.2",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0"
+  }
+}

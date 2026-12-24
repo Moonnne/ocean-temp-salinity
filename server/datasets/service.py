@@ -53,6 +53,20 @@ def dataset_entries(published_only=False):
             if not published_only or next(available_files(key), None)]
 
 
+def dataset_revisions(entries):
+    """Detect daily additions, replacements and removals without reading field values."""
+    revisions = []
+    for entry in entries:
+        key = entry["dataset_id"]
+        for path in daily_files(key):
+            try:
+                revisions.append((key, source_version(path)))
+            except OSError:
+                # A publisher may be replacing the file during enumeration.
+                continue
+    return revisions
+
+
 def source_version(path):
     stat = path.stat()
     day = DAY_SUFFIX.search(path.name)[1]
@@ -268,7 +282,9 @@ def open_field(path):
         yield ds
 
 
-@lru_cache(maxsize=32)
+# Two variables × (15 source days + 3 methods × 15 forecast days), plus headroom.
+# Cache only validated grid descriptors, never file handles or field values.
+@lru_cache(maxsize=128)
 def prepare(path, version, dataset_id=None):
     with open_field(path) as ds:
         variable = FIELD_TYPES[dataset_id or path.parent.name].variable
