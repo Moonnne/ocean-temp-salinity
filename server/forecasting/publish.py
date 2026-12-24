@@ -110,6 +110,6 @@ def publish(frames, method, valid, depths, target, idle, *, prediction=None, res
                 nc.available_at = now.isoformat()
                 nc.run_time = base.stamp.isoformat()
                 nc.source_dataset = grid.dataset_id
-            publish_days(staging, grid.dataset_id, target.parent, batch=base.stamp.date(),
+            publish_days(staging, grid.dataset_id, target.parent, issue_day=base.stamp.date(),
                          reserve_mib=reserve_mib, diagnostics=diagnostics)
     return True

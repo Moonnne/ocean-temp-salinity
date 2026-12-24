@@ -136,14 +136,16 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
     stamp = times[indices[0]]
     name = service.daily_name(variable, day)
     if forecast:
-        path = official_method_dir(key) / capture.isoformat() / name
+        path = official_method_dir(key) / name
     else:
         path = service.SOURCE / key / name
     existing = ()
     refresh = False
     if path.is_file():
         existing = present_layers(path, service.source_version(path), variable, stamp, tuple(targets))
-        refresh = forecast and datetime.now(UTC).timestamp()-path.stat().st_mtime >= refresh_hours*3600
+        if forecast:
+            modified = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            refresh = modified.date() < capture or datetime.now(UTC) - modified >= timedelta(hours=refresh_hours)
     missing = missing_layers(path, targets, existing, manual)
     selected = targets if refresh else missing
     if not selected:
@@ -163,10 +165,13 @@ def sync_day(remote, key, remote_id, day, capture, targets, forecast, refresh_ho
             return "partial"
         with service.IO_LOCK:
             if forecast:
+                now = datetime.now(UTC)
+                if day <= now.date():
+                    return "deferred"
                 with Dataset(staging, "a") as nc:
-                    nc.available_at = datetime.now(UTC).isoformat()
+                    nc.available_at = now.isoformat()
                     nc.source_dataset = remote_id
-                publish_days(staging, key, path.parent, batch=capture, refresh=refresh, reserve_mib=reserve_mib)
+                publish_days(staging, key, path.parent, issue_day=capture, refresh=refresh, reserve_mib=reserve_mib)
             else:
                 folder = service.RAW / key
                 folder.mkdir(parents=True, exist_ok=True)

@@ -77,9 +77,9 @@ def read_band(frames, depth, rows):
 def destination(base, method, valid, provider="algorithm"):
     grid = base.grid
     path = (service.DATA / "forecasts" / provider / grid.dataset_id / method
-            / base.stamp.date().isoformat() / service.daily_name(grid.variable, valid.date()))
+            / service.daily_name(grid.variable, valid.date()))
     if path.resolve() != path.absolute():
-        raise ValueError("Forecast outputs must stay inside the local batch directory")
+        raise ValueError("Forecast outputs must stay inside the local method directory")
     return path
 
 
@@ -96,9 +96,15 @@ def missing_depths(path, base, valid):
     version = service.source_version(path)
     previous, grid = _existing(path, version, base.grid.dataset_id, valid.date())
     stamp = valid.strftime("%Y-%m-%dT%H:%M:%SZ")
-    if (not previous or not previous.run or datetime.fromisoformat(previous.run) != base.stamp
-            or stamp not in previous.layers):
-        raise ValueError("Existing output has a different forecast run or format")
+    if not previous or not previous.run:
+        raise ValueError("Invalid forecast metadata")
+    issued = datetime.fromisoformat(previous.run)
+    if issued > base.stamp:
+        return []
+    if issued < base.stamp:
+        return depths
+    if stamp not in previous.layers:
+        raise ValueError("Invalid forecast time")
     time = grid.times.index(stamp)
     return [z for z in depths if previous.available(stamp, z) is None
             or not service.wet_layer(path, version, base.grid.variable, grid.direct, time,

@@ -15,7 +15,7 @@ import xarray as xr
 from server.config import ForecastSettings
 from server.datasets import service as grids
 from server.datasets.cache import BlockCache
-from server.datasets.forecast_catalog import list_batches, select_grid
+from server.datasets.forecast_catalog import list_series, select_grid
 from server.datasets.preprocess import preprocess
 from server.datasets.timeseries import point_series
 from server.forecasting.algorithms import ALGORITHMS
@@ -55,9 +55,9 @@ class ForecastTests(unittest.TestCase):
         self.source(0, 0.5, 33)
         job = ForecastService(settings(days=2))
         self.assertIsNone(job.run_once(lambda: False))
-        self.assertEqual(list_batches(), [])
+        self.assertEqual(list_series(), [])
         day = job.run_once(lambda: True)
-        self.assertEqual(day.parent.name, self.today.isoformat())
+        self.assertEqual(day.parent.name, "recent_change")
         first = day.stat().st_mtime_ns
         with h5py.File(day) as nc:
             self.assertTrue(nc["so"].shuffle)
@@ -71,7 +71,7 @@ class ForecastTests(unittest.TestCase):
         self.assertNotEqual(day, second)
         self.assertIsNone(job.run_once(lambda: True))
         self.assertEqual(day.stat().st_mtime_ns, first)
-        batch, = list_batches()
+        batch, = list_series()
         self.assertEqual(batch["provider"], "algorithm")
         self.assertEqual(len(batch["times"]), 2)
         grid = select_grid(KEY, batch["times"][0], batch["forecast_id"])
@@ -97,13 +97,28 @@ class ForecastTests(unittest.TestCase):
             self.assertEqual(diagnostics["200.0"]["fallback"], 29)
             np.testing.assert_equal(nc["so"][0, :, 0, 1], [32., 35.])
 
+    def test_next_source_replaces_overlapping_forecast_without_new_series(self):
+        self.source(-1, 1., 32)
+        job = ForecastService(settings("persistence", days=2))
+        tomorrow = job.run_once(lambda: True)
+        initial, = list_series()
+        self.source(0, 1., 34)
+        self.assertEqual(job.run_once(lambda: True), tomorrow)
+        current, = list_series()
+        self.assertEqual(current["forecast_id"], initial["forecast_id"])
+        self.assertNotEqual(current["versions"], initial["versions"])
+        with h5py.File(tomorrow) as nc:
+            self.assertEqual(float(nc["so"][0, 0, 1, 1]), 34.)
+        self.assertNotEqual(job.run_once(lambda: True), tomorrow)
+        self.assertIsNone(job.run_once(lambda: True))
+
     def test_gap_does_not_create_past_or_extended_forecasts(self):
         self.source(-2, 1., 32)
         job = ForecastService(settings("persistence", days=3))
         self.assertIsNotNone(job.run_once(lambda: True))
         self.assertIsNone(job.run_once(lambda: True))
-        batch, = list_batches()
-        self.assertEqual(batch["batch_date"], str(self.today - timedelta(days=2)))
+        batch, = list_series()
+        self.assertNotIn("batch_date", batch)
         self.assertEqual(batch["times"], [f"{self.today + timedelta(days=1)}T00:00:00Z"])
 
     def test_interrupted_calculation_leaves_no_staging_file(self):
@@ -113,7 +128,7 @@ class ForecastTests(unittest.TestCase):
         self.assertIsNone(job.run_once(lambda: next(checks)))
         self.assertTrue((self.root / "downloading").exists())
         self.assertEqual(list(self.root.rglob("*.part")), [])
-        self.assertEqual(list_batches(), [])
+        self.assertEqual(list_series(), [])
         self.assertIsNotNone(job.run_once(lambda: True))
 
     def test_activation_and_no_public_algorithm_routes(self):
@@ -172,11 +187,11 @@ class ForecastTests(unittest.TestCase):
                     poll = callbacks["process_next"]
                     with patch.object(workers, "monotonic", return_value=100.):
                         await poll()
-                        self.assertFalse(list_batches())
+                        self.assertFalse(list_series())
                         state.requests = 0
                         state.last_request = 90.
                         await poll()
-                        self.assertFalse(list_batches())
+                        self.assertFalse(list_series())
                         main_thread = threading.get_ident()
                         original = ForecastService.run_once
 
@@ -187,7 +202,7 @@ class ForecastTests(unittest.TestCase):
                         with patch.object(ForecastService, "run_once", checked):
                             state.last_request = 85.
                             await poll()
-                    self.assertEqual(len(list_batches()), 1)
+                    self.assertEqual(len(list_series()), 1)
 
         asyncio.run(exercise())
 
@@ -258,5 +273,5 @@ class ForecastTests(unittest.TestCase):
         with patch("server.datasets.preprocess.shutil.disk_usage") as disk:
             disk.return_value.free = 0
             self.assertIsNone(job.run_once(lambda: True))
-        self.assertFalse(list_batches())
+        self.assertFalse(list_series())
         self.assertFalse(list(self.root.rglob("*.part")))

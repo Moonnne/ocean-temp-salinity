@@ -18,12 +18,12 @@ router = APIRouter(tags=["Datasets"])
 
 @router.get("/forecasts", responses={**errors(404, 503), 304: {"description": "Unchanged forecast directory"}})
 def forecasts(dataset_id: str | None = None, provider: str | None = None,
-              method: str | None = None, batch_date: date | None = None,
+              method: str | None = None,
               if_none_match: Annotated[str | None, Header()] = None,
-              response: Response = None) -> ApiResponse[list[schemas.ForecastBatch]]:
+              response: Response = None) -> ApiResponse[list[schemas.ForecastSeries]]:
     if dataset_id is not None and dataset_id not in FIELD_TYPES:
         raise HTTPException(404, "Unknown dataset.")
-    entries = forecast_catalog.list_batches(dataset_id, provider, method, batch_date)
+    entries = forecast_catalog.list_series(dataset_id, provider, method)
     if response is not None:
         tag = blake2s(repr(entries).encode(), digest_size=16).hexdigest()
         headers = {"ETag": f'W/"{tag}"', "Cache-Control": "private, no-cache"}
@@ -39,8 +39,8 @@ def published_grid(dataset_id: str, time: str | None = None, forecast_id: str | 
         raise HTTPException(404, "Unknown dataset.")
     try:
         return forecast_catalog.select_grid(dataset_id, time, forecast_id)
-    except forecast_catalog.UnknownBatch:
-        raise HTTPException(404, "Forecast batch unavailable. Refresh the forecast list.") from None
+    except forecast_catalog.UnknownSeries:
+        raise HTTPException(404, "Forecast series unavailable. Refresh the forecast list.") from None
     except KeyError:
         raise HTTPException(422, "Unknown time or missing NetCDF coordinate.") from None
     except ValueError:
@@ -60,8 +60,8 @@ def timeseries(dataset_id: str, base_date: date, longitude: Annotated[float, Que
         raise HTTPException(404, "Unknown dataset.")
     try:
         return success(point_series(dataset_id, base_date, longitude, latitude, depth_m, forecast_id))
-    except forecast_catalog.UnknownBatch:
-        raise HTTPException(404, "Forecast batch unavailable.") from None
+    except forecast_catalog.UnknownSeries:
+        raise HTTPException(404, "Forecast series unavailable.") from None
     except service.SourceChanged:
         raise HTTPException(409, "Data changed. Refresh the forecast list.") from None
     except OSError:

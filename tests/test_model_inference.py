@@ -13,7 +13,7 @@ import xarray as xr
 
 from server.config import ForecastSettings
 from server.datasets import service
-from server.datasets.forecast_catalog import list_batches, select_grid
+from server.datasets.forecast_catalog import list_series, select_grid
 from server.datasets.preprocess import preprocess, publish_days
 from server.datasets.timeseries import point_series
 from server.forecasting.models import MODELS, discover
@@ -131,7 +131,7 @@ class ModelTests(unittest.TestCase):
                     self.assertTrue(await asyncio.to_thread(ready.wait, 5))
                     await tasks["process_next"]()
                     self.assertFalse(download.done())
-                    self.assertEqual(len(list_batches()[0]["times"]), 7)
+                    self.assertEqual(len(list_series()[0]["times"]), 7)
                 finally:
                     finish.set()
                     await download
@@ -149,7 +149,7 @@ class ModelTests(unittest.TestCase):
         self.assertIsNone(job.run_once(lambda: False))
         last = job.run_once(lambda: True)
         self.assertIsNotNone(last)
-        batch, = list_batches()
+        batch, = list_series()
         self.assertEqual((batch["provider"], batch["method"]), ("model", MODEL_ID))
         self.assertEqual(len(batch["times"]), 7)
         grid = select_grid(KEY, batch["times"][0], batch["forecast_id"])
@@ -250,7 +250,7 @@ class ModelTests(unittest.TestCase):
             self.assertIsNone(job.run_once(lambda: load.run.call_count < 1))
             self.assertEqual(load.run.call_count, 1)
             spool = job._active.spool
-            self.assertFalse(list_batches())
+            self.assertFalse(list_series())
             with patch("server.forecasting.publish.publish_days", wraps=publish_days) as writer:
                 path = job.run_once(lambda: True)
             self.assertEqual(writer.call_count, 7)

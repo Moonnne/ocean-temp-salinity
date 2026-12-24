@@ -58,7 +58,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result["history"]["values"], [None]*5+[8., None])
         self.assertEqual(result["forecast"]["series"][0]["values"], [40.]+[None]*5+[56.])
         root = service.DATA / "forecasts"
-        batch = root / "copernicusmarine" / self.key / "operational" / self.today.isoformat()
+        batch = root / "copernicusmarine" / self.key / "operational"
         path = sorted(batch.glob("*.nc"))[0]
         first = path.stat().st_mtime_ns
         synchronize(self.config)
@@ -79,7 +79,7 @@ class SyncTests(unittest.TestCase):
         with xr.open_dataset(path) as sample:
             for category in ("algorithm", "model"):
                 self.assertTrue((root / category / "global-temperature").is_dir())
-                other = root / category / self.key / "test" / self.today.isoformat()
+                other = root / category / self.key / "test"
                 other.mkdir(parents=True)
                 sample.assign_attrs(run_time=self.today.isoformat()+"T00:00:00+00:00").to_netcdf(other/"result.nc")
                 (other / expired.name).touch()
@@ -88,14 +88,14 @@ class SyncTests(unittest.TestCase):
         self.assertTrue((other / expired.name).exists())
         both = timeseries(self.key, self.today, 0., 1., 195.).data["forecast"]["series"]
         self.assertEqual([s["provider"] for s in both], ["copernicus", "algorithm", "model"])
-        self.assertIsNotNone(both[1]["run_time"])
+        self.assertNotIn("run_time", both[1])
         self.assertEqual(both[2]["values"], [140.] + [None]*6)
         self.offline = True
         self.assertEqual(synchronize(self.config), 1)
         self.assertEqual(timeseries(self.key, self.today, 0., 1., 195.).data["forecast"]["series"], both)
 
     def snapshot(self, category, batch, valid, *, late=False, run=None):
-        folder = service.DATA / "forecasts" / category / self.key / "test" / batch.isoformat()
+        folder = service.DATA / "forecasts" / category / self.key / "test"
         path = service.DATA / "incoming.nc"
         with self.remote(variables=["so"]) as ds:
             stamp = valid if late else batch
@@ -103,14 +103,14 @@ class SyncTests(unittest.TestCase):
             if run is not None:
                 attrs["run_time"] = run
             ds.isel(time=[2]).assign_coords(time=[np.datetime64(valid, "ns")]).assign_attrs(attrs).to_netcdf(path)
-        return publish_days(path, self.key, folder, batch=batch)[0]
+        return publish_days(path, self.key, folder, issue_day=batch)[0]
 
     def test_forecast_only_map_and_version_isolation(self):
         day = self.today + timedelta(days=1)
         for category in ("algorithm", "model"):
             self.snapshot(category, self.today, day)
         self.assertEqual(datasets().data, [])
-        entries = forecasts(self.key, method="test", batch_date=self.today).data
+        entries = forecasts(self.key, method="test").data
         self.assertEqual(len(entries), 2)
         stamp = f"{day}T00:00:00Z"
         grids = []
@@ -144,24 +144,43 @@ class SyncTests(unittest.TestCase):
                 published_grid(key, stamp, identifier)
             self.assertEqual(error.exception.status_code, 404)
 
-    def test_missing_layers_and_different_runs_never_mix(self):
+    def test_different_issue_times_share_one_series(self):
         yesterday = self.today - timedelta(days=1)
         for lead in (1, 2):
             self.snapshot("model", self.today, self.today + timedelta(days=lead),
                           run=f"{yesterday}T0{lead}:00:00Z")
-        first, second = forecasts(self.key, "model").data
+        first, = forecasts(self.key, "model").data
         line, = timeseries(self.key, self.today, 0, 1, 195).data["forecast"]["series"]
         self.assertEqual(line["forecast_id"], first["forecast_id"])
-        self.assertEqual(line["values"], [None, 40.] + [None] * 5)
-        self.assertNotEqual(first["forecast_id"], second["forecast_id"])
-        self.assertEqual(len(first["times"]), 1)
-        with self.assertRaises(HTTPException) as missing:
-            published_grid(self.key, second["times"][0], first["forecast_id"])
-        self.assertEqual(missing.exception.status_code, 422)
+        self.assertEqual(line["values"], [40., 40.] + [None] * 5)
+        self.assertNotIn("batch_date", first)
+        self.assertEqual(len(first["times"]), 2)
+        for stamp in first["times"]:
+            self.assertEqual(published_grid(self.key, stamp, first["forecast_id"]).selected_time, stamp)
         comparison = timeseries(self.key, self.today, 0, 1, 200, first["forecast_id"]).data["comparison"]
         self.assertIsNone(comparison["rows"][0]["prediction"])
         self.assertEqual(comparison["count"], 0)
         self.assertIsNone(comparison["rmse"])
+
+    def test_rollover_keeps_today_and_replaces_future(self):
+        yesterday = self.today - timedelta(days=1)
+        tomorrow = self.today + timedelta(days=1)
+        def issue(day, valid):
+            return self.snapshot("algorithm", day, valid, run=f"{day}T00:00:00Z")
+        preserved = issue(yesterday, self.today)
+        stamp = preserved.stat().st_mtime_ns
+        target = issue(yesterday, tomorrow)
+        initial, = forecasts(self.key).data
+        self.offset = 100
+        self.assertEqual(issue(self.today, tomorrow), target)
+        current, = forecasts(self.key).data
+        self.assertEqual(current["forecast_id"], initial["forecast_id"])
+        self.assertNotEqual(current["versions"], initial["versions"])
+        self.assertEqual(len(current["times"]), 2)
+        self.assertEqual(preserved.stat().st_mtime_ns, stamp)
+        self.assertEqual(timeseries(self.key, self.today, 0, 1, 195).data["forecast"]["series"][0]["values"][0], 140.)
+        with self.assertRaises(ValueError):
+            issue(yesterday, tomorrow)
 
     def test_retention_by_valid_day_and_historical_comparison(self):
         week = timedelta(days=7)
@@ -170,40 +189,46 @@ class SyncTests(unittest.TestCase):
         for category in ("algorithm", "model", "copernicusmarine"):
             old = self.snapshot(category, boundary - week, boundary - timedelta(days=1))
             retained = self.snapshot(category, boundary - week, boundary)
-            self.assertEqual(forecasts(self.key, batch_date=boundary - week).data[0]["times"],
+            self.assertEqual(forecasts(self.key).data[0]["times"],
                              [f"{boundary}T00:00:00Z"])
             expire_forecasts(self.today)
             self.assertFalse(old.exists())
             self.assertTrue(retained.exists())
         self.config.history_lookback_days = 7
         synchronize(self.config)
-        for late in (False, True):
+        for late in (True, False):
             batch = past - timedelta(days=1 + int(late))
-            self.snapshot("model", batch, past, late=late)
-            item, = forecasts(self.key, "model", "test", batch).data
+            self.snapshot("model", batch, past, late=late, run=f"{batch}T00:00:00Z")
+            item, = forecasts(self.key, "model", "test").data
             result = timeseries(self.key, self.today, 0, 1, 195, item["forecast_id"]).data
             comparison = result["comparison"]
-            self.assertEqual(comparison["rows"][0]["reference"], 8.)
+            row = next(r for r in comparison["rows"] if r["time"].startswith(str(past)))
+            self.assertEqual(row["reference"], 8.)
             self.assertEqual(comparison["count"], 0 if late else 1)
             self.assertEqual(comparison["mae"], None if late else 32.)
             self.assertEqual(comparison["rmse"], None if late else 32.)
-            self.assertEqual(comparison["rows"][0]["on_time"], not late)
+            self.assertEqual(row["on_time"], not late)
+            archive = result["forecast_history"]
+            self.assertEqual(archive["dates"], [boundary + timedelta(days=i) for i in range(8)])
+            self.assertEqual({r["provider"] for r in archive["series"]}, {"model", "algorithm", "copernicus"})
+            model = next(r for r in archive["series"] if r["provider"] == "model")
+            self.assertEqual(model["values"][5], None if late else 40.)
+            self.assertIsNone(model["values"][-1])
         self.assertNotIn("comparison", timeseries(self.key, self.today, 0, 1, 195).data)
 
     def test_all_producers_publish_compressed_daily_fields(self):
         self.config.sync_forecasts = True
         synchronize(self.config)
         root = service.DATA / "forecasts"
-        batch = self.today.isoformat()
         tomorrow = self.today + timedelta(days=1)
         name = service.daily_name("so", tomorrow)
         paths = [service.SOURCE / self.key / service.daily_name("so", self.today),
-                 root / "copernicusmarine" / self.key / "operational" / batch / name]
+                 root / "copernicusmarine" / self.key / "operational" / name]
         with self.remote(variables=["so"]) as remote:
             incoming = remote.isel(time=[2, 3], depth=[0, 2])
             incoming["so"].values[1, 1, 0, 0] = np.nan
             for category in ("model", "algorithm"):
-                folder = root / category / self.key / "test" / batch
+                folder = root / category / self.key / "test"
                 folder.mkdir(parents=True)
                 incoming.to_netcdf(folder / "two-days.nc")
                 process_pending()
@@ -215,7 +240,7 @@ class SyncTests(unittest.TestCase):
                         xr.testing.assert_equal(ds.so, expected.so)
                         self.assertIn("available_at", ds.attrs)
                     paths.append(daily)
-            out = root / "model" / self.key / "test" / batch
+            out = root / "model" / self.key / "test"
             invalid = out / "wrong-day.nc"
             remote.isel(time=[0, 2]).to_netcdf(invalid)
             process_pending()
@@ -226,6 +251,20 @@ class SyncTests(unittest.TestCase):
                 self.assertTrue(filters["zlib"] and filters["shuffle"])
                 self.assertEqual(filters["complevel"], 1)
                 self.assertEqual(nc["so"].chunking(), [1, 1, 2, 2])
+
+    def test_official_refreshes_on_utc_day_change_before_interval(self):
+        self.config.sync_forecasts = True
+        self.config.forecast_refresh_hours = 24
+        synchronize(self.config)
+        current, = forecasts(self.key).data
+        tomorrow = self.today + timedelta(days=1)
+        path = service.DATA / "forecasts/copernicusmarine" / self.key / "operational" / service.daily_name("so", tomorrow)
+        before = datetime.combine(self.today, datetime.min.time(), UTC).timestamp() - 1
+        os.utime(path, (before, before))
+        self.offset = 100
+        synchronize(self.config)
+        self.assertEqual(forecasts(self.key).data[0]["forecast_id"], current["forecast_id"])
+        self.assertEqual(timeseries(self.key, self.today, 0., 1., 195.).data["forecast"]["series"][0]["values"][0], 140.)
 
     def test_backfill_and_missing_layer(self):
         day = self.today - timedelta(days=2)
@@ -238,9 +277,9 @@ class SyncTests(unittest.TestCase):
         synchronize(self.config, requested=day)
         self.assertEqual(service.current_grid(self.key).depths, [0.49, 195.])
 
-    def test_generated_temperature_in_place_and_same_batch_supplement(self):
+    def test_generated_temperature_in_place_and_layer_supplement(self):
         key = "global-temperature"
-        folder = service.DATA / "forecasts/algorithm" / key / "test" / self.today.isoformat()
+        folder = service.DATA / "forecasts/algorithm" / key / "test"
         folder.mkdir(parents=True)
         first = self.today + timedelta(days=1)
         target = folder / service.daily_name("thetao", first)
@@ -270,7 +309,7 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(target.stat().st_mtime_ns, version)
         self.assertEqual(timeseries(key, self.today, 0., 1., 195.).data["forecast"]["series"][0]["values"][0], 40.)
 
-    def test_today_only_and_as_of_snapshot(self):
+    def test_today_only_and_rolling_series(self):
         synchronize(self.config)
         args = self.open.call_args.kwargs
         self.assertEqual((args["service"], args["chunk_size_limit"]), ("geoseries", 1))
@@ -289,7 +328,12 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.open.call_args.kwargs["end_datetime"],
                          f"{self.today + timedelta(days=7)}T23:59:59")
         yesterday = self.today - timedelta(days=1)
-        self.assertEqual(timeseries(self.key, yesterday, 0., 1., 195.).data["forecast"]["series"], [])
+        identifier = forecasts(self.key).data[0]["forecast_id"]
+        past = timeseries(self.key, yesterday, 0., 1., 195., identifier).data
+        self.assertEqual(past["source_after"]["values"], [24.] + [None] * 6)
+        line, = past["forecast"]["series"]
+        self.assertEqual(line["values"], [None, 40.] + [None] * 5)
+        self.assertEqual(len(past["comparison"]["rows"]), 1)
 
     def test_model_history_precedes_official_forecasts_and_manual_dates_stay_exact(self):
         self.config.sync_forecasts = True
@@ -361,15 +405,22 @@ class SyncTests(unittest.TestCase):
     def test_late_supplement_preserves_published_layer(self):
         synchronize(self.config)
         batch = self.today - timedelta(days=1)
-        folder = service.DATA / "forecasts/model" / self.key / "late" / batch.isoformat()
+        folder = service.DATA / "forecasts/model" / self.key / "late"
         with self.remote(variables=["so"]) as remote:
             for z, available in enumerate((batch, self.today)):
                 path = service.DATA / f"layer-{z}.nc"
                 remote.isel(time=[1], depth=[z]).assign_attrs(
                     available_at=f"{available}T00:00:00Z").to_netcdf(path)
-                publish_days(path, self.key, folder, batch=batch)
+                publish_days(path, self.key, folder, issue_day=batch)
                 entry, = forecasts(self.key).data
-                first = timeseries(self.key, batch, 0, 1, 0.49, entry["forecast_id"]).data
+                past = timeseries(self.key, batch, 0, 1, 0.49, entry["forecast_id"]).data
+                self.assertEqual(past["comparison"]["count"], 0)
+                daily = past["comparison"]["daily"]
+                self.assertEqual(daily[batch.isoformat()]["count"], 0)
+                self.assertEqual(daily[self.today.isoformat()]["count"], 1)
+                self.assertEqual(daily[self.today.isoformat()]["rmse"], 0)
+                self.assertEqual(past["forecast"]["series"][0]["values"][0], 16)
+                first = timeseries(self.key, self.today, 0, 1, 0.49, entry["forecast_id"]).data
                 self.assertEqual(first["comparison"]["count"], 1)
                 self.assertEqual(first["comparison"]["mae"], 0)
                 self.assertEqual(first["comparison"]["rmse"], 0)
@@ -377,7 +428,7 @@ class SyncTests(unittest.TestCase):
                 grid = published_grid(self.key, entry["times"][0], entry["forecast_id"])
                 self.assertEqual(grid.metadata()["layer_available_at"],
                                  [f"{day}T00:00:00+00:00" for day in (batch, self.today)[:z+1]])
-                self.assertEqual(first["forecast"]["series"][0]["values"][0], 16)
+                self.assertEqual(first["forecast_history"]["series"][0]["values"][-1], 16)
         late = timeseries(self.key, batch, 0, 1, 2, entry["forecast_id"]).data
         self.assertEqual(late["forecast"]["series"], [])
         self.assertFalse(late["comparison"]["rows"][0]["on_time"])
@@ -407,15 +458,15 @@ class SyncTests(unittest.TestCase):
         first = self.snapshot("model", self.today, day)
         self.snapshot("algorithm", self.today, day)
         with patch.object(fc, "forecast_info", wraps=fc.forecast_info) as read:
-            entries = fc.list_batches()
+            entries = fc.list_series()
             self.assertEqual(read.call_count, 2)
-            self.assertEqual(entries, fc.list_batches())
+            self.assertEqual(entries, fc.list_series())
             fc.catalog.read(force=True)
             self.assertEqual(read.call_count, 2)
             os.utime(first, (100000, 100000))
             fc.catalog.read(force=True)
             self.assertEqual(read.call_count, 3)
-            self.assertNotEqual(entries, fc.list_batches())
+            self.assertNotEqual(entries, fc.list_series())
 
     def test_missing_day_and_empty_plane_have_distinct_retry_behaviour(self):
         def blank(**kwargs):
