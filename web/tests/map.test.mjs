@@ -1,6 +1,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
+import { prepareMaps } from '../tools/prepare-maps.mjs'
 
 const vite = await createServer({
   configFile: false,
@@ -322,4 +323,16 @@ test('both directory tags are reused without refetching metadata', async (t) => 
     calls.slice(2),
     ['/api/v1/datasets', '/api/v1/forecasts'].map((url) => [url, url]),
   )
+})
+
+test('missing maps allow offline builds and failed compilers fall back to Natural Earth', () => {
+  const runs = []
+  const run = (cmd, args) => {
+    runs.push([cmd, args.at(-1)])
+    return { status: 1 }
+  }
+  assert.equal(prepareMaps('tests', 'local', run, 'tests'), 'fallback')
+  assert.equal(runs.length, 0)
+  assert.equal(prepareMaps('tests', undefined, run, 'tests'), 'fallback')
+  assert.deepEqual(runs, [['uv', '--osm-only']])
 })

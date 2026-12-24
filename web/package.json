@@ -5,10 +5,11 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "dev": "vite",
+    "prebuild": "node tools/prepare-maps.mjs",
     "build": "tsc --noEmit && vite build && node publish.mjs",
     "preview": "vite preview",
-    "format": "prettier --write \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs",
-    "format:check": "prettier --check \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs",
+    "format": "prettier --write \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
+    "format:check": "prettier --check \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
     "check": "tsc --noEmit && npm run format:check && npm test"
   },
   "dependencies": {
