@@ -15,9 +15,9 @@ export function bounds([west, south, east, north]: number[]) {
 // Bound the extra CSS pixels independently of the backing store DPR cap.
 export function mapBuffer([width, height]: number[], [west, south, east, north]: number[]) {
   const r = (east - west) / width
-  const budget = r <= 0.08 ? Math.min(1, Math.sqrt(3200000 / (width * height))) : 0
+  const budget = Math.min(1, Math.sqrt(3200000 / (width * height)))
   const x = Math.floor(Math.min(320, width * 0.23) * budget)
-  const y = Math.floor(Math.min(180, height * 0.16) * budget)
+  const y = Math.floor(Math.min(180, height * 0.21) * budget)
   return {
     width,
     height,
@@ -39,7 +39,7 @@ export function panTransform(
   if (width !== buffer.width || height !== buffer.height) return
   const r = (east - west) / width
   const k = buffer.r / r
-  if (k < 0.8 || k > 1.5) return
+  if (k > 1.8) return
   const x = (near(buffer.extent[0], west) - west) / r
   const y = (north - buffer.extent[3]) / r
   if (x > 1e-6 || y > 1e-6 || x + buffer.w * k < width - 1e-6 || y + buffer.h * k < height - 1e-6) return

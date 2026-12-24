@@ -270,6 +270,14 @@ function bind() {
     scene: () => scene,
     colors: layers.current,
     save,
+    onMoveStart() {
+      // Stop pending viewport reloads and pause an active blend until moveend.
+      clearTimeout(timer)
+      if (timeline.playing) {
+        resume = true
+        timeline.stop()
+      }
+    },
     onMove() {
       save()
       schedule()

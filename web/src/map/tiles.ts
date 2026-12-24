@@ -35,8 +35,10 @@ export class TileLoader {
     // Reserve a margin for panning and for the contour cell on either side.
     const [w, s, e, n] = view.extent
     const { x, y } = mapBuffer([(e - w) / view.resolution, (n - s) / view.resolution], view.extent)
-    const dx = Math.min(4, view.resolution * Math.max(96, x) + 0.084)
-    const dy = Math.min(3, view.resolution * Math.max(96, y) + 0.084)
+    // Match the composited margin without changing the backend sampling scale.
+    const halo = (3 * 360) / m.width
+    const dx = view.resolution * x + halo
+    const dy = view.resolution * y + halo
     const bbox = bounds([w - dx, s - dy, e + dx, n + dy])
     if (depthIndex < 0 || bbox[1] >= bbox[3]) return frame
     const params = new URLSearchParams({

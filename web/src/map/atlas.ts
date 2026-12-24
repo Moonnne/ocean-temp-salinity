@@ -1,41 +1,60 @@
 import small from 'world-atlas/countries-110m.json?url'
 import medium from 'world-atlas/countries-50m.json?url'
-import { feature, mesh } from 'topojson-client'
-import type { Topology, GeometryObject } from 'topojson-specification'
+import { unpackGeometry } from './geometry'
 import { longitude } from './world'
-import { tileKeys, decodeCoast } from './coastalTiles'
+import { CoastIndex, tileKeys, decodeCoast } from './coastalTiles'
 
-function trace(path: Path2D, ring: number[][], closed: boolean) {
-  let last = ring[0][0],
-    lo = last,
-    hi = last
-  const points = ring.map(([lng, lat]) => {
-    const x = lng + 360 * Math.round((last - lng) / 360)
-    last = x
-    lo = Math.min(lo, x)
-    hi = Math.max(hi, x)
-    return [x, lat]
-  })
-  if (closed && Math.abs(last - points[0][0]) > 180) points.push([last, -90], [points[0][0], -90])
-  for (let shift = Math.ceil((-180 - hi) / 360); shift <= Math.floor((180 - lo) / 360); shift++) {
-    points.forEach(([x, y], i) => (i ? path.lineTo(x + 360 * shift, y) : path.moveTo(x + 360 * shift, y)))
-    if (closed) path.closePath()
+type Geometry = ReturnType<typeof unpackGeometry>
+
+function trace(points: Float64Array, coast?: CoastIndex) {
+  const path = new Path2D()
+  let i = 0
+  while (i < points.length) {
+    const count = points[i++]
+    const startX = points[i++],
+      startY = points[i++]
+    let x = startX,
+      y = startY
+    path.moveTo(x, y)
+    for (let j = 1; j < count; j++) {
+      const u = points[i++],
+        v = points[i++]
+      coast?.edge(x, y, u, v)
+      path.lineTo(u, v)
+      x = u
+      y = v
+    }
+    if (coast) {
+      coast.edge(x, y, startX, startY)
+      // Fill closes subpaths implicitly. Explicitly join the last edge for
+      // strokes: closing thousands of rings on a growing Path2D stalls Chrome.
+      if (x !== startX || y !== startY) path.lineTo(startX, startY)
+    }
   }
+  return path
 }
 
-function baseMap(atlas: Topology) {
-  const shape = new Path2D(),
-    borders = new Path2D()
-  const geo = feature(atlas, atlas.objects.land)
-  for (const f of geo.type === 'FeatureCollection' ? geo.features : [geo]) {
-    const g = f.geometry
-    const polys = g.type === 'MultiPolygon' ? g.coordinates : g.type === 'Polygon' ? [g.coordinates] : []
-    for (const polygon of polys) for (const ring of polygon) trace(shape, ring, true)
+function baseMap(data: Geometry) {
+  const coast = new CoastIndex()
+  return { coast, shape: trace(data.shape, coast), borders: trace(data.borders) }
+}
+
+async function detailedBase() {
+  const response = await unpack('countries-10m.json.gz')
+  const bytes = await response.arrayBuffer()
+  let worker: Worker | undefined
+  try {
+    worker = new Worker(new URL('./atlas.worker.ts', import.meta.url), { type: 'module' })
+    return await new Promise<Geometry>((resolve, reject) => {
+      worker!.onmessage = ({ data }: MessageEvent<Geometry>) => resolve(data)
+      worker!.onerror = reject
+      worker!.postMessage(bytes)
+    })
+  } catch {
+    return unpackGeometry(JSON.parse(new TextDecoder().decode(bytes)))
+  } finally {
+    worker?.terminate()
   }
-  for (const line of mesh(atlas, atlas.objects.countries as GeometryObject<{}>, (a, b) => a !== b)
-    .coordinates)
-    trace(borders, line, false)
-  return { shape, borders }
 }
 
 type Base = ReturnType<typeof baseMap>
@@ -57,7 +76,7 @@ export async function loadAtlas() {
   const read = async (url: string) => {
     const response = await fetch(url, { signal: AbortSignal.timeout(12000) })
     if (!response.ok) throw Error('底图数据不可用')
-    return baseMap(await response.json())
+    return baseMap(unpackGeometry(await response.json()))
   }
   const maps = await Promise.all([read(small), read(medium)])
   overview = maps[0]
@@ -99,8 +118,7 @@ export function prepareAtlas(extent: number[], r: number, moving: boolean, refre
   const now = Date.now()
   if (r <= 0.08 && !local && !requestingBase && now >= retryBase && !moving) {
     requestingBase = true
-    unpack('countries-10m.json.gz')
-      .then((response) => response.json())
+    detailedBase()
       .then((data) => {
         local = baseMap(data)
         revision++
@@ -162,7 +180,7 @@ export function onLand([lng, y]: number[]) {
   const x = longitude(lng)
   hit ??= document.createElement('canvas').getContext('2d')!
   const tile = visible.get(Math.floor(x / 5) + '_' + Math.floor(y / 5))
-  return hit.isPointInPath(tile?.path ?? base.shape, x, y, 'evenodd')
+  return tile ? hit.isPointInPath(tile.path, x, y, 'evenodd') : base.coast.contains(x, y)
 }
 
 export function landLayer(ctx: CanvasRenderingContext2D, west: number, north: number, res: number) {
@@ -178,6 +196,7 @@ export function landLayer(ctx: CanvasRenderingContext2D, west: number, north: nu
   fill.addColorStop(0.6, css.getPropertyValue('--land-fill'))
   fill.addColorStop(1, css.getPropertyValue('--land-inner'))
   ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
   ctx.fillStyle = fill
   ctx.strokeStyle = css.getPropertyValue('--coast-stroke')
   ctx.lineWidth = res * 1.1

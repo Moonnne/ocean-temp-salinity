@@ -17,6 +17,7 @@ import { toast } from '../ui/display'
 interface MapEvents {
   scene: () => Scene | undefined
   colors: () => { scale: Scale; smooth: boolean }
+  onMoveStart: () => void
   onMove: () => void
   onResize: () => void
   onPick: () => void
@@ -95,6 +96,7 @@ export function createMap(prefs: Preferences, events: MapEvents) {
 
   const paint = renderer(el('gpu'), el('raster'), el('overlay'), el('curves'), draw)
 
+  let inMotion = false
   function draw() {
     if (!drawId)
       drawId = requestAnimationFrame(() => {
@@ -110,7 +112,7 @@ export function createMap(prefs: Preferences, events: MapEvents) {
             smooth,
             scale: Number(getComputedStyle(document.documentElement).getPropertyValue('--scale')) || 1,
             top: document.querySelector('header')!.offsetHeight,
-            moving: view.getAnimating() || view.getInteracting(),
+            moving: inMotion || view.getAnimating() || view.getInteracting(),
             lines: input('lines').checked,
             names: input('names').checked,
             contours: input('contours').checked,
@@ -223,6 +225,8 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     })
   }
   map.on('movestart', () => {
+    inMotion = true
+    events.onMoveStart()
     hover = undefined
     el('probe').hidden = true
   })
@@ -235,6 +239,7 @@ export function createMap(prefs: Preferences, events: MapEvents) {
   )
   map.on('postrender', draw)
   map.on('moveend', () => {
+    inMotion = false
     draw()
     events.onMove()
   })
@@ -243,7 +248,8 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     events.onResize()
   })
   map.on('pointermove', (e) => {
-    hover = e.dragging ? undefined : e.coordinate
+    if (inMotion || e.dragging) return
+    hover = e.coordinate
     if (!hoverFrame)
       hoverFrame = requestAnimationFrame(() => {
         hoverFrame = 0

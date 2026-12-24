@@ -1,5 +1,5 @@
 import { mapBuffer, panTransform } from './world'
-import { cell, column, fieldValue, frameTile, tileKey } from './grid'
+import { cell, column, frameTile, tileKey } from './grid'
 import { landLayer, prepareAtlas } from './atlas'
 import { contourLayer } from './contours'
 import { geography } from './cartography'
@@ -373,11 +373,19 @@ export function renderer(
         return
       }
     }
-    buffer = mapBuffer(size, visible)
+    // During a zoom-out, plan one wider frame ahead. Keep its centre and
+    // displayed geographic scale exact, then resample at rest.
+    const [l, b, rightEdge, t] = visible
+    const lead = settings.moving && same && buffer && (rightEdge - l) / size[0] > buffer.r * 1.01 ? 1.35 : 1
+    const dx = ((rightEdge - l) * (lead - 1)) / 2,
+      dy = ((t - b) * (lead - 1)) / 2
+    buffer = mapBuffer(size, lead === 1 ? visible : [l - dx, b - dy, rightEdge + dx, t + dy])
     const { w, h, x, y, extent } = buffer
     layers.style.width = w + 'px'
     layers.style.height = h + 'px'
-    layers.style.transform = 'translate3d(' + -x + 'px,' + -y + 'px,0)'
+    const ox = x * lead + ((lead - 1) * size[0]) / 2,
+      oy = y * lead + ((lead - 1) * size[1]) / 2
+    layers.style.transform = 'translate3d(' + -ox + 'px,' + -oy + 'px,0) scale(' + lead + ')'
     drawn = scene
     palette = scale
     styleKey = style
@@ -463,19 +471,6 @@ export function renderer(
     const curveKey = [keyFor(left), keyFor(right), Math.round(weight * 9), scale.minimum, scale.maximum].join(
       '/',
     )
-    const span = meta.block_size * left.factor,
-      cols = Math.ceil(meta.width / span)
-    function table(frame: Frame) {
-      const tiles: Tile[] = []
-      for (const tile of frame.tiles.values()) tiles[tile.block_row * cols + tile.block_col] = tile
-      return tiles
-    }
-    let a: Tile[] | undefined, b: Tile[] | undefined
-    isolines(view, overlayKey, settings, left, scale, curveKey, (col, row) => {
-      a ??= table(left)
-      if (right && right.factor === left.factor) b ??= table(right)
-      const i = Math.floor(row / span) * cols + Math.floor(col / span)
-      return a[i] ? fieldValue(weight, a[i], b?.[i], col, row) : NaN
-    })
+    isolines(view, overlayKey, settings, left, scale, curveKey, right, weight)
   }
 }

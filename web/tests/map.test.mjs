@@ -17,8 +17,8 @@ const { probe } = await vite.ssrLoadModule('/src/map/grid.ts')
 const { binary } = await vite.ssrLoadModule('/src/data/api.ts')
 const { discover, forecastsChanged } = await vite.ssrLoadModule('/src/data/catalog.ts')
 const { alignSeries, frameSample } = await vite.ssrLoadModule('/src/analysis/series.ts')
-const { tileKeys } = await vite.ssrLoadModule('/src/map/coastalTiles.ts')
-const { covers } = await vite.ssrLoadModule('/src/map/contours.ts')
+const { tileKeys, CoastIndex, decodeCoast } = await vite.ssrLoadModule('/src/map/coastalTiles.ts')
+const { covers, sampleGrid } = await vite.ssrLoadModule('/src/map/contours.ts')
 const { segments } = await vite.ssrLoadModule('/src/map/segments.ts')
 const { interpolationIssue } = await vite.ssrLoadModule('/src/data/timeline.ts')
 const { geography } = await vite.ssrLoadModule('/src/map/cartography.ts')
@@ -300,7 +300,10 @@ test('map buffers translate across the dateline and reject exposed or oversized 
   assert.equal(panTransform(b, size, [178, -4, 190, 4]), undefined)
   assert.equal(panTransform(b, [1280, 800], [174, -4, 186, 4]), undefined)
   assert.equal(panTransform(b, size, [177, -2, 183, 2]), undefined)
-  assert.equal(mapBuffer(size, [-180, -90, 180, 90]).x, 0)
+  const world = mapBuffer(size, [-180, -120, 180, 120])
+  assert.ok(panTransform(world, size, [-150, -120, 210, 120]))
+  assert.ok(panTransform(world, size, [-198, -132, 198, 132]))
+  assert.equal(panTransform(world, size, [-270, -180, 270, 180]), undefined)
 })
 
 test('both directory tags are reused without refetching metadata', async (t) => {
@@ -335,4 +338,98 @@ test('missing maps allow offline builds and failed compilers fall back to Natura
   assert.equal(runs.length, 0)
   assert.equal(prepareMaps('tests', undefined, run, 'tests'), 'fallback')
   assert.deepEqual(runs, [['uv', '--osm-only']])
+})
+
+test('land index uses the same even-odd parity for coasts, islands and holes', () => {
+  const coast = new CoastIndex()
+  for (const half of [2, 1, 0.25]) {
+    coast.edge(-half, -half, -half, half)
+    coast.edge(half, half, half, -half)
+  }
+  assert.deepEqual(
+    [0, 0.5, 1, 1.5, 2, 2.5].map((y) => coast.contains(0, y)),
+    [true, false, true, true, false, false],
+  )
+  assert.equal(coast.contains(-3, 0), false)
+})
+function sampleField(factor, values) {
+  const width = 360,
+    block_size = 4
+  const metadata = {
+    width,
+    block_size,
+    variable: 'thetao',
+    longitude_edges: Array.from({ length: 361 }, (_, i) => i - 180),
+    latitude_edges: Array.from({ length: 2 * factor + 1 }, (_, i) => factor - i),
+  }
+  const tiles = new Map()
+  for (const [column, row] of values)
+    tiles.set(factor + '/0/' + column, {
+      width: row.length,
+      source_col_start: column * block_size * factor,
+      source_row_start: 0,
+      values: new Float32Array([...row, ...row]),
+    })
+  return { factor, metadata, tiles }
+}
+test('full contour sampling preserves a one-cell peak across blocks, and stops at missing cells', () => {
+  const view = { west: -178, north: 1, w: 2, h: 1, r: 2 }
+  const values = [
+    [0, [0, 0, 0, 0]],
+    [1, [8, 0, NaN, 8]],
+  ]
+  const s = sampleGrid(view, sampleField(1, values), { minimum: 4, maximum: 4 })
+  assert.deepEqual([...s.xs], [-0.25, 0.25, 0.75, 1.25, 1.75, 2.25])
+  assert.deepEqual([...s.data.slice(0, 6)], [0, 0, 0, 8, 0, NaN])
+  const lines = segments({ ...s, interval: 4 }).minor
+  assert.deepEqual([...lines], [1, 0.25, 1, 0.75, 1.5, 0.25, 1.5, 0.75])
+})
+test('overview samples align across the date line and interpolate only finite pairs', () => {
+  const view = { west: 177, north: 3, w: 6, h: 6, r: 1 }
+  const a = sampleField(3, [
+    [29, [1, 2, 3, 4]],
+    [0, [6, 7, 8, 9]],
+  ])
+  const b = sampleField(3, [
+    [29, [1, 2, 3, 6]],
+    [0, [8, NaN, 8, 9]],
+  ])
+  const s = sampleGrid(view, a, { minimum: 0, maximum: 10 }, b, 0.5)
+  assert.deepEqual([...s.xs], [-1.5, 1.5, 4.5, 7.5])
+  assert.deepEqual([...s.data.slice(0, 4)], [3, 5, 7, NaN])
+})
+
+test('magnified smooth isolines follow the bilinear field instead of a chord', () => {
+  const input = { xs: [0, 64], ys: [0, 64], data: [0, 0, 0, 4], minimum: 1, maximum: 1, interval: 1 }
+  assert.equal(segments(input).minor.length, 4)
+  const curve = segments({ ...input, smooth: true }).minor
+  assert.ok(curve.length > 4)
+  for (let i = 0; i < curve.length; i += 2) {
+    assert.ok(Math.abs((4 * curve[i] * curve[i + 1]) / (64 * 64) - 1) < 1e-6)
+  }
+  assert.equal(segments({ ...input, smooth: true, data: [0, 0, NaN, 4] }).minor.length, 0)
+})
+
+test('coast tiles join each ring to its own start without repeatedly closing the full path', (t) => {
+  const previous = globalThis.Path2D
+  t.after(() => {
+    if (previous) globalThis.Path2D = previous
+    else delete globalThis.Path2D
+  })
+  const calls = []
+  globalThis.Path2D = class {
+    moveTo(x, y) {
+      calls.push(['M', x, y])
+    }
+    lineTo(x, y) {
+      calls.push(['L', x, y])
+    }
+  }
+  const data = new Int32Array([
+    3, 0, 0, 100000, 0, 0, 100000, 3, 200000, 200000, 300000, 200000, 200000, 300000,
+  ])
+  decodeCoast(data.buffer)
+  assert.deepEqual(calls[3], ['L', 0, 0])
+  assert.deepEqual(calls[4], ['M', 2, 2])
+  assert.deepEqual(calls[7], ['L', 2, 2])
 })
