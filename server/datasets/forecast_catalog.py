@@ -21,7 +21,7 @@ WEEK = timedelta(days=7)
 log = logging.getLogger(__name__)
 
 
-class UnknownBatch(Exception):
+class UnknownSeries(Exception):
     pass
 
 
@@ -32,13 +32,7 @@ def _folders():
             for directory in sorted((root / category / key).glob("*")):
                 if not directory.is_dir() or directory.resolve() != directory.absolute():
                     continue
-                for path in directory.glob("????-??-??"):
-                    try:
-                        batch = date.fromisoformat(path.name)
-                    except ValueError:
-                        continue
-                    if batch.isoformat() == path.name and path.is_dir() and path.resolve() == path.absolute():
-                        yield key, label, batch, path
+                yield key, label, directory
 
 
 @dataclass(frozen=True)
@@ -115,7 +109,7 @@ def _published(path, variable, day, previous=None, *, verify=False):
 
 
 @dataclass
-class Batch:
+class Series:
     identity: dict
     files: dict[str, ForecastDay]
 
@@ -143,7 +137,7 @@ class ForecastCatalog:
         self.generation = None
         self.checked = 0
         self.files = {}
-        self.batches = {}
+        self.series = {}
 
     def read(self, *, force=False):
         with self.lock:
@@ -151,17 +145,13 @@ class ForecastCatalog:
             today = now.date()
             generation = (service.DATA, today, service.forecast_revision)
             if not force and generation == self.generation and monotonic() - self.checked < 5:
-                return self.batches
-            files, batches = {}, {}
-            for key, label, batch, folder in _folders():
-                if not today - 2 * WEEK <= batch <= today:
-                    continue
+                return self.series
+            files, series = {}, {}
+            for key, label, folder in _folders():
                 variable = FIELD_TYPES[key].variable
-                groups = {}
-                for lead in range(1, 8):
-                    day = batch + timedelta(days=lead)
-                    if not today - WEEK <= day <= today + WEEK:
-                        continue
+                group = {}
+                for offset in range(-7, 8):
+                    day = today + timedelta(days=offset)
                     path = folder / service.daily_name(variable, day)
                     item = _published(path, variable, day, self.files.get(path))
                     if not item:
@@ -169,64 +159,59 @@ class ForecastCatalog:
                     files[path] = item
                     for stamp, row in item.layers.items():
                         if any(v and v <= now for v in row):
-                            groups.setdefault(item.run, {})[stamp] = item
-                digest = sha256(folder.relative_to(service.DATA).as_posix().encode()).hexdigest()[:20]
-                for run, group in groups.items():
-                    identifier = f"fc_{batch:%Y%m%d}_{digest}_" + sha256((run or "").encode()).hexdigest()[:16]
+                            group[stamp] = item
+                if group:
+                    identifier = "fc_" + sha256(folder.relative_to(service.DATA).as_posix().encode()).hexdigest()[:24]
                     identity = dict(forecast_id=identifier, dataset_id=key, variable=variable,
-                                    provider=label, method=folder.parent.name,
-                                    batch_date=batch.isoformat(), run_time=run)
-                    batches[identifier] = Batch(identity, group)
-            self.files, self.batches = files, batches
+                                    provider=label, method=folder.name)
+                    series[identifier] = Series(identity, group)
+            self.files, self.series = files, series
             self.generation, self.checked = generation, monotonic()
-            return batches
+            return series
 
 
 catalog = ForecastCatalog()
 
 
-def batches_for(dataset=None, provider=None, method=None, batch_date=None):
-    filters = dict(dataset_id=dataset, provider=provider, method=method,
-                   batch_date=batch_date.isoformat() if batch_date else None)
-    matches = (batch for batch in catalog.read().values()
-               if all(v is None or batch.identity[k] == v for k, v in filters.items()))
-    return sorted(matches, key=lambda b: (b.identity["batch_date"], b.identity["run_time"] or ""),
-                  reverse=True)
+def series_for(dataset=None, provider=None, method=None):
+    filters = dict(dataset_id=dataset, provider=provider, method=method)
+    return [entry for entry in catalog.read().values()
+            if all(value is None or entry.identity[k] == value for k, value in filters.items())]
 
 
-def list_batches(dataset=None, provider=None, method=None, batch_date=None):
-    return [b.summary() for b in batches_for(dataset, provider, method, batch_date)]
+def list_series(dataset=None, provider=None, method=None):
+    return [entry.summary() for entry in series_for(dataset, provider, method)]
 
 
 def resolve(dataset, forecast_id, *, force=False):
-    batch = catalog.read(force=force).get(forecast_id)
-    if not batch or batch.identity["dataset_id"] != dataset:
-        raise UnknownBatch
-    return batch
+    entry = catalog.read(force=force).get(forecast_id)
+    if not entry or entry.identity["dataset_id"] != dataset:
+        raise UnknownSeries
+    return entry
 
 
 def select_grid(dataset, time, forecast_id):
     if forecast_id is None:
         return service.current_grid(dataset, time)
-    batch = resolve(dataset, forecast_id)
-    time = min(batch.files) if time is None else time
+    entry = resolve(dataset, forecast_id)
+    time = min(entry.files) if time is None else time
     try:
-        return batch.grid(time)
+        return entry.grid(time)
     except (service.SourceChanged, FileNotFoundError):
         return resolve(dataset, forecast_id, force=True).grid(time)
 
 
 def expire_forecasts(today):
     """Only expire verified daily outputs older than the retained UTC valid dates."""
-    for key, _, batch, folder in _folders():
-        if batch >= today - WEEK:
-            continue
+    for key, _, folder in _folders():
         variable = FIELD_TYPES[key].variable
-        for lead in range(1, 8):
-            day = batch + timedelta(days=lead)
-            if day >= today - WEEK:
-                break
-            path = folder / service.daily_name(variable, day)
+        for path in folder.glob("*.nc"):
+            try:
+                day = date.fromisoformat(path.stem[-10:].replace("_", "-"))
+            except ValueError:
+                continue
+            if path.name != service.daily_name(variable, day) or day >= today - WEEK:
+                continue
             published = _published(path, variable, day, verify=True)
             if not published:
                 continue

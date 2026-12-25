@@ -23,7 +23,7 @@ TIME = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?(Z|[+-]\d{2}:\d
 ALLOWED = {
     "list_datasets": frozenset(),
     "dataset_metadata": frozenset({"dataset_id", "time", "forecast_id"}),
-    "list_forecast_batches": frozenset({"dataset_id", "provider", "method", "batch_date"}),
+    "list_forecast_batches": frozenset({"dataset_id", "provider", "method"}),
     "point_timeseries": frozenset({"dataset_id", "base_date", "longitude", "latitude", "depth_m",
                                    "forecast_id"}),
 }
@@ -92,13 +92,12 @@ def dataset_metadata(arguments):
 def list_forecast_batches(arguments):
     if "dataset_id" in arguments:
         _dataset_id(arguments)
-    batch_date = arguments.get("batch_date")
-    batches = forecast_catalog.list_batches(arguments.get("dataset_id"), _provider(arguments),
-                                            _name(arguments, "method"),
-                                            date.fromisoformat(batch_date) if batch_date else None)
-    keys = ("forecast_id", "dataset_id", "provider", "method", "batch_date", "run_time")
-    return [dict({key: batch[key] for key in keys}, times=batch["times"][-MAX_TIMES:])
-            for batch in batches[:MAX_BATCHES]]
+    entries = forecast_catalog.list_series(arguments.get("dataset_id"), _provider(arguments),
+                                          _name(arguments, "method"))
+    keys = ("forecast_id", "dataset_id", "provider", "method")
+    return [dict({key: entry[key] for key in keys if key in entry},
+                 times=entry.get("times", [])[-MAX_TIMES:])
+            for entry in entries[:MAX_BATCHES]]
 
 
 def point_series_at(arguments):
@@ -133,13 +132,12 @@ SPECS = [
             "forecast_id": {"type": "string", "description": "可选，预报批次 ID，省略时使用源场"}},
             "required": ["dataset_id"], "additionalProperties": False}}},
     {"type": "function", "function": {
-        "name": "list_forecast_batches", "description": "列出已发布且在有效期内的预报批次，按批次日期降序。",
+        "name": "list_forecast_batches", "description": "列出已发布且在有效期内的预报批次及其有效时次。",
         "parameters": {"type": "object", "properties": {
             "dataset_id": DATASET_ID,
             "provider": {"type": "string", "enum": list(PROVIDER_LABELS),
                          "description": "可选，预报来源"},
-            "method": {"type": "string", "description": "可选，方法名，例如 operational 或算法注册名"},
-            "batch_date": {"type": "string", "description": "可选，UTC 批次日期，格式 YYYY-MM-DD"}},
+            "method": {"type": "string", "description": "可选，方法名，例如 operational 或算法注册名"}},
             "additionalProperties": False}}},
     {"type": "function", "function": {
         "name": "point_timeseries", "description": "读取一个原生格点的数值：基准日前七天历史、基准日值、"
@@ -172,7 +170,7 @@ def call(name, arguments):
         return {"error": f"Unsupported argument: {unsupported[0]}"}
     try:
         return handler(arguments)
-    except forecast_catalog.UnknownBatch:
+    except forecast_catalog.UnknownSeries:
         return {"error": "Forecast batch unavailable. Refresh the forecast list."}
     except service.SourceChanged:
         return {"error": "Data changed. Retry the request."}

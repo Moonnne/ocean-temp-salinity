@@ -1,0 +1,320 @@
+#point {
+  top: 64px;
+  right: var(--gutter);
+  width: min(var(--drawer), calc(100vw - 2 * var(--gutter)));
+  padding: 22px;
+  max-height: calc(100dvh - var(--dock) - 82px);
+  overflow: auto;
+  scrollbar-width: thin;
+  background: linear-gradient(155deg, rgba(23, 34, 54, 0.96), rgba(13, 20, 35, 0.97));
+  border-color: rgba(148, 163, 184, 0.28);
+  z-index: 3;
+  --space: 12px;
+  --half: 8px;
+  --card: 9px;
+  --plot-height: 292px;
+}
+
+#point h2,
+#point h3 {
+  font-size: var(--lg);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  margin: 0;
+}
+#point h3 {
+  font-size: var(--md);
+}
+.pointHeader,
+.sectionTitle,
+.baseline,
+#keys button,
+#errors summary {
+  display: flex;
+  align-items: center;
+}
+#pointIcon {
+  margin-right: 9px;
+  color: var(--accent);
+}
+#pointIcon svg {
+  width: 24px;
+  height: 24px;
+}
+#pointInfo {
+  font-size: var(--md);
+}
+.baseline,
+.sectionTitle,
+#errors summary {
+  justify-content: space-between;
+}
+.baseline {
+  margin-top: var(--half);
+}
+#pointValue {
+  font: 600 var(--xxl) / 1.1 var(--number);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+#pointUnit {
+  margin-left: 8px;
+  font-size: var(--lg);
+  color: var(--accent);
+}
+.refDate {
+  text-align: right;
+  color: var(--text-2);
+}
+.refDate b {
+  display: block;
+  color: var(--text-1);
+  font-size: var(--lg);
+  font-weight: 500;
+}
+.sectionTitle {
+  border-top: var(--stroke);
+  padding-top: var(--space);
+  margin-top: var(--space);
+}
+.sectionTitle span {
+  color: var(--text-2);
+}
+#series {
+  position: relative;
+  margin: var(--half) 0;
+}
+#plot {
+  width: 100%;
+  height: var(--plot-height);
+  font: 500 var(--sm) var(--number);
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+#plot:focus-visible {
+  outline: 1px solid var(--accent);
+}
+.aiCurve {
+  filter: drop-shadow(0 0 4px #f472b66b);
+}
+#tooltip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 5;
+  font-size: var(--sm);
+  background: #0d1423f7;
+  border: 1px solid #7cc9dd52;
+  border-radius: var(--control);
+  padding: 10px 12px;
+  min-width: 168px;
+  max-width: min(95vw, 320px);
+}
+#tooltip strong {
+  font-weight: 500;
+  display: block;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+#tooltip div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.65;
+}
+#tooltip b {
+  margin-left: auto;
+  padding-left: 6px;
+  font-weight: 600;
+  color: var(--curve);
+}
+#keys {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+#keys button {
+  gap: 8px;
+  justify-content: start;
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 2px 4px;
+}
+#keys button:before,
+#tooltip div:before {
+  content: '';
+  flex-shrink: 0;
+  background: var(--curve);
+  width: 8px;
+  height: 8px;
+  border-radius: 100%;
+}
+#keys button:before {
+  width: 18px;
+  height: 3px;
+  border-radius: 3px;
+}
+#keys button[aria-pressed='false'] {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+#run {
+  overflow-wrap: anywhere;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: var(--half) 0;
+}
+.metrics > div {
+  padding: var(--card);
+  border: var(--stroke);
+  border-radius: var(--control);
+  background: #84d2ff09;
+  color: var(--text-2);
+}
+.metrics b {
+  font-weight: 600;
+  font-size: var(--xl);
+  color: var(--text-1);
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+#point summary {
+  padding: 6px 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#point summary::-webkit-details-marker {
+  display: none;
+}
+#point details[open] i {
+  transform: rotate(180deg);
+}
+#daily {
+  margin-top: 6px;
+}
+#daily summary {
+  color: var(--text-2);
+}
+#point table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+#point td,
+#point th {
+  padding: 4px;
+  border-top: var(--stroke);
+}
+#point th {
+  font-weight: 500;
+  color: var(--text-2);
+  background: #0d142380;
+}
+#point tr > :first-child {
+  text-align: left;
+}
+#point .baseDay {
+  color: var(--accent);
+}
+#errors td span {
+  color: var(--warn);
+  padding: 1px 6px;
+  background: #ffb54714;
+  border-radius: 4px;
+}
+.scrollTable {
+  overflow: auto;
+}
+@media (max-height: 850px) {
+  #point {
+    --plot-height: 182px;
+  }
+}
+@media (max-width: 760px) {
+  #point {
+    top: 60px;
+    max-height: calc(100dvh - var(--dock) - 72px);
+    padding: 16px;
+  }
+  #keys {
+    column-gap: 4px;
+  }
+}
+#point {
+  font-size: var(--sm);
+}
+#point p {
+  margin-top: 5px;
+}
+#csv {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 13px;
+  gap: 4px;
+  padding: 5px 8px;
+}
+#csv:disabled {
+  opacity: 0.45;
+}
+#clear {
+  margin-left: 6px;
+}
+#tabs {
+  margin-top: 12px;
+}
+#profilePlot {
+  width: 100%;
+  height: clamp(300px, 53vh, 550px);
+  font: 500 14px var(--number);
+}
+#profileNote {
+  font-size: var(--sm);
+}
+@media (max-height: 850px) {
+  #tabs {
+    margin-top: 6px;
+  }
+  #tabs button {
+    height: 26px;
+  }
+  #profilePlot {
+    height: 46vh;
+  }
+}
+
+@media (max-width: 760px) {
+  #point {
+    --space: 8px;
+    --half: 4px;
+    --plot-height: clamp(140px, 23vh, 200px);
+    padding: 12px;
+  }
+  #point h2 {
+    font-size: 17px;
+  }
+  #pointValue {
+    font-size: 34px;
+  }
+  #pointInfo {
+    font-size: 14px;
+  }
+  #csv {
+    font-size: 12px;
+    padding-inline: 4px;
+  }
+  #point .refDate b {
+    font-size: 17px;
+  }
+  #profilePlot {
+    height: clamp(150px, 36vh, 385px);
+  }
+  #tabs button {
+    font-size: 13px;
+  }
+}

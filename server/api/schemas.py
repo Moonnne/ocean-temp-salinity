@@ -32,11 +32,9 @@ class Run(TypedDict):
     forecast_id: str
     provider: Literal["copernicus", "algorithm", "model"]
     method: str
-    batch_date: str
-    run_time: str | None
 
 
-class ForecastBatch(Dataset, Run):
+class ForecastSeries(Dataset, Run):
     times: list[str]
     versions: dict[str, str]
 
@@ -108,12 +106,17 @@ class ComparisonRow(TypedDict):
     on_time: bool
 
 
-class Comparison(Dataset, Run):
-    rows: list[ComparisonRow]
+class Scores(TypedDict):
+    start: str
     units: str | None
     count: int
     mae: float | None
     rmse: float | None
+
+
+class Comparison(Dataset, Run, Scores):
+    rows: list[ComparisonRow]
+    daily: dict[str, Scores]
 
 
 class Point(TypedDict):
@@ -146,7 +149,9 @@ class TimeSeries(Dataset):
     units: str | None
     cell: Point
     history: History
+    source_after: History
     baseline: Baseline
+    forecast_history: Forecast
     forecast: Forecast
     comparison: NotRequired[Comparison]
 

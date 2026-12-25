@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#080c14" />
+    <link rel="icon" type="image/svg+xml" href="/src/logo.svg" />
+    <title>海洋温盐场监测与预测</title>
+    <style>
+      /* Render before Vite fetches modules, fonts or remote data. */
+      body.boot {
+        margin: 0;
+        background: #061624;
+        color: #e3f9ff;
+        overflow: hidden;
+      }
+      body.boot > :not(#busy) {
+        visibility: hidden;
+      }
+      body.boot #busy {
+        display: grid;
+        position: fixed;
+        inset: 0;
+        place-items: center;
+        z-index: 100;
+        background: radial-gradient(ellipse at 50% 12%, #153960, #061624 68%);
+        font:
+          15px system-ui,
+          sans-serif;
+      }
+      body.boot .loading {
+        width: min(76vw, 340px);
+        text-align: center;
+        letter-spacing: 0.08em;
+      }
+      body.boot .loading::before {
+        content: '海洋温盐场监测与预测';
+        display: block;
+        font-size: 21px;
+        margin-bottom: 24px;
+      }
+      body.boot progress {
+        display: block;
+        width: 100%;
+        height: 3px;
+        margin-top: 18px;
+        accent-color: #53d6ed;
+      }
+    </style>
+  </head>
+  <body class="boot">
+    <div id="busy" role="status">
+      <div class="loading">
+        <span id="busyText">正在读取数据目录…</span><progress id="progress"></progress>
+      </div>
+    </div>
+    <main id="stage" aria-label="海洋温盐地图">
+      <div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放，点击固定格点"></div>
+      <div id="mapLayers">
+        <canvas id="gpu" hidden></canvas><canvas id="raster"></canvas><canvas id="curves"></canvas
+        ><canvas id="overlay"></canvas>
+      </div>
+      <div id="pin" hidden></div>
+    </main>
+    <header class="glass">
+      <div class="brand">
+        <img src="/src/logo.svg" alt="" width="34" height="34" />
+        <h1>海洋温盐场监测与预测</h1>
+      </div>
+      <div class="actions">
+        <button
+          id="manage"
+          title="数据与设置"
+          aria-label="管理"
+          aria-expanded="false"
+          aria-controls="management"
+        >
+          <i data-icon="gear"></i><span>管理</span>
+        </button>
+        <button id="present" title="全屏 (F)" aria-label="全屏" aria-pressed="false" disabled>
+          <i data-icon="screen"></i><span id="presentLabel">全屏 (F)</span>
+        </button>
+      </div>
+    </header>
+    <div id="notice" role="status" class="glass" hidden></div>
+    <button id="retryFrame" title="重新加载" class="glass" hidden><i data-icon="refresh"></i>重试加载</button>
+    <section id="empty" hidden>
+      <div class="emptyContent">
+        <div class="emptyMark" aria-hidden="true"><i data-icon="layers"></i></div>
+        <h2>暂无已发布数据</h2>
+        <p>上传温盐场文件后即可查看地图。</p>
+        <div class="emptyActions"><button id="startUpload" title="上传文件">上传 NetCDF</button></div>
+      </div>
+    </section>
+    <div id="layers">
+      <button
+        id="layerToggle"
+        title="展开图层"
+        class="glass"
+        aria-controls="options"
+        aria-expanded="true"
+        hidden
+      >
+        <i data-icon="layers"></i>图层<i data-icon="right"></i>
+      </button>
+      <aside id="options" class="glass" aria-label="图层设置">
+        <div class="panelTitle">
+          <i data-icon="layers"></i>图层工作台
+          <button
+            id="info"
+            aria-label="图层详情"
+            title="图层详情"
+            aria-controls="layerInfo"
+            aria-expanded="false"
+          >
+            <i data-icon="info"></i>
+          </button>
+          <button id="close" title="收起图层" aria-label="收起图层设置"><i data-icon="minus"></i></button>
+        </div>
+        <div id="dataset" class="segments" role="group" aria-label="数据集"></div>
+        <div id="layerInfo" hidden></div>
+        <div class="tools" role="group" aria-label="地图叠加层">
+          <label
+            ><input type="checkbox" id="contours" title="切换等值线" checked /><i data-icon="waves"></i
+            >等值线</label
+          >
+          <label
+            ><input type="checkbox" id="names" title="切换地名" checked /><i data-icon="place"></i>地名</label
+          >
+          <label
+            ><input type="checkbox" id="lines" title="切换经纬网" checked /><i data-icon="grid"></i
+            >经纬网</label
+          >
+        </div>
+        <section id="legend" aria-label="色标">
+          <div class="legendTitle"><span id="variable"></span><span id="unit"></span></div>
+          <div id="ramp"></div>
+          <div id="ticks"></div>
+          <div class="pair">
+            <label>下限<input id="low" title="色标最小值" type="number" step="any" /></label
+            ><label>上限<input id="high" title="色标最大值" type="number" step="any" /></label>
+          </div>
+        </section>
+        <div class="pair paletteRow">
+          <div>
+            科学色表<button
+              id="paletteButton"
+              title="选择色表"
+              aria-expanded="false"
+              aria-controls="palettes"
+            ></button>
+            <div id="palettes" hidden></div>
+            <select id="palette" aria-label="科学色表" hidden></select>
+          </div>
+          <label
+            >颜色分级<span class="select"
+              ><select id="steps" title="色阶数量">
+                <option title="连续" value="256">连续</option>
+                <option title="6 级" value="6">6 级</option>
+                <option title="12 级" value="12">12 级</option>
+                <option title="24 级" value="24">24 级</option>
+              </select></span
+            ></label
+          >
+        </div>
+        <label class="opacity"
+          >不透明度<output id="percent" for="opacity">100%</output
+          ><input id="opacity" title="调整不透明度" type="range" min="0" max="100" value="100"
+        /></label>
+        <div class="segments" id="smoothing">
+          <button id="smooth" title="平滑网格" aria-pressed="true"><i data-icon="waves"></i>平滑流场</button
+          ><button id="raw" title="显示格点" aria-pressed="false"><i data-icon="grid"></i>原生格点</button>
+        </div>
+      </aside>
+    </div>
+    <section id="rail" aria-label="深度" hidden>
+      <div class="depthShell glass">
+        <button
+          id="depthToggle"
+          aria-controls="depthPanel"
+          aria-expanded="true"
+          aria-label="收起深度条"
+          title="收起深度条"
+        >
+          <i data-icon="layers"></i><i data-icon="down"></i>
+        </button>
+        <div id="depthPanel">
+          <label>深度 (m)<select id="depth" title="选择深度" aria-label="深度（米）"></select></label>
+          <div
+            id="depthTrack"
+            title="拖动换层"
+            role="slider"
+            aria-orientation="vertical"
+            aria-label="水深（米）"
+            tabindex="0"
+          ></div>
+        </div>
+      </div>
+    </section>
+    <div id="scaleBar"></div>
+    <div id="attribution">
+      <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a> ·
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener"
+        >© OpenStreetMap contributors</a
+      >
+    </div>
+    <div class="zoom glass">
+      <button id="plus" aria-label="放大" title="放大"><i data-icon="plus"></i></button>
+      <button id="minus" aria-label="缩小" title="缩小"><i data-icon="minus"></i></button>
+      <button id="home" aria-label="全球视野" title="全球视野"><i data-icon="world"></i></button>
+    </div>
+    <div id="probe" class="glass" hidden>
+      <div id="coords"></div>
+      <div>
+        <strong id="reading"></strong> <span id="readingUnit"></span
+        ><small id="readingEstimate" hidden>插值</small>
+      </div>
+      <div id="bounds"></div>
+    </div>
+    <aside id="management" class="glass" aria-label="管理" hidden>
+      <div class="panelTitle">
+        <i data-icon="gear"></i>管理<button id="closeManage" title="关闭管理" aria-label="关闭管理">
+          <i data-icon="close"></i>
+        </button>
+      </div>
+      <form id="upload">
+        <h3>上传 NetCDF</h3>
+        <fieldset id="fileControls" disabled>
+          <label class="row"
+            >文件分类<span class="select"
+              ><select id="uploadDataset" title="选择文件分类" required></select></span
+          ></label>
+          <label id="drop" title="拖入或选择文件">
+            <input id="uploadFile" title="选择 NetCDF 文件" type="file" aria-label="选择 NetCDF 文件" />
+            <i data-icon="upload"></i>
+            <span id="fileName">拖拽文件到此处，或<b>点击选择</b></span>
+            <small id="fileSize">单个 NetCDF 文件</small>
+          </label>
+          <button type="submit" id="submitUpload" title="开始上传" disabled>上传文件</button>
+        </fieldset>
+        <ol id="stepsUpload" aria-label="上传进度" hidden>
+          <li>上传</li>
+          <li>排队</li>
+          <li>预处理</li>
+          <li>发布</li>
+        </ol>
+        <output id="uploadStatus" role="status"></output>
+      </form>
+      <section id="settings">
+        <h3>时间与预报</h3>
+        <label class="row"
+          >时间轴内容<span class="select"><select id="mode" title="选择时间轴内容"></select></span
+        ></label>
+        <div id="forecast">
+          <label class="row"
+            >预报方法<span class="select"><select id="method"></select></span
+          ></label>
+        </div>
+        <p id="coverage"></p>
+      </section>
+      <div class="secondary">
+        <button id="refresh" title="刷新数据目录"><i data-icon="refresh"></i>刷新目录</button>
+        <button id="reset" title="恢复默认设置"><i data-icon="reset"></i>重置视野与参数</button>
+      </div>
+    </aside>
+    <aside id="point" class="glass" aria-label="格点分析" hidden>
+      <div class="pointHeader">
+        <i id="pointIcon"></i>
+        <h2 id="pointTitle"></h2>
+        <button id="csv" title="导出当前数据" disabled><i data-icon="download"></i>导出 CSV</button>
+        <button id="clear" title="清除选点 (Esc)" aria-label="清除选点"><i data-icon="close"></i></button>
+      </div>
+      <p id="pointInfo" role="status"></p>
+      <div class="segments" id="tabs">
+        <button id="timeTab" title="查看时间序列" aria-controls="pointBody" aria-pressed="true">
+          时间序列与预测</button
+        ><button id="profileTab" title="查看深度剖面" aria-controls="profile" aria-pressed="false">
+          垂向深度剖面
+        </button>
+      </div>
+      <div id="pointViews">
+        <section id="profile" hidden>
+          <div class="sectionTitle">
+            <h3 id="profileTitle"></h3>
+            <span id="profileDate"></span>
+          </div>
+          <p id="profileNote" role="status"></p>
+          <svg id="profilePlot" role="img" aria-label="深度剖面"></svg>
+        </section>
+        <div id="pointBody" hidden>
+          <div class="baseline">
+            <div>
+              <strong id="pointValue"></strong><span id="pointUnit"></span
+              ><small id="pointEstimate" hidden>插值</small>
+            </div>
+            <div class="refDate"><span id="pointSource"></span> · UTC<b id="pointDate"></b></div>
+          </div>
+          <div class="sectionTitle">
+            <h3>历史与预测</h3>
+            <span id="chartUnits"></span>
+          </div>
+          <div id="series">
+            <svg
+              id="plot"
+              role="img"
+              aria-label="源场与预报对比，虚线为历史预报，实线为未来预报"
+              tabindex="0"
+            ></svg>
+          </div>
+          <div id="keys" aria-label="切换曲线"></div>
+          <details id="daily">
+            <summary title="查看每日数据">逐日数值<i data-icon="down"></i></summary>
+            <div class="scrollTable"><table id="dayTable"></table></div>
+          </details>
+          <div id="comparison">
+            <div class="sectionTitle">
+              <h3>预报误差</h3>
+              <span id="pairCount"></span>
+            </div>
+            <p id="run"></p>
+            <div class="metrics">
+              <div title="平均绝对误差">
+                MAE
+                <div><b id="mae"></b><span></span></div>
+              </div>
+              <div title="均方根误差">
+                RMSE
+                <div><b id="rmse"></b><span></span></div>
+              </div>
+            </div>
+            <details id="errors">
+              <summary title="查看逐日误差">误差明细<i data-icon="down"></i></summary>
+              <div class="scrollTable">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>有效时间 UTC</th>
+                      <th>预报</th>
+                      <th>源场</th>
+                      <th>误差</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rows"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <div id="tooltip" role="tooltip" hidden></div>
+    <button
+      id="dockToggle"
+      class="glass"
+      aria-controls="dock"
+      aria-expanded="true"
+      aria-label="收起时间轴"
+      title="收起时间轴"
+    >
+      <i data-icon="down"></i>
+    </button>
+    <footer id="dock" class="glass" aria-label="时间与预报">
+      <div id="transport">
+        <button id="prev" title="上一帧" aria-label="上一帧" disabled><i data-icon="prev"></i></button>
+        <button id="play" title="播放" disabled aria-label="播放"><i data-icon="play"></i></button>
+        <button id="next" title="下一帧" aria-label="下一帧" disabled><i data-icon="next"></i></button>
+        <button id="loop" aria-label="循环播放" title="开启循环" aria-pressed="false">
+          <i data-icon="repeat"></i>
+        </button>
+        <select id="speed" aria-label="播放倍速" title="播放倍速">
+          <option title="0.25×" value="0.25">0.25×</option>
+          <option title="0.5×" value="0.5">0.5×</option>
+          <option title="1×" value="1" selected>1×</option>
+          <option title="2×" value="2">2×</option>
+          <option title="5×" value="5">5×</option>
+        </select>
+        <div id="timeInfo">
+          <label class="current" title="选择基准日（UTC）"
+            ><span id="dateText">—</span><i data-icon="calendar"></i
+            ><input type="date" required id="date" title="选择基准日" aria-label="选择基准日 UTC"
+          /></label>
+          <div class="timeCaption" title="当前地图时间（UTC）">
+            <span id="clock">UTC</span><span id="kind">源场</span>
+          </div>
+        </div>
+      </div>
+      <section class="timeline" aria-label="时间轴">
+        <div id="track">
+          <div id="past"></div>
+          <div id="future"></div>
+          <div id="ruler"></div>
+          <div id="marks"></div>
+          <span id="baseMark" hidden>基准日</span><span id="thumb"></span>
+        </div>
+        <input
+          id="timeline"
+          title="拖动切换日期"
+          type="range"
+          min="0"
+          max="0"
+          step="1"
+          value="0"
+          disabled
+          aria-label="时间轴 UTC"
+        />
+      </section>
+      <div id="sources">
+        <span>预报来源</span>
+        <div id="provider" class="segments" role="group" aria-label="预报来源"></div>
+      </div>
+    </footer>
+    <span id="timeTip" role="tooltip" hidden></span>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -14,3 +14,12 @@ __pycache__/
 
 # Imported datasets and generated forecasts
 /data
+
+# Frontend dependencies and build staging
+web/node_modules/
+web/dist/
+web/.npm-cache/
+web/.tmp/
+
+# Rebuildable OpenStreetMap coastal tiles
+/web/maps/osm/

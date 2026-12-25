@@ -1,4 +1,4 @@
-"""Read a single native cell across published days and independent forecast batches."""
+"""Read a single native cell across published days and rolling forecast series."""
 
 from datetime import UTC, datetime, timedelta
 from math import sqrt
@@ -9,7 +9,7 @@ import numpy as np
 
 from server.datasets import service
 from server.datasets.field_types import FIELD_TYPES
-from server.datasets.forecast_catalog import batches_for, resolve
+from server.datasets.forecast_catalog import series_for, resolve
 from server.datasets.forecast_storage import PROVIDERS
 
 
@@ -35,26 +35,23 @@ def daily_stamp(stamps):
     return next((t for t in stamps if t.endswith("T00:00:00Z")), None)
 
 
-def eligible_batches(dataset_id, base, cutoff, depth):
-    """One latest visible run per method. Never backfill its gaps from older runs."""
-    seen = set()
+def eligible_series(dataset_id, base, cutoff, depth):
+    """Read one rolling series per provider and method, indexed by valid day."""
     order = tuple(PROVIDERS.values())
-    start, end = base.isoformat(), (base + timedelta(days=7)).isoformat()
-    for batch in sorted(batches_for(dataset_id), key=lambda b: order.index(b.identity["provider"])):
-        info = batch.identity
-        key = info["provider"], info["method"]
-        if key in seen or info["batch_date"] > cutoff.date().isoformat():
-            continue
+    start, end = (base - timedelta(days=7)).isoformat(), (base + timedelta(days=7)).isoformat()
+    for entry in sorted(series_for(dataset_id), key=lambda b: order.index(b.identity["provider"])):
         days = {}
-        for stamp, item in batch.files.items():
-            if not start < stamp[:10] <= end:
+        for stamp, item in entry.files.items():
+            if not start <= stamp[:10] <= end:
                 continue
             available = item.available(stamp, depth)
-            if available is not None and available <= cutoff:
-                days.setdefault(stamp[:10], []).append(stamp)
+            if available is None or available > cutoff:
+                continue
+            if available >= datetime.fromisoformat(stamp):
+                continue
+            days.setdefault(stamp[:10], []).append(stamp)
         if days:
-            seen.add(key)
-            yield batch, days
+            yield entry, days
 
 
 SAMPLE = Struct("<d")
@@ -77,14 +74,17 @@ def _sample(grid, stamp, depth, x, y):
     return value if np.isfinite(value) else None
 
 
-def compare_batch(batch, depth, x, y):
+def compare_series(entry, depth, x, y, days, now):
     """Compare exact native samples only when the snapshot predates its valid time."""
-    now = datetime.now(UTC)
-    rows, errors = [], []
-    units = None
-    for stamp in sorted(batch.files):
+    # Include the seven preceding days so even the first visible frame has a full lookback.
+    start = (days[0] - timedelta(days=7)).isoformat()
+    end = days[-1].isoformat()
+    rows = []
+    for stamp in sorted(entry.files):
+        if not start <= stamp[:10] <= end:
+            continue
         valid = datetime.fromisoformat(stamp)
-        forecast = batch.grid(stamp)
+        forecast = entry.grid(stamp)
         prediction = _sample(forecast, stamp, depth, x, y)
         reference = error = None
         if valid <= now:
@@ -94,20 +94,26 @@ def compare_batch(batch, depth, x, y):
                 source = None
             if source and source.units and source.units == forecast.units:
                 reference = _sample(source, stamp, depth, x, y)
-        available = batch.files[stamp].available(stamp, depth)
+        available = entry.files[stamp].available(stamp, depth)
         on_time = available is not None and available < valid
         if on_time and prediction is not None and reference is not None:
-            units = units or forecast.units
-            if forecast.units == units:
-                error = prediction - reference
-                errors.append(error)
+            error = prediction - reference
         rows.append(dict(time=stamp, version=forecast.public_version, units=forecast.units,
                          available_at=available.isoformat() if available else None,
                          prediction=prediction, reference=reference, on_time=on_time, error=error))
-    n = len(errors)
-    return dict(batch.identity, rows=rows, units=units, count=n,
-                mae=sum(map(abs, errors)) / n if n else None,
-                rmse=sqrt(sum(e * e for e in errors) / n) if n else None)
+    def scores(day):
+        since = (day - timedelta(days=7)).isoformat()
+        until = day.isoformat()
+        pairs = [r for r in rows if since <= r["time"][:10] <= until and r["error"] is not None]
+        units = pairs[0]["units"] if pairs else None
+        errors = [r["error"] for r in pairs if r["units"] == units]
+        n = len(errors)
+        return dict(start=since, count=n, units=units,
+                    mae=sum(map(abs, errors)) / n if n else None,
+                    rmse=sqrt(sum(e * e for e in errors) / n) if n else None)
+
+    daily = {day.isoformat(): scores(day) for day in days}
+    return dict(entry.identity, rows=rows, daily=daily, **daily[days[7].isoformat()])
 
 
 def point_series(dataset_id, base, lon, lat, depth, forecast_id=None):
@@ -138,19 +144,20 @@ def point_series(dataset_id, base, lon, lat, depth, forecast_id=None):
 
     baseline = source_value(base)
     history = [source_value(day) for day in days[:7]]
-    cutoff = min(datetime.now(UTC), datetime.combine(base, datetime.max.time(), UTC))
-    series = []
-    for batch, stamps in eligible_batches(dataset_id, base, cutoff, depth):
-        points = []
-        for day in days[8:]:
-            stamp = daily_stamp(stamps.get(day.isoformat(), ()))
-            points.append(value(batch.grid(stamp), stamp) if stamp else None)
-        info = batch.identity
-        series.append(dict(provider=info["provider"], method=info["method"], batch_date=info["batch_date"],
-                           run_time=info["run_time"], forecast_id=info["forecast_id"], values=points))
+    cutoff = datetime.now(UTC)
+    after = [source_value(day) for day in days[8:]]
+    archive, series = [], []
+    for entry, stamps in eligible_series(dataset_id, base, cutoff, depth):
+        for window, lines in ((days[8:], series), (days[:8], archive)):
+            selected_times = [daily_stamp(stamps.get(day.isoformat(), ())) for day in window]
+            if any(selected_times):
+                points = [value(entry.grid(stamp), stamp) if stamp else None for stamp in selected_times]
+                lines.append(dict(entry.identity, values=points))
     result = dict(dataset_id=dataset_id, variable=variable, units=units, depth_m=depth, cell=cell,
                   history=dict(dates=days[:7], values=history), baseline=dict(date=base, value=baseline),
+                  source_after=dict(dates=days[8:], values=after),
+                  forecast_history=dict(dates=days[:8], series=archive),
                   forecast=dict(dates=days[8:], series=series))
     if selected:
-        result["comparison"] = compare_batch(selected, depth, x, y)
+        result["comparison"] = compare_series(selected, depth, x, y, days, cutoff)
     return result

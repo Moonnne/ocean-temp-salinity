@@ -40,7 +40,7 @@ def validate_upload(path, dataset_id):
 
 def validate_source_days(field):
     if field.time.values.max().astype("datetime64[D]").item() > datetime.now(UTC).date():
-        raise ValueError("Future dates require a forecast batch")
+        raise ValueError("Future dates require a forecast method")
 
 
 def layer_publications(attrs, nt, nz):
@@ -178,9 +178,9 @@ def forecast_attrs(metadata):
     return attrs
 
 
-def publish_days(path, dataset_id, folder, *, batch=None, refresh=False, origin="local", reserve_mib=512,
+def publish_days(path, dataset_id, folder, *, issue_day=None, refresh=False, origin="local", reserve_mib=512,
                  diagnostics=None):
-    """Stage all UTC days before publishing. Forecasts are scoped to a single batch."""
+    """Stage all UTC days before publishing. Validate the issue date and publish by valid day."""
     variable = FIELD_TYPES[dataset_id].variable
     folder.mkdir(parents=True, exist_ok=True)
     staged = []
@@ -190,15 +190,19 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False, origin=
         with xr.open_dataset(path, engine="netcdf4", cache=False) as ds:
             field = service.validate_field(ds, variable)
             days = field.time.values.astype("datetime64[D]")
-            if batch is None:
+            if issue_day is None:
                 validate_source_days(field)
-            attrs = forecast_attrs(ds.attrs) if batch is not None else {}
-            if batch is not None and (days.min().item() <= batch or days.max().item() > batch + timedelta(days=7)):
-                raise ValueError("Forecast valid dates must be within batch day +1 through +7")
+            attrs = forecast_attrs(ds.attrs) if issue_day is not None else {}
+            if (issue_day is not None and ds.attrs.get("ots_layout") == "forecast-v1"
+                    and path == folder / service.daily_name(variable, days.min().item())
+                    and is_published_forecast(ds, field, days.min())):
+                return [path]
+            if issue_day is not None and (days.min().item() <= issue_day or days.max().item() > issue_day + timedelta(days=7)):
+                raise ValueError("Forecast valid dates must be within issue day +1 through +7")
             for day in np.unique(days):
                 target = folder / service.daily_name(variable, day.item())
                 targets.append(target)
-                if batch is not None and target == path and is_published_forecast(ds, field, day):
+                if issue_day is not None and target == path and is_published_forecast(ds, field, day):
                     continue
                 with NamedTemporaryFile(dir=folder, suffix=".part", delete=False) as tmp:
                     staging = Path(tmp.name)
@@ -213,17 +217,23 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False, origin=
                         old = service.validate_field(existing, variable)
                         if not np.all(old.time.values.astype("datetime64[D]") == day):
                             raise ValueError(f"Published date mismatch: {target.name}")
-                        if batch is not None:
+                        if issue_day is not None:
                             normalize_existing = not is_published_forecast(existing, old, day)
                             previous = forecast_attrs(existing.attrs)
-                            if "layer_diagnostics" in existing.attrs:
-                                details.update(json.loads(existing.attrs["layer_diagnostics"]))
                             if previous.get("run_time") != attrs.get("run_time"):
-                                raise ValueError("Cannot merge different forecast runs")
-                            prior_layers = layer_publications({**existing.attrs, **previous},
-                                                              old.sizes["time"], old.sizes["depth"])
+                                current = attrs.get("run_time")
+                                prior = previous.get("run_time")
+                                if not current or (prior and datetime.fromisoformat(current) <= datetime.fromisoformat(prior)):
+                                    raise ValueError("Refusing to replace a newer forecast")
+                                # New inputs replace the day atomically, never mix two issues.
+                                old = None
+                            else:
+                                if "layer_diagnostics" in existing.attrs:
+                                    details.update(json.loads(existing.attrs["layer_diagnostics"]))
+                                prior_layers = layer_publications({**existing.attrs, **previous},
+                                                                  old.sizes["time"], old.sizes["depth"])
                     daily = field.isel(time=np.flatnonzero(days == day))
-                    origins = {origin} if batch is None else None
+                    origins = {origin} if issue_day is None else None
                     nt, nz = daily.sizes["time"], daily.sizes["depth"]
                     if diagnostics:
                         details.update(diagnostics)
@@ -243,7 +253,7 @@ def publish_days(path, dataset_id, folder, *, batch=None, refresh=False, origin=
         for staging, target in sorted(staged, key=lambda pair: pair[1] == path):
             with service.PUBLISH_LOCK:
                 staging.replace(target)
-            if batch is None:
+            if issue_day is None:
                 service.catalog.cache_clear()
             else:
                 service.forecast_revision += 1
@@ -298,7 +308,7 @@ def process_pending(one=False, *, reserve_mib=512):
         if not acquired:
             return
         unseen = set(_seen_inputs)
-        for dataset_id, path, batch in _pending_inputs():
+        for dataset_id, path, issue_day in _pending_inputs():
             unseen.discard(path)
             try:
                 signature = _signature(path)
@@ -308,20 +318,20 @@ def process_pending(one=False, *, reserve_mib=512):
             try:
                 if _seen_inputs.get(path) == signature:
                     continue
-                if batch is None:
+                if issue_day is None:
                     uploads.update(path, "processing")
                     targets = preprocess(path, dataset_id, reserve_mib=reserve_mib)
                 else:
-                    targets = publish_days(path, dataset_id, path.parent, batch=batch, reserve_mib=reserve_mib)
+                    targets = publish_days(path, dataset_id, path.parent, issue_day=issue_day, reserve_mib=reserve_mib)
                 if path not in targets and _signature(path) == signature:
                     path.unlink()
                     uploads.update(path, "published")
                 _seen_inputs.pop(path, None)
                 if path not in targets:
-                    log.info("job=publish dataset=%s batch=%s days=%d elapsed_s=%.3f intake=%r versions=%s",
-                             dataset_id, batch, len(targets), monotonic() - start, path.name,
+                    log.info("job=publish dataset=%s issue_day=%s days=%d elapsed_s=%.3f intake=%r versions=%s",
+                             dataset_id, issue_day, len(targets), monotonic() - start, path.name,
                              [service.source_version(p) for p in targets])
-                if batch is not None:
+                if issue_day is not None:
                     for target in targets:
                         unseen.discard(target)
                         _seen_inputs[target] = _signature(target)

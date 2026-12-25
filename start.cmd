@@ -25,5 +25,5 @@ if not exist "%VENV_PYTHON%" (
 echo Installing and checking backend dependencies...
 uv pip install --python "%VENV_PYTHON%" -r requirements.txt -c requirements.lock || exit /b 1
 uv pip check --python "%VENV_PYTHON%" || exit /b 1
-"%VENV_PYTHON%" -m server.main
+"%VENV_PYTHON%" -m server.main --build-dashboard
 exit /b %errorlevel%

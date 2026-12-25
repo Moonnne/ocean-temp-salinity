@@ -26,4 +26,4 @@ fi
 echo 'Installing and checking backend dependencies...'
 uv pip install --python "$python" -r requirements.txt -c requirements.lock
 uv pip check --python "$python"
-exec "$python" -m server.main
+exec "$python" -m server.main --build-dashboard
