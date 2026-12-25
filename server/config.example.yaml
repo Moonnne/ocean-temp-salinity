@@ -22,8 +22,8 @@ database:
   password: ""
 
 assistant:              # POST /api/v1/assistant/chat and /chat/stream, read-only dataset tools
-  api_key: ""           # SiliconFlow key, empty disables both endpoints with 503
-  base_url: "https://api.siliconflow.cn/v1"
+  api_key: ""           # any OpenAI-compatible key, empty disables both endpoints with 503
+  base_url: "https://api.siliconflow.cn/v1"  # any OpenAI-compatible base URL
   model: "deepseek-ai/DeepSeek-V4.1-Flash"  # must support function calling
   timeout_seconds: 90   # deadline for one upstream call, 5 to 300
   max_rounds: 4         # tool-calling rounds before the forced final answer, 1 to 8

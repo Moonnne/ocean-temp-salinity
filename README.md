@@ -65,6 +65,6 @@ npm run dev
 
 源场和预报都按 `cmems_mod_glo_phy-<变量>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc` 命名，温盐变量使用 `zlib + shuffle` 一级无损压缩。算法和模型沿用源场的网格、深度、单位和缺测掩膜，更新数值及预测有效日。[预测日文件格式](API.md)
 
-**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，默认 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`；`POST /api/v1/assistant/chat/stream` 提供逐字推送。模型只能调用 `server/assistant/tools.py` 注册的四个只读工具读取已发布源场和预报，不能上传、同步、触发预测或修改配置。与温盐数据无关的请求（写代码、翻译、闲聊等）在调用模型前直接拦截并返回提示。会话历史保存在进程内存，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)，分层与实现细节见[智能问答助手](docs/智能问答助手.md)。
+**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，上游按 OpenAI 兼容协议调用，默认指向 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`，改 `assistant.base_url` 与 `assistant.model` 即可换成其它兼容服务；`POST /api/v1/assistant/chat/stream` 提供逐字推送。模型只能调用 `server/assistant/tools.py` 注册的四个只读工具读取已发布源场和预报，不能上传、同步、触发预测或修改配置。与温盐数据无关的请求（写代码、翻译、闲聊等）在调用模型前直接拦截并返回提示。会话历史保存在进程内存，浏览器侧以 cookie 记住 `session_id`，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)，分层与实现细节见[智能问答助手](docs/智能问答助手.md)。
 
 后端接口在 `server/api/`，数据处理在 `server/datasets/`，对话助手在 `server/assistant/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[协作规范](AGENT.md)。
