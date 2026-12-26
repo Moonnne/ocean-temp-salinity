@@ -1,58 +1,27 @@
 import '../styles/assistant.css'
 
-type Frame = {
-  type: 'delta' | 'tool' | 'replace' | 'done' | 'error'
-  text?: string
-  name?: string
-  ok?: boolean
-  message?: string
-  reply?: string
-  session_id?: string
-  blocked?: boolean
-}
+import { ask, clearSession, type Entry, type ToolStep } from '../data/assistant'
+import { Conversations, newConversation, type Conversation } from '../data/conversations'
+import { activity, typewriter } from './assistantActivity'
 
-const sessionCookie = 'ots_assistant_session'
-const positionKey = 'ots-assistant-position'
-const logKey = 'ots-assistant-log'
-const maxEntries = 60
-const intro = '我是智能 AI 助手，可以帮你查平台上的温度、盐度、预报和数据集。'
-const placeholder = '问点数据相关的问题…'
-
-type Entry = { role: 'user' | 'assistant'; text: string; blocked?: boolean }
-
-function loadLog(): Entry[] {
+function storage<T>(action: () => T) {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(logKey) || '[]')
-    if (!Array.isArray(raw)) return []
-    return raw
-      .filter(
-        (item): item is Entry =>
-          Boolean(item) &&
-          (item.role === 'user' || item.role === 'assistant') &&
-          typeof item.text === 'string',
-      )
-      .slice(-maxEntries)
+    return action()
   } catch {
-    return []
+    // Browser storage may be disabled. Keep the current session usable.
+    return undefined
   }
 }
+
+const positionKey = 'ots-assistant-position'
+const intro = '我是智能 AI 助手，可以帮你查平台上的温度、盐度、预报和数据集。'
+const placeholder = '问点数据相关的问题…'
 
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
   const item = document.createElement(tag)
   if (className) item.className = className
   if (text) item.textContent = text
   return item
-}
-
-const cookie = (name: string) => {
-  const hit = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'))
-  return hit ? decodeURIComponent(hit[1]) : ''
-}
-const keepSession = (id: string) => {
-  document.cookie = `${sessionCookie}=${encodeURIComponent(id)}; path=/; max-age=2592000; SameSite=Lax`
-}
-const dropSession = () => {
-  document.cookie = `${sessionCookie}=; path=/; max-age=0; SameSite=Lax`
 }
 
 // 行内标记：加粗、行内代码、斜体，全部按文本节点插入，模型输出不会变成标签。
@@ -62,12 +31,11 @@ function inline(text: string) {
   for (const match of text.matchAll(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g)) {
     if (match.index > index) fragment.append(text.slice(index, match.index))
     const token = match[0]
-    const item =
-      token.startsWith('**')
-        ? node('strong', '', token.slice(2, -2))
-        : token.startsWith('`')
-          ? node('code', '', token.slice(1, -1))
-          : node('em', '', token.slice(1, -1))
+    const item = token.startsWith('**')
+      ? node('strong', '', token.slice(2, -2))
+      : token.startsWith('`')
+        ? node('code', '', token.slice(1, -1))
+        : node('em', '', token.slice(1, -1))
     fragment.append(item)
     index = match.index + token.length
   }
@@ -75,7 +43,11 @@ function inline(text: string) {
   return fragment
 }
 
-const cells = (row: string) => row.replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim())
+const cells = (row: string) =>
+  row
+    .replace(/^\||\|$/g, '')
+    .split('|')
+    .map((cell) => cell.trim())
 
 // 把回答按行拆成标题、列表、表格与段落，避免整段文字挤在一起。
 function blocks(text: string) {
@@ -170,47 +142,54 @@ export function initAssistant() {
   panel.setAttribute('aria-label', '智能 AI 助手')
 
   const head = node('header')
-  const reset = node('button', 'assistant-reset', '清空对话')
-  reset.type = 'button'
+  const history = node('button', 'assistant-history', '历史')
+  history.title = '会话历史'
+  const create = node('button', 'assistant-new', '＋')
+  create.title = '新建对话'
+  create.setAttribute('aria-label', create.title)
   const close = node('button', 'assistant-close', '×')
   close.type = 'button'
   close.setAttribute('aria-label', '收起')
-  head.append(node('strong', '', '智能 AI 助手'), reset, close)
+  head.append(node('strong', '', '智能 AI 助手'), history, create, close)
 
   const log = node('div', 'assistant-log')
   log.setAttribute('role', 'log')
   const hint = node(
     'p',
     'assistant-hint',
-    '可以问：南海的水温怎么样、2026-12-20 东经120 北纬20 表层盐度、现在有哪些预报批次。',
+    '可以问：南海的水温怎么样、某个格点的表层盐度、现在有哪些预报来源。',
   )
-  log.append(hint)
+  const list = node('div', 'asst-history')
+  list.hidden = true
+  const notice = node('div', 'asst-notice')
+  notice.setAttribute('role', 'status')
+  const archive = new Conversations()
+  let current = newConversation()
+  let pending: AbortController | undefined
+  let navigating = 0
 
-  // 对话内容存本地，刷新后重新渲染；越界提示也一并保留。
-  let entries = loadLog()
-  const persist = () => {
-    entries = entries.slice(-maxEntries)
-    try {
-      localStorage.setItem(logKey, JSON.stringify(entries))
-    } catch {
-      // 存储已满时放弃缓存，不影响对话
-    }
-  }
-  const show = (entry: Entry) => {
+  function show(entry: Entry) {
     if (entry.role === 'user') {
       log.append(node('div', 'asst-me', entry.text))
       return
     }
+    const turn = node('div', 'asst-turn')
+    if (entry.tools?.length) {
+      const chain = activity()
+      entry.tools.forEach(chain.update)
+      turn.append(chain.root)
+    }
     const bubble = node('div', entry.blocked ? 'asst-ai asst-blocked' : 'asst-ai')
     bubble.append(blocks(entry.text))
-    log.append(bubble)
+    turn.append(bubble)
+    log.append(turn)
   }
-  if (entries.length) {
-    hint.remove()
-    entries.forEach(show)
+  function render() {
+    log.replaceChildren()
+    if (!current.entries.length) log.append(hint)
+    else current.entries.forEach(show)
     log.scrollTop = log.scrollHeight
   }
-
   const form = node('form', 'assistant-form')
   const field = node('input')
   field.maxLength = 4000
@@ -220,7 +199,7 @@ export function initAssistant() {
   send.type = 'submit'
   form.append(field, send)
 
-  panel.append(head, log, form)
+  panel.append(head, notice, list, log, form)
   shell.append(tip, panel, fab)
   document.body.append(shell)
 
@@ -229,10 +208,20 @@ export function initAssistant() {
     const width = 56
     shell.style.left = Math.min(Math.max(8, left), window.innerWidth - width - 8) + 'px'
     shell.style.top = Math.min(Math.max(8, top), window.innerHeight - width - 8) + 'px'
-    shell.classList.toggle('drop-up', parseFloat(shell.style.top) < 360)
+    const x = parseFloat(shell.style.left)
+    const y = parseFloat(shell.style.top)
+    const panelWidth = Math.min(386, window.innerWidth - 28)
+    const below = y < window.innerHeight / 2 - 28
+    const height = Math.min(510, window.innerHeight * 0.62, below ? window.innerHeight - y - 74 : y - 18)
+    panel.style.width = panelWidth + 'px'
+    panel.style.height = Math.max(0, height) + 'px'
+    panel.style.right = 'auto'
+    panel.style.left =
+      Math.max(12 - x, Math.min(62 - panelWidth, window.innerWidth - 12 - x - panelWidth)) + 'px'
+    shell.classList.toggle('drop-up', below)
     shell.classList.toggle('tip-right', parseFloat(shell.style.left) < 260)
   }
-  const saved = localStorage.getItem(positionKey)
+  const saved = storage(() => localStorage.getItem(positionKey))
   if (saved) {
     const [left, top] = saved.split(',').map(Number)
     if (Number.isFinite(left) && Number.isFinite(top)) place(left, top)
@@ -265,7 +254,8 @@ export function initAssistant() {
   fab.addEventListener('pointerup', () => {
     if (drag?.moved) {
       suppress = true
-      localStorage.setItem(positionKey, `${parseFloat(shell.style.left)},${parseFloat(shell.style.top)}`)
+      const position = [parseFloat(shell.style.left), parseFloat(shell.style.top)].join(',')
+      storage(() => localStorage.setItem(positionKey, position))
     }
     drag = null
   })
@@ -302,122 +292,164 @@ export function initAssistant() {
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !panel.hidden) toggle(false)
   })
-  reset.addEventListener('click', () => {
-    dropSession()
-    entries = []
-    localStorage.removeItem(logKey)
-    log.replaceChildren(hint)
-    field.focus()
-  })
+  function historyMode(open: boolean) {
+    list.hidden = !open
+    log.hidden = form.hidden = open
+    history.textContent = open ? '返回' : '历史'
+    history.setAttribute('aria-expanded', String(open))
+    if (!open) field.focus()
+  }
 
-  // 进入页面后自动介绍一次，此后每五分钟在未展开时提醒。
+  function activate(thread: Conversation) {
+    navigating++
+    pending?.abort()
+    pending = undefined
+    current = thread
+    archive.select(thread.id)
+    send.disabled = false
+    field.value = ''
+    historyMode(false)
+    render()
+  }
+
+  async function showHistory() {
+    const revision = ++navigating
+    historyMode(true)
+    list.replaceChildren()
+    try {
+      const items = await archive.list()
+      if (revision !== navigating) return
+      if (!items.length) list.append(node('p', 'assistant-hint', '暂无历史对话'))
+      for (const item of items) {
+        const row = node('div', 'asst-history-row')
+        const open = node('button', 'asst-open-thread')
+        open.classList.toggle('selected', item.id === current.id)
+        open.append(
+          node('span', '', item.title),
+          node('time', '', new Date(item.updated).toLocaleString('zh-CN', { hour12: false })),
+        )
+        open.title = item.title
+        open.onclick = async () => {
+          if (item.id === current.id) {
+            historyMode(false)
+            return
+          }
+          try {
+            const thread = await archive.get(item.id)
+            if (revision === navigating) activate(thread ?? newConversation())
+          } catch {
+            notice.textContent = '无法读取会话'
+          }
+        }
+        const remove = node('button', 'asst-delete', '删除')
+        remove.setAttribute('aria-label', '删除会话 ' + item.title)
+        remove.onclick = async () => {
+          if (!confirm('删除这段对话和工具记录？')) return
+          remove.disabled = true
+          if (item.id === current.id) pending?.abort()
+          try {
+            await archive.remove(item.id)
+            if (current.id === item.id) activate(newConversation())
+            if (!list.hidden) await showHistory()
+            await clearSession(item.id).catch(() => {
+              notice.textContent = '本地已删除，服务端暂时无法连接，记忆将自动过期'
+            })
+          } catch {
+            remove.disabled = false
+            notice.textContent = '删除失败，请重试'
+          }
+        }
+        row.append(open, remove)
+        list.append(row)
+      }
+    } catch {
+      notice.textContent = '无法读取会话历史'
+    }
+  }
+
+  history.onclick = () => {
+    if (list.hidden) void showHistory()
+    else {
+      navigating++
+      historyMode(false)
+    }
+  }
+  create.onclick = () => activate(newConversation())
+  field.disabled = history.disabled = create.disabled = send.disabled = true
+  async function restore() {
+    try {
+      await archive.open()
+      current = await archive.current()
+    } catch {
+      notice.textContent = archive.persistent ? '无法恢复旧记录' : '浏览器存储不可用，本次对话仅在内存保存'
+    } finally {
+      field.disabled = history.disabled = create.disabled = send.disabled = false
+      render()
+    }
+  }
+  void restore()
+
   window.setTimeout(showTip, 4000)
   window.setInterval(() => {
     if (panel.hidden) showTip()
   }, 300000)
 
-  const append = (className: string, text = '') => {
-    const item = node('div', className, text)
-    log.append(item)
-    log.scrollTop = log.scrollHeight
-    return item
-  }
-
-  const stream = async (message: string, answer: HTMLElement) => {
-    const body: Record<string, unknown> = { message }
-    const session = cookie(sessionCookie)
-    if (session) body.session_id = session
-    // 服务端会话过期或重启后，用本地记录恢复上文。
-    const history = entries
-      .slice(0, -1)
-      .slice(-20)
-      .map((entry) => ({ role: entry.role, content: entry.text }))
-    if (history.length) body.history = history
-    const response = await fetch('/api/v1/assistant/chat/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify(body),
-    })
-    if (!response.ok) {
-      const payload = (await response.json().catch(() => ({}))) as { message?: string }
-      if (response.status === 503)
-        throw Error('助手未配置或上游不可用，请检查 config.yaml 的 assistant.api_key')
-      throw Error(payload.message || 'HTTP ' + response.status)
-    }
-    const reader = response.body!.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let text = ''
-    let result: { text: string; blocked?: boolean } | null = null
-    const handle = (frame: Frame) => {
-      if (frame.type === 'delta') {
-        text += frame.text ?? ''
-        answer.textContent = text
-      } else if (frame.type === 'replace') {
-        text = frame.text ?? ''
-        answer.textContent = text
-      } else if (frame.type === 'done') {
-        if (frame.session_id) keepSession(frame.session_id)
-        text = frame.reply || text
-        result = { text: text || '（空回答）', blocked: Boolean(frame.blocked) }
-        answer.className = frame.blocked ? 'asst-ai asst-blocked' : 'asst-ai'
-        answer.replaceChildren(blocks(result.text))
-      } else if (frame.type === 'error') {
-        answer.className = 'asst-meta asst-error'
-        answer.textContent = '出错：' + (frame.message || '上游服务异常')
-      }
-      log.scrollTop = log.scrollHeight
-    }
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let split = buffer.indexOf('\n\n')
-      while (split >= 0) {
-        const frame = buffer.slice(0, split).trim()
-        buffer = buffer.slice(split + 2)
-        if (frame.startsWith('data:')) {
-          try {
-            handle(JSON.parse(frame.slice(5).trim()) as Frame)
-          } catch {
-            // 忽略无法解析的帧
-          }
-        }
-        split = buffer.indexOf('\n\n')
-      }
-    }
-    if (!result) {
-      text = text || '（无回答）'
-      answer.textContent = text
-      result = { text }
-    }
-    return result
-  }
-
-  let busy = false
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
     const message = field.value.trim()
-    if (!message || busy) return
-    busy = true
+    if (!message || pending) return
+    const request = new AbortController()
+    pending = request
+    const thread = current
     send.disabled = true
     field.value = ''
     hint.remove()
-    entries.push({ role: 'user', text: message })
-    persist()
-    append('asst-me', message)
-    const answer = append('asst-ai', '正在查询…')
+    const turn = node('div', 'asst-turn')
+    const answer = node('div', 'asst-ai', '正在查询…')
+    const chain = activity()
+    chain.root.hidden = true
+    turn.append(chain.root, answer)
+    log.append(node('div', 'asst-me', message), turn)
+    log.scrollTop = log.scrollHeight
+    const follow = () => {
+      if (log.scrollHeight - log.scrollTop - log.clientHeight < 80) log.scrollTop = log.scrollHeight
+    }
+    const writer = typewriter(answer, follow, request.signal)
+    let executing: ToolStep | undefined
     try {
-      const result = await stream(message, answer)
-      entries.push({ role: 'assistant', text: result.text, blocked: result.blocked })
-      persist()
+      const result = await ask(message, thread.entries, thread.id, request.signal, writer.update, (step) => {
+        if (request.signal.aborted) return
+        chain.root.hidden = false
+        chain.update(step)
+        executing = step.ok === undefined ? step : undefined
+        follow()
+      })
+      if (request.signal.aborted) return
+      thread.entries.push(
+        { role: 'user', text: message },
+        { role: 'assistant', text: result.text, blocked: result.blocked, tools: result.tools },
+      )
+      const save = archive.save(thread).catch(() => {
+        notice.textContent = '无法保存历史，请检查浏览器可用空间'
+      })
+      archive.select(thread.id)
+      await Promise.all([save, writer.complete(result.text)])
+      if (request.signal.aborted) return
+      answer.className = result.blocked ? 'asst-ai asst-blocked' : 'asst-ai'
+      answer.replaceChildren(blocks(result.text))
+      while (log.childElementCount > 60) log.firstElementChild?.remove()
+      follow()
     } catch (error) {
+      if (request.signal.aborted) return
+      if (executing) chain.update({ ...executing, ok: false, summary: '请求中断' })
       answer.className = 'asst-meta asst-error'
       answer.textContent = '出错：' + (error as Error).message
     } finally {
-      busy = false
-      send.disabled = false
-      log.scrollTop = log.scrollHeight
+      writer.stop()
+      if (pending === request) {
+        pending = undefined
+        send.disabled = false
+      }
     }
   })
 }

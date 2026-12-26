@@ -1,0 +1,114 @@
+import { send } from './api'
+
+export type ToolStep = {
+  call_id: string
+  name: string
+  arguments: Record<string, string | number>
+  ok?: boolean
+  duration_ms?: number
+  summary?: string
+}
+export type Entry = { role: 'user' | 'assistant'; text: string; blocked?: boolean; tools?: ToolStep[] }
+type Answer = { text: string; blocked: boolean; session: string; tools: ToolStep[] }
+type Progress = (step: ToolStep) => void
+class MissingHistory extends Error {}
+
+// Only send complete, accepted exchanges. Old local logs can contain interrupted turns.
+export function historyFor(entries: Entry[]) {
+  const history = []
+  for (let i = 1; i < entries.length; i++) {
+    const question = entries[i - 1]
+    const answer = entries[i]
+    if (question.role !== 'user' || answer.role !== 'assistant' || answer.blocked) continue
+    if ([question, answer].some((item) => !item.text.trim() || item.text.length > 4000)) continue
+    for (const item of [question, answer]) history.push({ role: item.role, content: item.text })
+  }
+  return history.slice(-20)
+}
+
+export async function readAnswer(
+  stream: ReadableStream<Uint8Array>,
+  update: (text: string) => void,
+  progress: Progress = () => {},
+): Promise<Answer> {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let text = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) throw Error('助手响应中断，请重试')
+      buffer += decoder.decode(value, { stream: true })
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop()!
+      for (const frame of frames) {
+        if (!frame.startsWith('data:')) continue
+        const event = JSON.parse(frame.slice(5))
+        if (event.type === 'error') throw Error(event.message || '上游服务异常')
+        if (event.type === 'history_required') throw new MissingHistory()
+        if (event.type === 'tool_start' || event.type === 'tool_end') {
+          progress(event)
+          continue
+        }
+        if (event.type === 'done' && typeof event.reply === 'string' && event.reply.trim()) {
+          return {
+            text: event.reply,
+            session: event.session_id,
+            blocked: Boolean(event.blocked),
+            tools: event.tool_calls ?? [],
+          }
+        }
+        if ((event.type !== 'delta' && event.type !== 'replace') || typeof event.text !== 'string')
+          throw Error('助手响应格式错误')
+        text = event.type === 'replace' ? event.text : text + event.text
+        update(text)
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+export async function ask(
+  message: string,
+  entries: Entry[],
+  session: string,
+  signal: AbortSignal,
+  update: (text: string) => void,
+  progress: Progress,
+) {
+  async function request(restore: boolean) {
+    const response = await send('/assistant/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({
+        message,
+        session_id: session,
+        resume: !restore && entries.length > 0,
+        history: restore ? historyFor(entries) : undefined,
+      }),
+      signal,
+    })
+    if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream'))
+      throw Error('助手响应格式错误')
+    return readAnswer(response.body, update, progress)
+  }
+  try {
+    return await request(false)
+  } catch (error) {
+    if (!(error instanceof MissingHistory)) throw error
+    signal.throwIfAborted()
+    return request(true)
+  }
+}
+
+export async function clearSession(id: string) {
+  await send('/assistant/sessions/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: id }),
+    signal: AbortSignal.timeout(8000),
+  })
+}

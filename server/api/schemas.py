@@ -157,6 +157,9 @@ class TimeSeries(Dataset):
 
 
 class ToolCall(TypedDict):
+    call_id: str
+    duration_ms: float
+    summary: str
     name: str
     arguments: dict
     ok: bool

@@ -25,6 +25,17 @@ class Message(BaseModel):
     content: Content
 
 
+class SessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: SessionId
+
+
+@router.post("/sessions/clear", responses=errors(422))
+def clear_session(body: SessionRequest) -> ApiResponse[None]:
+    assistant.clear_session(body.session_id)
+    return success(None)
+
+
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message: Content
@@ -38,9 +49,7 @@ def chat(body: ChatRequest, settings: AppSettings) -> ApiResponse[AssistantReply
     session_id = body.session_id or uuid4().hex
     try:
         reply = assistant.chat(settings.assistant, body.message, history, session_id)
-    except assistant.NotConfigured:
-        raise HTTPException(503, "Assistant is not configured.") from None
-    except assistant.UpstreamError as exc:
+    except (assistant.NotConfigured, assistant.UpstreamError) as exc:
         raise HTTPException(503, str(exc)) from None
     return success(AssistantReply(**reply, session_id=session_id))
 
@@ -53,13 +62,20 @@ def _frames(events, session_id):
         yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
 
-@router.post("/chat/stream", responses=errors(422, 503))
-def chat_stream(body: ChatRequest, settings: AppSettings):
+class StreamRequest(ChatRequest):
+    resume: bool = Field(default=False, strict=True)
+
+
+@router.post("/chat/stream", response_class=StreamingResponse, responses={
+    200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}},
+    **errors(422, 503),
+})
+def chat_stream(body: StreamRequest, settings: AppSettings):
     history = [dict(role=item.role, content=item.content) for item in body.history]
     session_id = body.session_id or uuid4().hex
     try:
-        events = assistant.stream(settings.assistant, body.message, history, session_id)
-    except assistant.NotConfigured:
-        raise HTTPException(503, "Assistant is not configured.") from None
+        events = assistant.stream(settings.assistant, body.message, history, session_id, resume=body.resume)
+    except assistant.NotConfigured as exc:
+        raise HTTPException(503, str(exc)) from None
     return StreamingResponse(_frames(events, session_id), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

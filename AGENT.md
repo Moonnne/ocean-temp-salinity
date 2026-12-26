@@ -39,7 +39,7 @@ ocean-temp-salinity/
 │   │   ├── health.py               # PostgreSQL 可用性检查
 │   │   ├── datasets.py             # 类型、源场与预报目录、地图与点位查询
 │   │   ├── analysis.py             # 规划：统计分析
-│   │   └── assistant.py            # 对话入口，POST /assistant/chat 与 /chat/stream
+│   │   └── assistant.py            # 对话、流式输出与会话清理入口
 │   ├── datasets/
 │   │   ├── field_types/
 │   │   │   ├── base.py            # FieldType 类型定义
@@ -79,7 +79,10 @@ ocean-temp-salinity/
 │   │       ├── recent_change.py    # 盐度默认算法
 │   │       └── spatial.py          # 对变化量进行掩膜邻域平均
 │   └── assistant/
-│       ├── service.py              # 对话编排、工具循环与上游模型调用
+│       ├── service.py              # 对话编排、工具预算与记忆读写
+│       ├── prompts.yaml            # 系统指令、纠错提示和只读工具说明
+│       ├── prompts.py              # 校验提示词并按 UTC 日期组装请求
+│       ├── upstream.py             # 上游 HTTP 请求与 SSE 解析
 │       ├── memory.py               # 有界内存会话历史，服务重启即清空
 │       ├── scope.py                # 越界请求拦截与固定提示
 │       └── tools.py                # 只读数据工具，复用现有业务服务
@@ -112,7 +115,7 @@ ocean-temp-salinity/
 │   ├── datasets/
 │   ├── analysis/
 │   ├── forecasting/
-│   ├── assistant/
+│   ├── test_assistant.py           # 智能问答、只读工具与流式接口测试
 │   └── integration/
 └── data/
     ├── downloading/                # 上传、同步和模型序列各自独立的暂存文件
@@ -140,7 +143,7 @@ ocean-temp-salinity/
 
 所有业务接口的 JSON 响应必须包含 `code`（整数业务码）、`message`（业务消息）和 `data`（业务数据，无数据时为 `null`）。Controller 声明返回类型 `ApiResponse[T]` 并用 `success(data)` 构造成功响应；无数据时调用 `success(None)`。Service 直接返回领域数据，响应只在 Controller 组装一次。
 
-成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。对话流式接口 `POST /api/v1/assistant/chat/stream` 以 `text/event-stream` 逐帧推送，是 JSON 信封的例外：帧类型为 `delta`、`tool`、`replace`、`done`、`error`，`done` 下发 `session_id` 与完整回答，越界拦截在流内以 `blocked` 返回；参数校验和未配置密钥仍在建流前返回 JSON 错误。
+成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。对话流式接口 `POST /api/v1/assistant/chat/stream` 以 `text/event-stream` 逐帧推送，是 JSON 信封的例外：帧类型为 `history_required`、`delta`、`tool_start`、`tool_end`、`replace`、`done`、`error`，`done` 下发 `session_id` 与完整回答，越界拦截在流内以 `blocked` 返回；参数校验和未配置密钥仍在建流前返回 JSON 错误。
 
 - **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
@@ -157,15 +160,15 @@ ocean-temp-salinity/
 - 大模型只能通过 `server/assistant/tools.py` 的只读白名单调用业务能力，每个工具对应一个既有 Service 或接口语义，不直接访问文件系统、数据库、配置和进程。模型不持有凭据，上游地址、模型与密钥只来自配置。
 - 上传、同步、预处理发布、预测调度、缓存裁剪、过期清理、配置读写与模型加载等影响系统安全或正常运行的入口禁止注册为工具；新增工具前先确认只读且无副作用。
 - 工具参数逐项白名单校验：数据集 ID 取 `FIELD_TYPES`，预报 ID 与方法名只允许字母数字和 `._-`，来源限定注册标签，时间按 ISO 解析，经纬度与深度校验范围，未知参数直接拒绝。工具失败以数据形式回给模型，不向模型暴露路径、栈或配置。
-- 单轮对话最多执行 12 次工具调用，工具结果截断后进入上下文，避免上下文膨胀和批量读取。会话历史只存进程内存，按 `assistant.memory_messages`（默认 20 条）、`assistant.session_ttl_seconds`（默认 1800 秒）和 200 个会话上限回收，重启即清空，不落库。
+- 单轮对话最多执行 12 次工具调用，工具结果限制在 6000 字符以内，超限返回完整 JSON 错误，避免上下文膨胀和批量读取。浏览器通过 IndexedDB 保存会话与工具摘要，后端上下文只存进程内存，按 `assistant.memory_messages`（默认 20 条）、`assistant.session_ttl_seconds`（默认 1800 秒）及 200 个会话、约 8 MiB 的上限回收，重启即清空，不落库。
 - **不得谎报数据**。没有对应时次、深度层、格点或数据集时直接说明缺失和原因，不能用邻近日期、邻近深度、邻近格点或区域平均值替代，不能把预报值表述为实测值，也不能确认用户给出的未核实数值。回答中的每个数值都必须能在工具返回结果中找到出处。
 - **只答本平台的问题**。与温盐数据无关的请求（写代码、翻译、写作、闲聊、其它领域知识）在 `server/assistant/scope.py` 于调用模型前拦截，返回固定提示并标记 `blocked`，不消耗上游额度、不写入会话记忆；提示词同样要求模型拒绝并提供可问的数据问题。新增越界词表时同步补测试，避免误伤数据提问。分层、工具协议、会话记忆与流式实现见[智能问答助手](docs/智能问答助手.md)。
 
 ## 智能体交互约定
 
 - 面向普通用户先确认再查数：遇到口语、地名或模糊描述，先用一句话确认理解，并主动给一个默认方案（最新已发布日、最表层、一个代表格点），让用户回复确认或更换，不要因为缺参数直接拒绝，也不要一上来罗列参数清单。
-- 缺信息时最多追问两个要点。能自行决定的（表层、最新日期、代表格点）直接决定并说明假设；用户已在对话中提供的信息不重复索取。数据集 ID、批次 ID 等字段用通俗说法解释，例如「最表层（约 0.5 米）」。
-- 多轮上下文由服务端按 `session_id` 在内存中保存，客户端保存响应里的 `session_id` 即可沿用上文；只有会话不存在时才使用请求中的 `history`。用户改口（换位置、换深度、换日期）时沿用上文其余条件，不做整轮重新追问。
+- 缺信息时最多追问两个要点。能自行决定的（表层、最新日期、代表格点）直接决定并说明假设；用户已在对话中提供的信息不重复索取。数据集 ID、预报序列 ID 等字段用通俗说法解释，例如「最表层（约 0.5 米）」。
+- 多轮上下文由服务端按 `session_id` 在内存中保存，客户端保存响应里的 `session_id` 即可沿用上文；记忆开启且会话不存在时才使用请求中的 `history`。用户改口（换位置、换深度、换日期）时沿用上文其余条件，不做整轮重新追问。
 
 ## 依赖与配置
 

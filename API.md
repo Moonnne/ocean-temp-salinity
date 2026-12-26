@@ -1,6 +1,6 @@
 # 海洋温盐平台 HTTP API · v1
 
-当前服务提供数据库检查、NetCDF 上传、全球温盐数据读取和自然语言对话，共 12 个业务接口。上传和对话使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
+当前服务提供数据库检查、NetCDF 上传、全球温盐数据读取和自然语言对话，共 13 个业务接口。上传和对话使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
 
 ## 接口索引
 
@@ -18,6 +18,7 @@
 | GET | `/api/v1/field/timeseries` | 原生格点前后各七天及基准日的源场和分来源预报 |
 | POST | `/api/v1/assistant/chat` | 自然语言回答、会话标识、模型名与本次工具调用记录 |
 | POST | `/api/v1/assistant/chat/stream` | 同一对话的流式版本，`text/event-stream` 逐帧推送 |
+| POST | `/api/v1/assistant/sessions/clear` | 清除指定会话的服务端上下文 |
 
 `/docs`、`/redoc` 和 `/docs/oauth2-redirect` 均已关闭。服务另提供 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/dashboard`。
 
@@ -345,7 +346,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
 | --- | --- | --- | --- |
 | `message` | string | 是 | 本轮问题，去除首尾空白后 1 到 4000 字符 |
 | `session_id` | string | 否 | 会话标识，32 位小写十六进制。不传则新建会话，响应会返回新的 `session_id` |
-| `history` | array | 否 | 仅在服务端没有该会话记录时使用，最多 20 条。元素为 `{role, content}`，`role` 取 `user` 或 `assistant`，`content` 为 1 到 4000 字符 |
+| `history` | array | 否 | 记忆开启且服务端没有该会话记录时使用，最多 20 条。元素为 `{role, content}`，`role` 取 `user` 或 `assistant`，`content` 为 1 到 4000 字符 |
 
 请求体为 `application/json`，出现未声明字段时返回 HTTP 422。
 
@@ -358,7 +359,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
 | `reply` | string | 模型的最终中文回答 |
 | `model` | string | 本次使用的模型名 |
 | `session_id` | string | 本次会话标识，后续请求带上它即可沿用上文 |
-| `tool_calls` | array | 按执行顺序记录 `{name, arguments, ok}`；`ok` 为 false 表示工具返回了错误，模型会据此改写回答 |
+| `tool_calls` | array | 按执行顺序记录 `{call_id, name, arguments, ok, duration_ms, summary}`；`ok` 为 false 表示工具返回了错误，模型会据此改写回答 |
 | `usage` | object \| null | 上游返回的 token 用量，原样透出 |
 | `blocked` | boolean | 仅在与平台无关的请求被拦截时出现并取 true；此时 `tool_calls` 为空、`usage` 为 null |
 
@@ -366,7 +367,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
 
 ### 会话记忆
 
-同一 `session_id` 的连续提问会自动携带上文，客户端不必重复回传 `history`。记忆只存在当前进程内存：`assistant.memory_messages` 控制每个会话保留的消息条数（默认 20，设为 0 关闭记忆），`assistant.session_ttl_seconds` 控制空闲回收时间（默认 1800 秒）；进程最多保留 200 个会话，超出后淘汰最久未用的一个。重启服务或换 `session_id` 即开始新对话，历史不落库。
+同一 `session_id` 的连续提问会自动携带上文，客户端不必重复回传 `history`。记忆只存在当前进程内存：`assistant.memory_messages` 控制每个会话保留的消息条数（默认 20，设为 0 关闭记忆），`assistant.session_ttl_seconds` 控制空闲回收时间（默认 1800 秒）；进程最多保留 200 个会话，问答缓存预算约 8 MiB，触及任一上限时优先回收最久未用的会话。重启服务或换 `session_id` 即开始新对话，历史不落库。
 
 ```bash
 # 第一轮：返回 session_id，记下它
@@ -384,12 +385,12 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
-| `list_datasets` | 无 | 数据集 ID 与 NC 变量名 |
-| `dataset_metadata` | `dataset_id`，可选 `time`、`forecast_id` | 版本、单位、最近 20 个 UTC 时次、原生深度层、网格尺寸；预报批次附带来源与方法 |
-| `list_forecast_batches` | 可选 `dataset_id`、`provider`、`method` | 最近 10 个有效批次的标识、来源、方法与有效时次 |
-| `point_timeseries` | `dataset_id`、`base_date`、`longitude`、`latitude`、`depth_m`，可选 `forecast_id` | 与 `/field/timeseries` 同结构，日期为 ISO 字符串；传入 `forecast_id` 时附带误差统计 |
+| `list_datasets` | 无 | 数据集 ID、NC 变量名及源场发布状态 `published` |
+| `dataset_metadata` | `dataset_id`，可选 `time`、`forecast_id` | 版本、单位、最近 20 个 UTC 时次、原生深度层、网格尺寸；预报序列附带来源、方法和发布时间 |
+| `list_forecast_series` | 可选 `dataset_id`、`provider`、`method` | 最多 10 个有效序列的标识、来源、方法与有效时次 |
+| `point_timeseries` | `dataset_id`、`base_date`、`longitude`、`latitude`、`depth_m`，可选 `forecast_id` | 基准日及前后各七天的源场和多来源预报。指定 `forecast_id` 时返回基准日及此前七天的误差统计和有效配对，省略播放用的其他日期统计 |
 
-`depth_m` 必须取元数据列出的原生层实际米数。工具参数按白名单校验：未知参数、含路径字符的标识符和越界坐标直接拒绝。工具结果超过 6000 字符时截断，单轮最多执行 12 次工具调用（`assistant.max_rounds` 控制工具循环轮数），随后强制模型基于已有结果作答。
+`depth_m` 必须取元数据列出的原生层实际米数。工具参数按白名单校验：未知参数、含路径字符的标识符和越界坐标直接拒绝。工具结果超过 6000 字符时返回带 `truncated: true` 的 JSON 错误，单轮最多执行 12 次工具调用（`assistant.max_rounds` 控制工具循环轮数），随后强制模型基于已有结果作答。
 
 ```bash
 curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
@@ -407,32 +408,56 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
     "reply": "……",
     "model": "deepseek-ai/DeepSeek-V4.1-Flash",
     "session_id": "9a1c2d3e4f5061728394a5b6c7d8e9f0",
-    "tool_calls": [{"name": "point_timeseries", "arguments": {"dataset_id": "global-temperature", "base_date": "2026-12-20", "longitude": 120.0, "latitude": 20.0, "depth_m": 0.494}, "ok": true}],
+    "tool_calls": [{"call_id": "1", "name": "point_timeseries", "duration_ms": 47.21, "summary": "源场 8 天 · 3 条预报序列", "arguments": {"dataset_id": "global-temperature", "base_date": "2026-12-20", "longitude": 120.0, "latitude": 20.0, "depth_m": 0.494025}, "ok": true}],
     "usage": {"prompt_tokens": 1774, "completion_tokens": 330, "total_tokens": 2104}
   }
 }
 ```
 
-`config.yaml` 中 `assistant.api_key` 为空，或上游接口不可达、拒绝请求时返回 HTTP 503 和业务码 `2001`；参数校验失败返回 HTTP 422 和业务码 `1001`。
+助手密钥为空、`server/assistant/prompts.yaml` 无法加载，或同步请求的上游不可达、拒绝请求时返回 HTTP 503 和业务码 `2001`；参数校验失败返回 HTTP 422 和业务码 `1001`。
 
 ### 流式对话
 
-`POST /api/v1/assistant/chat/stream` 的请求体与 `/chat` 完全一致，响应为 `text/event-stream`，每帧形如 `data: {"type": ...}\n\n`。
+`POST /api/v1/assistant/chat/stream` 沿用 `/chat` 的请求体，额外接受可选布尔字段 `resume`（默认 false）。响应为 `text/event-stream`，每帧形如 `data: {"type": ...}\n\n`。
 
 | `type` | 含义 |
 | --- | --- |
 | `delta` | 回答增量，`text` 为本次新增文本，按顺序拼接即完整回答 |
-| `tool` | 一次工具执行结束，含 `name`、`arguments`、`ok` |
+| `history_required` | 当 `resume=true`、服务端记忆开启、没有可用上下文且请求未带历史时，单独发出此终止帧，不调用模型。客户端只重试一次，带上 `history` 并关闭 `resume` |
+| `tool_start` | 工具开始，包含本轮内唯一的 `call_id`、工具名 `name` 和筛选后的 `arguments` |
+| `tool_end` | 按 `call_id` 更新对应步骤，附带 `ok`、执行耗时 `duration_ms` 和简要结果 `summary` |
 | `replace` | 用 `text` 整体替换已显示的内容，用于空回答或模型输出异常标记时的兜底 |
 | `done` | 结束帧，含 `reply`、`model`、`tool_calls` 与 `session_id`；越界拦截时 `blocked` 为 true |
-| `error` | 上游故障，`message` 可直接展示 |
+| `error` | 上游故障，`message` 可直接展示。该帧终止对话，不再发送 `done`，已收到的片段不构成完整回答 |
 
-流式接口是 JSON 信封的例外：参数校验失败仍在建流之前返回 HTTP 422 与 `{code, message, data}`；`api_key` 为空返回 HTTP 503。客户端断开连接后生成随即停止，已产生的回答不再写入会话记忆。
+流式接口是 JSON 信封的例外：参数校验失败仍在建流之前返回 HTTP 422 与 `{code, message, data}`；`api_key` 为空返回 HTTP 503。只有收到 `done` 才应保存本轮。上游阻塞读取可能持续至收到响应或超时。
 
 ```bash
 curl.exe -sN http://127.0.0.1:7891/api/v1/assistant/chat/stream \
   -H "Content-Type: application/json" \
   -d '{"message":"南海的水温怎么样"}'
+```
+
+一次工具操作的事件示例（省略后续回答帧）。
+
+```text
+data: {"type":"tool_start","call_id":"1","name":"list_datasets","arguments":{}}
+
+data: {"type":"tool_end","call_id":"1","name":"list_datasets","arguments":{},"ok":true,"duration_ms":6.2,"summary":"已发布 2 个源场"}
+```
+
+### 清除会话
+
+`POST /api/v1/assistant/sessions/clear` 的 JSON 请求体只接受必填的 `session_id`（32 位小写十六进制）。成功时返回 HTTP 200，重复清除结果相同，格式错误时返回 HTTP 422。此操作清理当前进程的记忆，使该会话在途结果失效。客户端自行删除 IndexedDB 中的记录。
+
+```bash
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/sessions/clear \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"9a1c2d3e4f5061728394a5b6c7d8e9f0"}'
+```
+
+```json
+{"code":0,"message":"Success","data":null}
 ```
 
 ## 完整用例：同一位置的概览与原生盐度

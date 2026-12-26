@@ -1,0 +1,5 @@
+# Keep source text identical on Windows and Unix, including when core.autocrlf=true.
+* text=auto eol=lf
+*.onnx binary
+*.gz binary
+*.nc binary
