@@ -13,6 +13,7 @@ const props = defineProps<{
   label: string
   choices: Record<T, string>
   modelValue: T
+  order?: T[]
   side?: 'top' | 'bottom'
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: T] }>()
@@ -37,11 +38,11 @@ function change(value: unknown) {
       >
         <DropdownMenuRadioGroup :model-value="modelValue" @update:model-value="change">
           <DropdownMenuRadioItem
-            v-for="(text, id) in choices"
+            v-for="id in order ?? (Object.keys(choices) as T[])"
             :key="id"
             :value="String(id)"
             class="choice-option"
-            >{{ text }}<DropdownMenuItemIndicator>✓</DropdownMenuItemIndicator></DropdownMenuRadioItem
+            >{{ choices[id] }}<DropdownMenuItemIndicator>✓</DropdownMenuItemIndicator></DropdownMenuRadioItem
           >
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>

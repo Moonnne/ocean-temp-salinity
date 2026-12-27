@@ -1,42 +1,46 @@
-import { depthRail } from './ui/workbench'
-import { layerControls } from './ui/layers'
+import { nextTick } from 'vue'
+import { useControls } from './stores/controls'
+import { useLayers } from './ui/layers'
 import { loadPlaces } from './map/placeNames'
 import { loadAtlas } from './map/atlas'
 import { createMap } from './map/viewport'
-import { bindUpload, manage } from './ui/management'
 import * as api from './data/api'
 import { discover, forecastsChanged } from './data/catalog'
-import { utcDay, styles, unitLabel, methodLabel } from './ui/format'
-import { element as el, input, button, select, options } from './ui/dom'
+import { styles, unitLabel } from './ui/format'
+import { element as el, button, select } from './ui/dom'
 import { presentation, status, toast } from './ui/display'
 import type { Dataset, Meta, Forecast, Mode, Scene, Provider } from './data/types'
 import { readPrefs, savePrefs } from './data/preferences'
 import { loadPalettes } from './palette'
 import { playbackWindow, Timeline } from './data/timeline'
-import { labels, buildDock, setTime, providerButtons, playState, bindTransport } from './ui/dock'
+import { setTime, transport } from './ui/dock'
 import { bindPoints, clearPoint, loadPoint, followFrame } from './analysis/points'
 import { useCatalog } from './stores/catalog'
 
 const prefs = readPrefs()
-let updateRail: ReturnType<typeof depthRail>
+let ui: ReturnType<typeof useControls>
 let catalog: ReturnType<typeof useCatalog>
 let metadataRequest: AbortController | undefined
-let forecasts: Forecast[] = [],
-  forecast: Forecast | undefined,
-  source: Meta | undefined
-let scene: Scene | undefined,
-  mode: Mode = 'source'
+let source: Meta | undefined, scene: Scene | undefined
 let timer = 0,
   loading = 0
-let cancelDrag = () => {}
-
 let lastNote = '',
   resume = false
-let baseDate = utcDay()
 const frameTime = () => timeline.seq.times[timeline.index]
-let map: ReturnType<typeof createMap>, layers: ReturnType<typeof layerControls>
+let map: ReturnType<typeof createMap>, layers: ReturnType<typeof useLayers>
 const draw = () => map.draw()
-const timeline = new Timeline(() => map.viewport(), show, status, playState)
+const timeline = new Timeline(
+  () => map.viewport(),
+  show,
+  status,
+  (playing) => {
+    ui.playing = playing
+  },
+)
+export const player = transport(timeline, () => {
+  clearTimeout(timer)
+  resume = false
+})
 export function bootError(message: string) {
   if (!document.body.classList.contains('boot')) {
     notice(message)
@@ -63,15 +67,21 @@ function save() {
     colorDataset: catalog.dataset,
     ...map.preferences(),
     ...layers.preferences(),
-    mode: catalog.directory.warning ? prefs.mode : mode,
+    mode: catalog.directory.warning ? prefs.mode : ui.mode,
     depth: timeline.depth,
-    forecastId: catalog.directory.warning ? prefs.forecastId : forecast?.forecast_id,
+    forecastId: catalog.directory.warning ? prefs.forecastId : ui.forecast?.forecast_id,
   })
 }
 function queryPoint() {
   const pinned = map.point()
-  if (pinned && scene && scene.left.depthIndex >= 0 && el('management').hidden)
-    loadPoint(scene.left.metadata, timeline.depth, pinned, baseDate, mode === 'source' ? undefined : forecast)
+  if (pinned && scene && scene.left.depthIndex >= 0 && !ui.management)
+    loadPoint(
+      scene.left.metadata,
+      timeline.depth,
+      pinned,
+      ui.base,
+      ui.mode === 'source' ? undefined : ui.forecast,
+    )
   else clearPoint()
 }
 function show(next: Scene | undefined, i: number, note = '') {
@@ -80,11 +90,11 @@ function show(next: Scene | undefined, i: number, note = '') {
   followFrame(scene)
   button('retryFrame').hidden = true
   if (!scene) {
-    el('rail').hidden = true
+    ui.depths = []
     if (timeline.seq.times[i]) setTime(timeline.seq, i, 0)
     if (note) bootError(note)
     clearPoint()
-    select('depth').disabled = true
+    ui.depthReady = false
     draw()
     return
   }
@@ -99,13 +109,10 @@ function show(next: Scene | undefined, i: number, note = '') {
   }
   setTime(timeline.seq, i, weight)
   if (changed) {
-    const choices: [string, string][] = m.depths_m.map((z, i) => [String(i), z.toFixed(3) + ' m'])
-    if (left.depthIndex < 0) choices.push(['-1', timeline.depth.toFixed(3) + ' m · 缺层'])
-    el('rail').inert = false
-    select('depth').disabled = false
-    options('depth', choices, String(left.depthIndex))
-    m.depths_m.forEach((z, j) => (select('depth').options[j].dataset.metres = String(z)))
-    updateRail(m.depths_m, left.depthIndex)
+    ui.depthReady = true
+    ui.depths = m.depths_m
+    ui.depthIndex = left.depthIndex
+    ui.wanted = timeline.depth
     el('unit').textContent = unitLabel(m.units || '单位未提供')
     el('variable').textContent = styles[m.variable]?.label ?? m.variable
     save()
@@ -115,53 +122,61 @@ function show(next: Scene | undefined, i: number, note = '') {
   draw()
 }
 function selectRun(provider: Provider, preferred?: Forecast, methodName?: string) {
-  const runs = forecasts.filter((b) => b.provider === provider)
-  const method = options(
-    'method',
-    Array.from(new Set(runs.map((b) => b.method)), (m) => [m, methodLabel(provider, m)]),
-    methodName ?? preferred?.method ?? forecast?.method,
-  )
-  const choices = runs.filter((b) => b.method === method)
-  forecast = choices.find((b) => b.forecast_id === preferred?.forecast_id) ?? choices[0]
+  const runs = catalog.forecasts.filter((b) => b.provider === provider)
+  const method = methodName ?? preferred?.method ?? ui.forecast?.method
+  ui.forecast =
+    runs.find((r) => r.forecast_id === preferred?.forecast_id) ??
+    runs.find((r) => r.method === method) ??
+    runs[0]
+}
+export function chooseProvider(provider: Provider, method?: string) {
+  if (!catalog.ready) return
+  selectRun(provider, undefined, method)
+  restart(frameTime())
+}
+export function chooseMode(value: Mode) {
+  if (!catalog.ready) return
+  ui.mode = value
+  restart(frameTime())
+}
+export function chooseDepth(index: number) {
+  const z = ui.depths[index]
+  if (catalog.ready && ui.depthReady && Number.isFinite(z) && index !== ui.depthIndex) restart(frameTime(), z)
+}
+export function chooseDate(value: string) {
+  if (!catalog.ready) return
+  ui.base = value
+  restart()
 }
 function restart(wanted?: string, depth = timeline.depth) {
   clearTimeout(timer)
-  cancelDrag()
+  player.cancel()
   resume = false
-  providerButtons(forecasts, forecast?.provider, mode, (p) => {
-    const time = frameTime()
-    selectRun(p)
-    restart(time)
-  })
-  const selected = playbackWindow(source, forecast, mode, baseDate, wanted)
+  if (ui.forecast) document.body.style.setProperty('--tone', 'var(--' + ui.forecast.provider + ')')
+  const selected = playbackWindow(source, ui.forecast, ui.mode, ui.base, wanted)
   const { seq, index } = selected
-  if (selected.baseDate !== baseDate) toast('所选窗口无数据，已定位到 ' + selected.baseDate)
-  baseDate = selected.baseDate
-  const calendar = input('date')
-  calendar.min = selected.min
-  calendar.max = selected.max
-  const future = seq.times.length - seq.split
-  el('coverage').textContent = [
-    seq.split ? '源场 ' + seq.split + ' 帧' : '',
-    mode === 'source' ? (forecasts.length ? '' : '暂无已发布预报') : '预报 ' + future + ' 帧',
-    mode === 'combined' && !future ? '切换至仅预报可查看重叠日期' : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  if (selected.baseDate !== ui.base) toast('所选窗口无数据，已定位到 ' + selected.baseDate)
+  ui.base = selected.baseDate
+  ui.min = selected.min
+  ui.max = selected.max
+  ui.seq = seq
+  ui.index = index
+  ui.clock = '—'
+  ui.kind = '缺测'
+  if (index >= 0) setTime(seq, index, 0)
   timeline.configure(catalog.dataset, seq, source, depth)
-  buildDock(seq, index, baseDate)
+
   scene = undefined
   clearPoint()
   draw()
-  el('rail').inert = true
+  ui.depthReady = false
   button('retryFrame').hidden = true
   timeline.seek(index)
 }
 function layerBusy(busy: boolean) {
-  el('dock').ariaBusy = String(busy)
-  el('dock').inert = busy || document.body.classList.contains('dockClosed')
-  select('method').disabled = select('mode').disabled = button('present').disabled = busy
-  el('rail').inert = select('depth').disabled = true
+  ui.busy = busy
+  button('present').disabled = busy
+  ui.depthReady = false
 }
 async function choose(ds: Dataset, initial = false, refresh = false) {
   const id = ++loading,
@@ -173,7 +188,7 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
   resume = false
   timeline.stop()
   clearTimeout(timer)
-  cancelDrag()
+  player.cancel()
   layerBusy(true)
   button('retryFrame').hidden = true
   scene = undefined
@@ -182,27 +197,29 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
   notice()
   status('正在读取图层…')
   catalog.dataset = ds.dataset_id
-  const oldProvider = forecast?.provider
-  forecasts = catalog.directory.forecasts.filter((b) => b.dataset_id === catalog.dataset)
-  const saved = forecasts.find((b) => b.forecast_id === (initial ? prefs.forecastId : forecast?.forecast_id))
+  const oldProvider = ui.forecast?.provider
+  const saved = catalog.forecasts.find(
+    (b) => b.forecast_id === (initial ? prefs.forecastId : ui.forecast?.forecast_id),
+  )
   const preferred =
     saved ??
-    forecasts.find((b) => b.provider === oldProvider) ??
-    forecasts.find((b) => b.provider === 'copernicus') ??
-    forecasts[0]
-  forecast = undefined
+    catalog.forecasts.find((b) => b.provider === oldProvider) ??
+    catalog.forecasts.find((b) => b.provider === 'copernicus') ??
+    catalog.forecasts[0]
+  ui.forecast = undefined
   if (preferred) selectRun(preferred.provider, preferred)
   try {
-    const hasSource = catalog.directory.sources.some((s) => s.dataset_id === catalog.dataset)
+    const hasSource = catalog.hasSource()
     const result = hasSource ? await api.metadata(catalog.dataset, undefined, controller.signal) : undefined
     if (id !== loading) return
     source = result
-    const modes: [string, string][] = []
-    if (source && forecast) modes.push(['combined', '源场 + 预报'])
+    const modes: [Mode, string][] = []
+    if (source && ui.forecast) modes.push(['combined', '源场 + 预报'])
     if (source) modes.push(['source', '仅源场'])
-    if (forecast) modes.push(['forecast', '仅预报'])
-    mode = options('mode', modes, initial ? prefs.mode : mode) as Mode
-    if (!refresh) layers.resetColors(ds, initial)
+    if (ui.forecast) modes.push(['forecast', '仅预报'])
+    ui.modes = modes
+    ui.mode = modes.find(([v]) => v === (initial ? prefs.mode : ui.mode))?.[0] ?? modes[0]?.[0] ?? 'source'
+    if (!refresh) layers.resetColors(ds, initial ? prefs : undefined)
     catalog.ready = true
     layerBusy(false)
     restart(oldTime, depth ?? NaN)
@@ -211,24 +228,45 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
   } catch (e) {
     if (id === loading) {
       status('')
-      el('rail').hidden = true
+      ui.depths = []
       bootError((e as Error).message)
     }
   }
 }
 function updateHint(text: string) {
-  const btn = button('refresh')
-  btn.title = text
-  btn.classList.add('update')
-  button('manage').title = text
-  button('manage').classList.add('update')
+  ui.hint = text
   notice(text)
 }
-function panel(open: boolean) {
-  el('options').hidden = !open
-  button('layerToggle').hidden = open
-  button('layerToggle').ariaExpanded = String(open)
+export function panel(open: boolean) {
+  if (open && innerWidth < 1000) {
+    toggleManage(false)
+    if (map.point()) unpin()
+  }
+  ui.options = open
   draw()
+}
+function unpin() {
+  map.clear()
+  save()
+  clearPoint()
+  draw()
+}
+export function toggleManage(open: boolean) {
+  if (open) {
+    if (innerWidth < 1000) panel(false)
+    if (map.point()) unpin()
+  }
+  ui.management = open
+  if (open)
+    void nextTick(() => {
+      el('management').scrollTop = 0
+    })
+  draw()
+}
+export function reload(reset: boolean) {
+  if (reset) savePrefs()
+  else save()
+  location.reload()
 }
 function schedule() {
   if (!catalog.ready || timeline.index < 0) return
@@ -243,25 +281,11 @@ function schedule() {
 }
 function bind() {
   button('retryFrame').onclick = () => {
-    const active = catalog.directory.entries.find((d) => d.dataset_id === catalog.dataset)
+    const active = catalog.find()
     if (active) void choose(active, false, catalog.ready)
   }
-  const unpin = () => {
-    map.clear()
-    save()
-    clearPoint()
-    draw()
-  }
-  const toggleManage = (open: boolean) => {
-    if (open) {
-      void bindUpload()
-      if (innerWidth < 1000) panel(false)
-      if (map.point()) unpin()
-    }
-    manage(open)
-    draw()
-  }
-  layers = layerControls(prefs, () => {
+  layers = useLayers()
+  layers.initialize(prefs, () => {
     draw()
     save()
   })
@@ -283,7 +307,6 @@ function bind() {
     },
     onResize() {
       schedule()
-      labels(timeline.seq, timeline.index)
     },
     onPick() {
       toggleManage(false)
@@ -293,81 +316,19 @@ function bind() {
     },
   })
   button('clear').onclick = unpin
-  button('layerToggle').onclick = () => {
-    if (innerWidth < 1000) {
-      toggleManage(false)
-      if (map.point()) unpin()
-    }
-    panel(true)
-  }
-  button('close').onclick = () => panel(false)
-  button('manage').onclick = () => toggleManage(el('management').hidden)
-  button('closeManage').onclick = () => toggleManage(false)
-  button('info').onclick = () => {
-    const details = el('layerInfo')
-    details.hidden = !details.hidden
-    button('info').ariaExpanded = String(!details.hidden)
-    button('info').title = details.hidden ? '图层详情' : '收起详情'
-  }
   button('startUpload').onclick = () => {
     toggleManage(true)
-    select('uploadDataset').focus()
+    void nextTick(() => select('uploadDataset').focus())
   }
-  button('reset').onclick = () => {
-    savePrefs()
-    location.reload()
-  }
-  button('refresh').onclick = () => {
-    save()
-    location.reload()
-  }
-  select('mode').onchange = () => {
-    mode = select('mode').value as Mode
-    restart(frameTime())
-  }
-  select('method').onchange = () => {
-    if (forecast) {
-      selectRun(forecast.provider, undefined, select('method').value)
-      restart(frameTime())
-    }
-  }
-  select('depth').onchange = () => {
-    if (!catalog.ready || select('depth').disabled) return
-    const depth = select('depth').selectedOptions[0]?.dataset.metres
-    if (!depth) return
-    const depthM = Number(depth)
-    if (Number.isFinite(depthM)) restart(frameTime(), depthM)
-  }
-  const calendar = input('date')
-  calendar.onchange = () => {
-    if (!catalog.ready || !calendar.value || !calendar.validity.valid) {
-      calendar.value = baseDate
-      return
-    }
-    baseDate = calendar.value
-    restart()
-  }
-  calendar.onblur = () => {
-    if (!calendar.value || !calendar.validity.valid) calendar.value = baseDate
-  }
-  const { cancelScrub } = bindTransport(
-    timeline,
-    () => catalog.ready,
-    () => {
-      clearTimeout(timer)
-      resume = false
-    },
-  )
-  cancelDrag = cancelScrub
   presentation(
     () => {
       toggleManage(false)
-      labels(timeline.seq, timeline.index)
+
       draw()
     },
     () => {
       if (map.point()) unpin()
-      else if (!el('management').hidden) toggleManage(false)
+      else if (ui.management) toggleManage(false)
       else panel(false)
     },
   )
@@ -378,7 +339,7 @@ function bind() {
   window.addEventListener('pagehide', () => {
     metadataRequest?.abort()
     clearTimeout(timer)
-    cancelDrag()
+    player.cancel()
     timeline.stop()
     clearPoint()
   })
@@ -408,7 +369,7 @@ async function refreshDirectory() {
   try {
     const latest = await discover(catalog.directory)
     if (token !== loading || !catalog.ready || timeline.playing) return
-    const hasSource = latest.sources.some((d) => d.dataset_id === catalog.dataset)
+    const hasSource = catalog.hasSource(latest)
     const current =
       source && hasSource && !latest.warning && latest.sources !== catalog.directory.sources
         ? await api.metadata(catalog.dataset, new URLSearchParams({ include_grid: 'false' }))
@@ -422,14 +383,16 @@ async function refreshDirectory() {
       forecastsChanged(catalog.directory, latest, catalog.dataset) ||
       !!source !== hasSource ||
       (current && (current.version !== source?.version || current.times.join() !== source?.times.join()))
-    const active = latest.entries.find((d) => d.dataset_id === catalog.dataset)
+    const active = catalog.find(catalog.dataset, latest)
     const recovered = catalog.directory.warning && !latest.warning
     catalog.directory = latest
     if (latest.warning) notice(latest.warning)
     if (!changed && active && !recovered) return
     const time = frameTime()
     if (recovered)
-      mode = (['combined', 'forecast', 'source'].includes(prefs.mode ?? '') ? prefs.mode : 'combined') as Mode
+      ui.mode = (
+        ['combined', 'forecast', 'source'].includes(prefs.mode ?? '') ? prefs.mode : 'combined'
+      ) as Mode
     await choose(active ?? latest.entries[0], false, !!active)
     if (time && !timeline.seq.times.includes(time)) updateHint('所选日期已移出预报窗口')
   } catch {
@@ -441,8 +404,9 @@ async function refreshDirectory() {
 
 export async function init() {
   catalog = useCatalog()
+  ui = useControls()
   await Promise.all([loadAtlas(), loadPalettes()])
-  updateRail = depthRail()
+
   bindPoints()
   bind()
   if (innerWidth <= 760 || innerHeight < 580) panel(false)
@@ -457,10 +421,7 @@ export async function init() {
     document.body.classList.add('noData')
     return
   }
-  await choose(
-    catalog.directory.entries.find((d) => d.dataset_id === prefs.dataset) ?? catalog.directory.entries[0],
-    true,
-  )
+  await choose(catalog.find(prefs.dataset) ?? catalog.directory.entries[0], true)
   if (catalog.directory.warning) notice(catalog.directory.warning)
   const interval = 5 * 60_000
   let lastCheck = Date.now()

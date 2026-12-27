@@ -278,17 +278,16 @@ test('archive date selection keeps the nearest available window and chooses a re
   assert.equal(playbackWindow(undefined, undefined, 'source', '2026-12-01').index, -1)
 })
 
-test('switching to a source-only dataset clears choices without destroying the provider host', async (t) => {
-  const { providerButtons } = await vite.ssrLoadModule('/src/ui/dock.ts')
-  const cleared = []
-  const previous = globalThis.document
-  t.after(() => {
-    if (previous === undefined) delete globalThis.document
-    else globalThis.document = previous
-  })
-  globalThis.document = { getElementById: (id) => ({ replaceChildren: () => cleared.push(id) }) }
-  providerButtons([], undefined, 'source', () => {})
-  assert.deepEqual(cleared, ['provider', 'method'])
+test('source-only datasets clear providers and date marks always include the last day', async () => {
+  const { providerChoices, marks } = await vite.ssrLoadModule('/src/ui/dock.ts')
+  assert.deepEqual(providerChoices([]), [])
+  assert.deepEqual(
+    providerChoices([{ provider: 'model' }, { provider: 'algorithm' }, { provider: 'model' }]),
+    ['algorithm', 'model'],
+  )
+  assert.deepEqual(marks(15, 4), [0, 4, 8, 14])
+  assert.deepEqual(marks(1, 4), [0])
+  assert.deepEqual(marks(0, 1), [])
 })
 
 test('map buffers translate across the dateline and reject exposed or oversized frames', () => {

@@ -6,7 +6,7 @@ import { geographic, near } from './world'
 import { onLand } from './atlas'
 import { renderer } from './raster'
 import { probe } from './grid'
-import { button, input, element as el } from '../ui/dom'
+import { button, element as el } from '../ui/dom'
 import { locationLabel, unitLabel } from '../ui/format'
 import type { Scene } from '../data/types'
 import type { Scale } from '../palette'
@@ -16,7 +16,7 @@ import { toast } from '../ui/display'
 
 interface MapEvents {
   scene: () => Scene | undefined
-  colors: () => { scale: Scale; smooth: boolean }
+  colors: () => { scale: Scale; smooth: boolean; lines: boolean; names: boolean; contours: boolean }
   onMoveStart: () => void
   onMove: () => void
   onResize: () => void
@@ -102,7 +102,7 @@ export function createMap(prefs: Preferences, events: MapEvents) {
       drawId = requestAnimationFrame(() => {
         drawId = 0
         const scene = events.scene(),
-          { scale, smooth } = events.colors()
+          { scale, smooth, lines, names, contours } = events.colors()
         const drawer = document.querySelector<HTMLElement>('#point:not([hidden]),#management:not([hidden])')
         const right = drawer ? innerWidth - drawer.offsetLeft + 12 : 100
         paint(
@@ -113,9 +113,9 @@ export function createMap(prefs: Preferences, events: MapEvents) {
             scale: Number(getComputedStyle(document.documentElement).getPropertyValue('--scale')) || 1,
             top: document.querySelector('header')!.offsetHeight,
             moving: inMotion || view.getAnimating() || view.getInteracting(),
-            lines: input('lines').checked,
-            names: input('names').checked,
-            contours: input('contours').checked,
+            lines,
+            names,
+            contours,
             left: layerWidth(),
             right,
             bottom: innerHeight - dockHeight(),

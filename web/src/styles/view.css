@@ -722,11 +722,7 @@ footer.glass {
   border-radius: var(--control);
   color-scheme: dark;
 }
-#speed option {
-  font-size: 12px;
-  text-align: center;
-  background: var(--abyss-800);
-}
+
 #pointEstimate,
 #readingEstimate {
   font-size: 12px;

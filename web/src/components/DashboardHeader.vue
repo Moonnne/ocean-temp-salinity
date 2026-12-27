@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import AppIcon from './common/AppIcon.vue'
 import ThemePicker from './ThemePicker.vue'
+import { toggleManage } from '../app'
+import { useControls } from '../stores/controls'
+const ui = useControls()
 </script>
 <template>
   <header class="glass">
@@ -12,9 +15,11 @@ import ThemePicker from './ThemePicker.vue'
       <ThemePicker />
       <button
         id="manage"
-        title="数据与设置"
+        :title="ui.hint || '数据与设置'"
+        :class="{ update: !!ui.hint }"
+        @click="toggleManage(!ui.management)"
         aria-label="管理"
-        aria-expanded="false"
+        :aria-expanded="ui.management"
         aria-controls="management"
       >
         <AppIcon name="gear" /><span>管理</span>
