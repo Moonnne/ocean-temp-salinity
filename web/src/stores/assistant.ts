@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, onScopeDispose } from 'vue'
+import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { Conversations, newConversation, type Preview } from '../data/conversations'
-import { ask, clearSession, type ToolStep } from '../data/assistant'
+import { ask, clearSession, type Entry, type ToolStep } from '../data/assistant'
 
 export const useAssistant = defineStore('assistant', () => {
   const archive = new Conversations()
@@ -11,7 +11,31 @@ export const useAssistant = defineStore('assistant', () => {
   const notice = ref('')
   const history = shallowRef<Preview[] | null>(null)
   const pending = ref(false)
-  const question = ref('')
+  const partial = ref('')
+  const turn = shallowRef<{ question: Entry; answer: Entry }>()
+  const ids = new WeakMap<Entry, number>()
+  let serial = 0
+  function key(entry: Entry) {
+    if (!ids.has(entry)) ids.set(entry, ++serial)
+    return ids.get(entry)!
+  }
+  const saved = computed(() =>
+    current.value.entries.map((entry) => ({ id: key(entry), entry, streaming: false, error: '' })),
+  )
+  const messages = computed(() => {
+    if (!turn.value) return saved.value
+    const { question, answer } = turn.value
+    return [
+      ...saved.value,
+      { id: key(question), entry: question, streaming: false, error: '' },
+      {
+        id: key(answer),
+        entry: { ...answer, text: partial.value, tools: tools.value },
+        streaming: true,
+        error: error.value,
+      },
+    ]
+  })
   const tools = shallowRef<ToolStep[]>([])
   const error = ref('')
   let navigation = 0
@@ -32,7 +56,8 @@ export const useAssistant = defineStore('assistant', () => {
     controller?.abort()
     controller = undefined
     pending.value = false
-    question.value = ''
+    turn.value = undefined
+    partial.value = ''
     tools.value = []
     error.value = ''
   }
@@ -92,26 +117,25 @@ export const useAssistant = defineStore('assistant', () => {
     }
   }
 
-  async function submit(
-    message: string,
-    print: (text: string, final: boolean, signal: AbortSignal) => void | Promise<void>,
-  ) {
+  async function submit(message: string) {
     if (!ready.value || pending.value || !message.trim()) return
     cancel()
     const request = new AbortController()
     controller = request
     const signal = request.signal
     const thread = current.value
-    question.value = message.trim()
+    const question: Entry = { role: 'user', text: message.trim() }
+    const answer: Entry = { role: 'assistant', text: '' }
+    turn.value = { question, answer }
     pending.value = true
     try {
       const result = await ask(
-        question.value,
+        question.text,
         thread.entries,
         thread.id,
         signal,
         (text) => {
-          if (!signal.aborted) void print(text, false, signal)
+          if (!signal.aborted) partial.value = text
         },
         (step) => {
           if (signal.aborted) return
@@ -121,23 +145,19 @@ export const useAssistant = defineStore('assistant', () => {
         },
       )
       if (signal.aborted) return
-      const next = {
-        ...thread,
-        entries: [
-          ...thread.entries,
-          { role: 'user' as const, text: question.value },
-          { role: 'assistant' as const, text: result.text, blocked: result.blocked, tools: result.tools },
-        ],
-      }
+      Object.assign(answer, { text: result.text, blocked: result.blocked, tools: result.tools })
+      const next = { ...thread, entries: [...thread.entries, question, answer] }
       archive.select(thread.id)
       const save = archive.save(next).catch(() => {
         notice.value = '无法保存历史，请检查浏览器可用空间'
       })
-      await Promise.all([save, print(result.text, true, signal)])
-      if (signal.aborted) return
+      // Keep the same entry identity and tool disclosure while the component finishes typing.
       current.value = next
-      question.value = ''
-      if (history.value) void list()
+      turn.value = undefined
+      partial.value = ''
+      tools.value = []
+      await save
+      if (!signal.aborted && history.value) void list()
     } catch (e) {
       if (signal.aborted) return
       tools.value = tools.value.map((s) =>
@@ -158,9 +178,7 @@ export const useAssistant = defineStore('assistant', () => {
     notice,
     history,
     pending,
-    question,
-    tools,
-    error,
+    messages,
     select,
     list,
     back,

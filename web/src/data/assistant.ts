@@ -37,6 +37,7 @@ export async function readAnswer(
     .pipeThrough(new EventSourceParserStream({ maxBufferSize: 2 * 1024 * 1024 }))
     .getReader()
   let text = ''
+  const steps = new Map<string, ToolStep>()
   try {
     for (;;) {
       const { value, done } = await reader.read()
@@ -45,6 +46,7 @@ export async function readAnswer(
       if (event.type === 'error') throw Error(event.message || '上游服务异常')
       if (event.type === 'history_required') throw new MissingHistory()
       if (event.type === 'tool_start' || event.type === 'tool_end') {
+        if (event.type === 'tool_end') steps.set(event.call_id, event)
         progress(event)
         continue
       }
@@ -53,7 +55,7 @@ export async function readAnswer(
           text: event.reply,
           session: event.session_id,
           blocked: Boolean(event.blocked),
-          tools: event.tool_calls ?? [],
+          tools: event.tool_calls ?? Array.from(steps.values()),
         }
       }
       if ((event.type !== 'delta' && event.type !== 'replace') || typeof event.text !== 'string')

@@ -1,28 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useAssistant } from '../../stores/assistant'
-import { renderMarkdown } from '../../data/markdown'
-import { typewriter } from '../../ui/assistantActivity'
-import ToolActivity from './ToolActivity.vue'
-
+import AssistantMessage from './AssistantMessage.vue'
 const props = defineProps<{ visible: boolean }>()
 defineEmits<{ close: [] }>()
 const chat = useAssistant()
-const cache = new WeakMap<object, string>()
-const html = computed(() =>
-  chat.current.entries.map((entry) => {
-    if (entry.role !== 'assistant') return ''
-    let output = cache.get(entry)
-    if (output === undefined) {
-      output = renderMarkdown(entry.text)
-      cache.set(entry, output)
-    }
-    return output
-  }),
-)
 const field = ref<HTMLInputElement>()
 const log = ref<HTMLElement>()
-const answer = ref<HTMLElement>()
+
 const message = ref('')
 function follow(force = false) {
   const box = log.value
@@ -46,7 +31,7 @@ watch(
   },
 )
 watch(
-  () => chat.tools,
+  () => chat.messages,
   () => follow(),
   { flush: 'post' },
 )
@@ -58,19 +43,9 @@ async function submit() {
   if (chat.pending || !message.value.trim() || !chat.ready) return
   const prompt = message.value
   message.value = ''
-  let writer: ReturnType<typeof typewriter> | undefined
-  const done = chat.submit(prompt, (text, final, signal) => {
-    if (!answer.value) return
-    writer ??= typewriter(answer.value, () => follow(), signal)
-    if (final) return writer.complete(text)
-    writer.update(text)
-  })
+  void chat.submit(prompt)
   await nextTick()
   follow(true)
-  await done
-  writer?.stop()
-  await nextTick()
-  follow()
 }
 </script>
 <template>
@@ -114,23 +89,19 @@ async function submit() {
       </div>
     </div>
     <div ref="log" role="log" class="assistant-log" :hidden="!!chat.history" :key="chat.current.id">
-      <p v-if="!chat.current.entries.length && !chat.question" class="assistant-hint">
+      <p v-if="!chat.messages.length" class="assistant-hint">
         可以问：南海的水温怎么样、某个格点的表层盐度、现在有哪些预报来源。
       </p>
-      <template v-for="(entry, i) in chat.current.entries" :key="i">
-        <div v-if="entry.role === 'user'" class="asst-me">{{ entry.text }}</div>
-        <div v-else class="asst-turn">
-          <ToolActivity v-if="entry.tools?.length" :steps="entry.tools" />
-          <div class="asst-ai" :class="{ 'asst-blocked': entry.blocked }" v-html="html[i]"></div></div
-      ></template>
-      <template v-if="chat.question">
-        <div class="asst-me">{{ chat.question }}</div>
-        <div class="asst-turn">
-          <ToolActivity v-if="chat.tools.length" :steps="chat.tools" />
-          <div v-if="chat.error" class="asst-meta asst-error">出错：{{ chat.error }}</div>
-          <div v-else ref="answer" class="asst-ai asst-typing">正在查询…</div>
-        </div></template
-      >
+      <template v-for="row in chat.messages" :key="row.id">
+        <div v-if="row.entry.role === 'user'" class="asst-me">{{ row.entry.text }}</div>
+        <AssistantMessage
+          v-else
+          :entry="row.entry"
+          :streaming="row.streaming"
+          :error="row.error"
+          @progress="follow()"
+        />
+      </template>
     </div>
     <form class="assistant-form" :hidden="!!chat.history" @submit.prevent="submit">
       <input

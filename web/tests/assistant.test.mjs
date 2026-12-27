@@ -160,3 +160,13 @@ test('Markdown renders tables and code without enabling HTML or network content'
   assert.match(body, /&lt;demo&gt;/)
   assert.doesNotMatch(body, /<img|<a\s|<script/)
 })
+
+test('only the final state of each streamed tool is retained without a redundant done trace', async () => {
+  const tool = { call_id: 'one', name: 'dataset_metadata', arguments: { dataset_id: 'global-salinity' } }
+  const end = { ...tool, type: 'tool_end', ok: true, duration_ms: 10 }
+  const result = await readAnswer(
+    stream({ ...tool, type: 'tool_start' }, end, { type: 'done', reply: '盐度' }),
+    () => {},
+  )
+  assert.deepEqual(result.tools, [end])
+})

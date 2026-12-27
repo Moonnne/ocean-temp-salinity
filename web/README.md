@@ -13,9 +13,9 @@
 - 如需独立部署，在站点的 `/dashboard/` 发布整个 `dist/`，并将 `/api/v1/` 转发到后端。保留静态文件的原始路径，`.gz` 文件以原始压缩字节提供，交给浏览器的 DecompressionStream 解压。
 
 ## Vue 与主题
-Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件组件组成，`vue-tsc` 校验组件和 TypeScript。入口使用 Pinia 保存目录快照、ETag、数据集选择和助手会话。目录和会话按完整快照更新。地图实例、帧缓存、网格数组和 Worker 保留在渲染模块，避免逐像素的响应式开销。
+Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件组件组成，`vue-tsc` 校验组件和 TypeScript。Pinia 管理目录快照、ETag、数据集、图层、播放、深度和助手会话。目录和会话按完整快照更新。地图实例、帧缓存、网格数组和 Worker 保留在渲染模块，避免逐像素的响应式开销。
 
-顶部主题菜单采用 Reka UI，VueUse 将深色（默认）、浅色或跟随系统的选择保存在 `localStorage` 的 `ots-theme`。切换时更新根节点的 `data-theme` 并刷新覆盖层。科学色表、数值范围和网格缓存保持不变。新增配色优先修改 `styles/tokens.css` 与 `styles/themes.css`。助手面板首次打开时异步加载。
+主题与倍速菜单复用 Reka UI 单选组件，通用图标来自 Lucide。主题使用 CSS 变量，VueUse 将深色（默认）、浅色或跟随系统的选择保存在 `localStorage` 的 `ots-theme`。切换时更新根节点的 `data-theme` 并刷新覆盖层。科学色表、数值范围和网格缓存保持不变。新增配色优先修改 `styles/tokens.css` 与 `styles/themes.css`。助手面板首次打开时异步加载。POST 流由 eventsource-parser 解析，回复完成后立即写入 IndexedDB。打字动画由单条消息组件控制，完成后才用 markdown-it 渲染，工具详情保留展开状态。
 
 ## 自动刷新
 
