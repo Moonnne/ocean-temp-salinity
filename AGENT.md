@@ -177,7 +177,7 @@ ocean-temp-salinity/
 
 本地模型按 `forecasting.models` 指定的发布 ID 调度。目录名、清单和 ONNX 元数据中的 ID 必须一致。业务代码、前端和训练机禁止硬编码模型品牌、版本前缀或固定发布路径。当前推理实现 使用连续七天同一 UTC 时次、同层的温度和盐度联合预测随后七天。34 个通道顺序为目标变量的 20 个基础特征、另一变量的七天标准化值和七天有效掩码。支持约 0.49、186.13、1245.29 米。缺日或缺层时跳过该层，保留独立的算法结果。经度循环拼接，重叠块边缘加权融合，盐度下限为零。服务只安装 ONNX Runtime，禁止从用户上传路径加载模型。部署新权重时使用新版本名，随两个 ONNX 文件提交 `manifest.json` 并核对 SHA-256，防止混用旧序列。训练、选模和测试使用独立日期区间，核验日文件签名。空层判断复用 `service.wet_layer`，只发布有有效海格的层。不得绕开 `forecasting.allowed_sources` 或 `upload.reserve_mib`。
 
-- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
+- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，助手上游请求使用 HTTPX，流式响应使用 FastAPI 原生 SSE，配置和工具参数使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
 - 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。
 
 - 已发布的标准日文件通过 h5netcdf 校验坐标、通过 h5py 读取数值窗口。外部原件继续经过 netCDF4 解码和预处理。发布时在 `PUBLISH_LOCK` 下原子替换，成功后使源目录索引失效。不能持有发布锁等待写入锁。

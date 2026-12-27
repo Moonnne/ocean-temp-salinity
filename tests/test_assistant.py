@@ -2,12 +2,12 @@
 
 import asyncio
 import json
-from io import BytesIO
+from contextlib import contextmanager
 import unittest
-import urllib.error
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import httpx
 import yaml
 
 from server import config
@@ -20,18 +20,13 @@ def assistant_settings(**overrides):
     return config.AssistantSettings.model_validate(values)
 
 
-class Response:
-    def __init__(self, body):
-        self.body = body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def read(self, limit):
-        return self.body[:limit]
+@contextmanager
+def upstream(*responses):
+    send = Mock(side_effect=responses)
+    with httpx.Client(transport=httpx.MockTransport(send)) as client, patch.object(
+        service.upstream, "_client", return_value=client
+    ):
+        yield send
 
 
 class ToolTests(unittest.TestCase):
@@ -58,7 +53,7 @@ class ToolTests(unittest.TestCase):
 
 class IsolationTests(unittest.TestCase):
     def test_registry_is_a_read_only_allowlist(self):
-        self.assertEqual(set(tools.HANDLERS), {"list_datasets", "dataset_metadata",
+        self.assertEqual(set(tools.REGISTRY), {"list_datasets", "dataset_metadata",
                                                "list_forecast_series", "point_timeseries"})
         for name in ("upload", "sync", "preprocess", "publish", "run_once", "expire_forecasts",
                      "database", "config", "__import__", "eval"):
@@ -172,17 +167,13 @@ class ChatTests(unittest.TestCase):
             service.chat(assistant_settings(api_key=""), "你好")
 
     def test_request_uses_configured_endpoint_and_bearer_key(self):
-        seen = {}
-
-        def fake(request, timeout):
-            seen.update(url=request.full_url, timeout=timeout, headers=dict(request.header_items()))
-            return Response(json.dumps({"choices": [{"message": {"role": "assistant", "content": " 好的 "}}]}).encode())
-
-        with patch.object(service.upstream.urllib.request, "urlopen", side_effect=fake):
+        response = httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": " 好的 "}}]})
+        with upstream(response) as send:
             result = service.chat(assistant_settings(), "你好")
-        self.assertEqual(seen["url"], "https://api.siliconflow.cn/v1/chat/completions")
-        self.assertEqual(seen["headers"]["Authorization"], "Bearer test-key")
-        self.assertEqual(seen["timeout"], assistant_settings().timeout_seconds)
+        request = send.call_args.args[0]
+        self.assertEqual(str(request.url), "https://api.siliconflow.cn/v1/chat/completions")
+        self.assertEqual(request.headers["Authorization"], "Bearer test-key")
+        self.assertEqual(request.extensions["timeout"]["read"], assistant_settings().timeout_seconds)
         self.assertEqual(result["reply"], "好的")
         self.assertEqual((result["model"], result["tool_calls"]), ("deepseek-ai/DeepSeek-V4.1-Flash", []))
 
@@ -261,26 +252,40 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(result["reply"], service.FALLBACK)
 
     def test_transport_failure_is_retried_once(self):
-        ok = Response(json.dumps({"choices": [{"message": {"role": "assistant", "content": "好"}}]}).encode())
-        with patch.object(service.upstream.urllib.request, "urlopen",
-                          side_effect=[urllib.error.URLError("boom"), ok]) as urlopen:
+        ok = httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "好"}}]})
+        with upstream(httpx.ConnectError("boom"), ok) as send:
             result = service.chat(assistant_settings(), "你好")
-        self.assertEqual((urlopen.call_count, result["reply"]), (2, "好"))
+        self.assertEqual((send.call_count, result["reply"]), (2, "好"))
 
     def test_rejection_is_not_retried(self):
-        rejected = urllib.error.HTTPError("https://api.siliconflow.cn/v1/chat/completions", 401,
-                                          "Unauthorized", {}, None)
-        with patch.object(service.upstream.urllib.request, "urlopen", side_effect=rejected) as urlopen:
-            with self.assertRaises(service.UpstreamError):
-                service.chat(assistant_settings(), "你好")
-        self.assertEqual(urlopen.call_count, 1)
-        with patch.object(service.upstream.urllib.request, "urlopen", return_value=Response(b"not json")):
-            with self.assertRaises(service.UpstreamError):
-                service.chat(assistant_settings(), "你好")
-        with patch.object(service.upstream.urllib.request, "urlopen", return_value=Response(b'{"choices": []}')):
-            with self.assertRaises(service.UpstreamError):
-                service.chat(assistant_settings(), "你好")
+        for status, body in ((401, b"private"), (307, b""), (200, b"not json"), (200, b'{"choices": []}')):
+            with upstream(httpx.Response(status, content=body, headers={"Location": "https://other.invalid"})) as send:
+                with self.assertRaises(service.UpstreamError) as exc:
+                    service.chat(assistant_settings(), "你好")
+                self.assertNotIn("private", str(exc.exception))
+                self.assertEqual(send.call_count, 1)
 
+    def test_no_retry_after_partial_stream(self):
+        def broken():
+            yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n'
+            raise httpx.ReadTimeout("private")
+
+        with upstream(httpx.Response(200, content=broken())) as send:
+            events = list(service.stream(assistant_settings(), "海温"))
+        self.assertEqual([item["type"] for item in events], ["delta", "error"])
+        self.assertEqual(send.call_count, 1)
+
+    def test_fragmented_multiline_events_and_limits(self):
+        raw = ': ping\r\n\r\ndata: {"choices":\r\ndata: [{"delta":{"content":"海温"}}]}\r\n\r\ndata: [DONE]\r\n\r\n'.encode()
+        with upstream(httpx.Response(200, content=(bytes([byte]) for byte in raw))):
+            events = list(service.stream(assistant_settings(), "海温"))
+        self.assertEqual(events[-1]["reply"], "海温")
+        with patch.object(service.upstream, "MAX_RESPONSE_BYTES", 12):
+            with upstream(httpx.Response(200, content=raw)):
+                self.assertEqual(list(service.stream(assistant_settings(), "海温"))[-1]["type"], "error")
+            with upstream(httpx.Response(200, json=MemoryTests.answer)):
+                with self.assertRaises(service.UpstreamError):
+                    service.chat(assistant_settings(), "海温")
 
 class StreamTests(unittest.TestCase):
     def test_fragmented_tool_calls_are_merged(self):
@@ -343,12 +348,12 @@ class PromptTests(unittest.TestCase):
         with patch.object(prompts, "PROMPT_FILE") as file:
             file.read_text.return_value = yaml.safe_dump(labels)
             specs = {item["function"]["name"]: item["function"] for item in prompts.load().tools}
-        self.assertEqual(set(specs), set(tools.HANDLERS))
+        self.assertEqual(set(specs), set(tools.REGISTRY))
         lat = specs["point_timeseries"]["parameters"]["properties"]["latitude"]
         self.assertEqual(lat, {"type": "number", "description": "纬度测试"})
 
     def test_invalid_templates_fail_before_network_and_before_stream_starts(self):
-        with patch.object(prompts, "PROMPT_FILE") as file, patch.object(service.upstream.urllib.request, "urlopen") as send:
+        with patch.object(prompts, "PROMPT_FILE") as file, patch.object(service.upstream, "_client") as send:
             for content in ("invalid: [", "system: blank", "system: '{{utc_date}}'"):
                 file.read_text.return_value = content
                 for run in (service.chat, service.stream):
@@ -363,7 +368,7 @@ class RegressionTests(unittest.TestCase):
         spec = app.openapi()["paths"]["/api/v1/assistant/chat/stream"]["post"]["responses"]
         self.assertEqual(set(spec["200"]["content"]), {"text/event-stream"})
         for code in ("422", "503"):
-            self.assertIn("application/json", spec[code]["content"])
+            self.assertEqual(set(spec[code]["content"]), {"application/json"})
 
     def test_truncated_and_invalid_streams_do_not_commit_memory(self):
         partial = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
@@ -371,8 +376,7 @@ class RegressionTests(unittest.TestCase):
                      b'data: {"choices":[{"delta":{"tool_calls":[false]}}]}\n\ndata: [DONE]\n\n',
                      b'data: [DONE]\n\n'):
             session = uuid4().hex
-            with self.subTest(body=body), patch.object(service.upstream.urllib.request, "urlopen",
-                                                       return_value=BytesIO(body)) as send:
+            with self.subTest(body=body), upstream(httpx.Response(200, content=body)) as send:
                 events = list(service.stream(assistant_settings(), "海温", session_id=session))
                 self.assertEqual(events[-1]["type"], "error")
                 self.assertNotIn("private", str(events))
@@ -381,12 +385,19 @@ class RegressionTests(unittest.TestCase):
 
     def test_stream_round_trip_and_no_redirect_of_secret(self):
         body = b'data: {"choices":[{"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n'
-        with patch.object(service.upstream.urllib.request, "urlopen", return_value=BytesIO(body)) as send:
+        with upstream(httpx.Response(200, content=body)) as send:
             events = list(service.stream(assistant_settings(), "海温"))
         self.assertEqual(events[-1]["reply"], "answer")
         request = send.call_args.args[0]
-        self.assertNotIn("Authorization", request.headers)
-        self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
+        self.assertEqual(request.headers["Authorization"], "Bearer test-key")
+        self.assertEqual(request.headers["Accept"], "text/event-stream")
+
+    def test_reused_client_does_not_forward_cookies(self):
+        first = httpx.Response(200, json=MemoryTests.answer, headers={"Set-Cookie": "session=abc; Path=/"})
+        with upstream(first, httpx.Response(200, json=MemoryTests.answer)) as send:
+            for _ in range(2):
+                service.chat(assistant_settings(), "海温")
+        self.assertNotIn("cookie", send.call_args.args[0].headers)
 
     def test_invalid_sync_replies_are_controlled_errors(self):
         for message in (None, {"content": [1]}, {"tool_calls": [{"function": {}}]}):
@@ -438,7 +449,9 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual([row["error"] for row in stats["rows"]], [-0.5])
 
     def test_schemas_match_read_only_tools(self):
-        self.assertEqual(set(tools.PARAMETERS), set(tools.HANDLERS))
+        for tool in tools.REGISTRY.values():
+            self.assertFalse(tool.schema["additionalProperties"])
+            self.assertEqual(tool.schema["properties"].keys(), tool.adapter.json_schema()["properties"].keys())
         with patch.object(tools.service, "dataset_entries", side_effect=[[], [{"dataset_id": "test"}]]):
             self.assertFalse(tools.call("list_datasets", {})[0]["published"])
 
@@ -572,6 +585,11 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(headers[b"content-type"], b"text/event-stream; charset=utf-8")
         self.assertEqual([frame["type"] for frame in frames], ["delta", "done"])
         self.assertEqual(frames[-1], {**events[-1], "session_id": session_id})
+
+    async def test_invalid_body_is_json_before_stream_starts(self):
+        status, headers, text = await self.call_stream({"message": " "})
+        self.assertEqual((status, json.loads(text)["code"]), (422, 1001))
+        self.assertTrue(headers[b"content-type"].startswith(b"application/json"))
 
     async def test_unconfigured_stream_is_unavailable(self):
         status, headers, text = await self.call_stream({"message": "你好"})

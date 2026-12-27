@@ -6,7 +6,9 @@
 import json
 import re
 from datetime import UTC, date, datetime
-from math import isfinite
+from typing import Annotated, NotRequired, TypedDict
+
+from pydantic import AfterValidator, Field, FiniteFloat, TypeAdapter, ValidationError
 
 from server.datasets import forecast_catalog, service
 from server.datasets.field_types import FIELD_TYPES
@@ -18,7 +20,7 @@ MAX_TIMES = 20
 MAX_CHARS = 6000
 
 PROVIDER_LABELS = tuple(dict.fromkeys(PROVIDERS.values()))
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
 TIME = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?)?$")
 
 
@@ -26,21 +28,42 @@ class InvalidArgument(ValueError):
     """Validated public messages only. Never forward storage exceptions."""
 
 
-def _dataset_id(arguments):
-    dataset_id = arguments.get("dataset_id")
-    if not isinstance(dataset_id, str) or dataset_id not in FIELD_TYPES:
-        raise InvalidArgument(f"Unknown dataset: {dataset_id!r}")
-    return dataset_id
+def _choices(label, values):
+    def validate(value):
+        if value not in values:
+            raise ValueError(f"Unknown {label}")
+        return value
+
+    return Annotated[str, AfterValidator(validate), Field(json_schema_extra={"enum": list(values)})]
 
 
-def _name(arguments, key):
-    """Opaque identifiers must stay single path-free tokens."""
-    value = arguments.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str) or not NAME.fullmatch(value):
-        raise InvalidArgument(f"Invalid {key}: only letters, digits, dot, dash and underscore are allowed.")
-    return value
+DatasetId = _choices("dataset", FIELD_TYPES)
+Provider = _choices("provider", PROVIDER_LABELS)
+
+
+class NoArguments(TypedDict):
+    pass
+
+
+class MetadataArguments(TypedDict):
+    dataset_id: DatasetId
+    time: NotRequired[str]
+    forecast_id: NotRequired[Identifier]
+
+
+class ForecastArguments(TypedDict, total=False):
+    dataset_id: DatasetId
+    provider: Provider
+    method: Identifier
+
+
+class PointArguments(TypedDict):
+    dataset_id: DatasetId
+    base_date: str
+    longitude: FiniteFloat
+    latitude: FiniteFloat
+    depth_m: FiniteFloat
+    forecast_id: NotRequired[Identifier]
 
 
 def _time(arguments):
@@ -56,15 +79,6 @@ def _time(arguments):
     except (ValueError, OverflowError):
         raise InvalidArgument("Invalid time: use an ISO UTC timestamp.") from None
     return stamp.replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
-
-
-def _provider(arguments):
-    value = arguments.get("provider")
-    if value is None:
-        return None
-    if value not in PROVIDER_LABELS:
-        raise InvalidArgument(f"Unknown provider: {value!r}")
-    return value
 
 
 def jsonable(value):
@@ -84,8 +98,8 @@ def list_datasets(_arguments):
 
 
 def dataset_metadata(arguments):
-    grid = forecast_catalog.select_grid(_dataset_id(arguments), _time(arguments),
-                                        _name(arguments, "forecast_id"))
+    grid = forecast_catalog.select_grid(arguments["dataset_id"], _time(arguments),
+                                        arguments.get("forecast_id"))
     metadata = grid.metadata(include_grid=False)
     keys = ("dataset_id", "variable", "data_type", "version", "units", "width", "height",
             "selected_time", "depths_m", "forecast_id", "provider", "method", "available_at", "layer_available_at")
@@ -94,10 +108,8 @@ def dataset_metadata(arguments):
 
 
 def list_forecast_series(arguments):
-    if "dataset_id" in arguments:
-        _dataset_id(arguments)
-    entries = forecast_catalog.list_series(arguments.get("dataset_id"), _provider(arguments),
-                                          _name(arguments, "method"))
+    entries = forecast_catalog.list_series(arguments.get("dataset_id"), arguments.get("provider"),
+                                          arguments.get("method"))
     keys = ("forecast_id", "dataset_id", "provider", "method")
     return [dict({key: entry[key] for key in keys if key in entry},
                  times=entry.get("times", [])[-MAX_TIMES:])
@@ -105,9 +117,9 @@ def list_forecast_series(arguments):
 
 
 def point_series_at(arguments):
-    dataset_id = _dataset_id(arguments)
-    longitude, latitude = float(arguments["longitude"]), float(arguments["latitude"])
-    depth = float(arguments["depth_m"])
+    dataset_id = arguments["dataset_id"]
+    longitude, latitude = arguments["longitude"], arguments["latitude"]
+    depth = arguments["depth_m"]
     _, latitudes = service.grid_edges()
     if not -180 <= longitude <= 180 or not latitudes[0] < latitude <= latitudes[-1] or depth < 0:
         raise InvalidArgument("Longitude, latitude or depth is outside the grid.")
@@ -119,7 +131,7 @@ def point_series_at(arguments):
     if base.isoformat() != raw:
         raise InvalidArgument("Invalid base_date: use YYYY-MM-DD.")
     result = jsonable(point_series(dataset_id, base, longitude, latitude, depth,
-                                   _name(arguments, "forecast_id")))
+                                   arguments.get("forecast_id")))
     # Keep the exact scores for the requested day. The other 14 playback windows
     # and repeated version strings can exhaust the model context before MAE/RMSE.
     if "comparison" in result:
@@ -134,67 +146,52 @@ def point_series_at(arguments):
     return result
 
 
-HANDLERS = {
-    "list_datasets": list_datasets,
-    "dataset_metadata": dataset_metadata,
-    "list_forecast_series": list_forecast_series,
-    "point_timeseries": point_series_at,
+class Tool:
+    """One definition for execution, validation and the model-facing schema."""
+
+    def __init__(self, arguments, handler):
+        self.handler = handler
+        self.adapter = TypeAdapter(arguments)
+        self.schema = self.adapter.json_schema()
+        self.schema.pop("title", None)
+        self.schema["additionalProperties"] = False
+        for field in self.schema["properties"].values():
+            field.pop("title", None)
+
+
+REGISTRY = {
+    "list_datasets": Tool(NoArguments, list_datasets),
+    "dataset_metadata": Tool(MetadataArguments, dataset_metadata),
+    "list_forecast_series": Tool(ForecastArguments, list_forecast_series),
+    "point_timeseries": Tool(PointArguments, point_series_at),
 }
 
-DATASET_ID = {"type": "string", "enum": list(FIELD_TYPES)}
-STRING = {"type": "string"}
-NUMBER = {"type": "number"}
 
-
-def _schema(properties, required=()):
-    schema = {"type": "object", "properties": properties, "additionalProperties": False}
-    if required:
-        schema["required"] = list(required)
-    return schema
-
-
-# Names, argument types and allowed values stay under server control.
-PARAMETERS = {
-    "list_datasets": _schema({}),
-    "dataset_metadata": _schema(
-        {"dataset_id": DATASET_ID, "time": STRING, "forecast_id": STRING},
-        ("dataset_id",),
-    ),
-    "list_forecast_series": _schema({
-        "dataset_id": DATASET_ID,
-        "provider": {"type": "string", "enum": list(PROVIDER_LABELS)},
-        "method": STRING,
-    }),
-    "point_timeseries": _schema(
-        {"dataset_id": DATASET_ID, "base_date": STRING, "longitude": NUMBER,
-         "latitude": NUMBER, "depth_m": NUMBER, "forecast_id": STRING},
-        ("dataset_id", "base_date", "longitude", "latitude", "depth_m"),
-    ),
-}
+def _invalid(exc, arguments):
+    issue = exc.errors(include_input=False, include_url=False)[0]
+    key = issue["loc"][0] if issue["loc"] else "arguments"
+    if issue["type"] == "extra_forbidden":
+        return f"Unsupported argument: {key}"
+    if issue["type"] == "missing":
+        return f"Missing argument: {key}"
+    if issue["type"] == "value_error" and key in ("dataset_id", "provider"):
+        return f"Unknown {key.removesuffix('_id')}: {arguments[key]!r}"
+    return f"Invalid {key}."
 
 
 def call(name, arguments):
-    """Return a JSON-safe payload; tool failures are reported to the model, not raised."""
-    handler = HANDLERS.get(name)
-    if handler is None:
+    """Validate before accessing data and keep storage errors out of tool output."""
+    tool = REGISTRY.get(name)
+    if tool is None:
         return {"error": f"Unknown tool: {name}"}
     if not isinstance(arguments, dict):
         return {"error": "Arguments must be a JSON object."}
-    schema = PARAMETERS[name]
-    unsupported = sorted(set(arguments) - schema["properties"].keys())
-    if unsupported:
-        return {"error": f"Unsupported argument: {unsupported[0]}"}
-    for key in schema.get("required", ()):
-        if key not in arguments:
-            return {"error": f"Missing argument: {key}"}
     try:
-        for key, value in arguments.items():
-            kind = schema["properties"][key]["type"]
-            if kind == "number" and (type(value) not in (int, float) or not isfinite(value)):
-                return {"error": f"Invalid {key}: expected a finite number."}
-            if kind == "string" and not isinstance(value, str):
-                return {"error": f"Invalid {key}: expected a string."}
-        return handler(arguments)
+        parsed = tool.adapter.validate_python(arguments, strict=True, extra="forbid")
+    except ValidationError as exc:
+        return {"error": _invalid(exc, arguments)}
+    try:
+        return tool.handler(parsed)
     except InvalidArgument as exc:
         return {"error": str(exc)}
     except forecast_catalog.UnknownSeries:

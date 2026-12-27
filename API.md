@@ -418,7 +418,7 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
 
 ### 流式对话
 
-`POST /api/v1/assistant/chat/stream` 沿用 `/chat` 的请求体，额外接受可选布尔字段 `resume`（默认 false）。响应为 `text/event-stream`，每帧形如 `data: {"type": ...}\n\n`。
+`POST /api/v1/assistant/chat/stream` 沿用 `/chat` 的请求体，额外接受可选布尔字段 `resume`（默认 false）。响应为 `text/event-stream`，业务帧形如 `data: {"type": ...}\n\n`。等待上游响应期间，FastAPI 可发送以 `:` 开头的 SSE 保活注释。客户端应按 SSE 协议解析事件，忽略保活注释。
 
 | `type` | 含义 |
 | --- | --- |

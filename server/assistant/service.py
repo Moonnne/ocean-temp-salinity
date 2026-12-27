@@ -127,10 +127,11 @@ def _execute(reply, messages, trace):
     for item in calls:
         name = item["function"]["name"]
         arguments = _arguments(item)
-        schema = tools.PARAMETERS.get(name, {}).get("properties", {})
+        tool = tools.REGISTRY.get(name)
+        schema = tool.schema["properties"] if tool else {}
         public = {k: v for k, v in (arguments or {}).items()
                   if k in schema and (type(v) in (float, int) or isinstance(v, str) and len(v) <= 80)}
-        record = dict(call_id=str(len(trace) + 1), name=name if name in tools.HANDLERS else "unknown",
+        record = dict(call_id=str(len(trace) + 1), name=name if tool else "unknown",
                       arguments=public)
         yield {"type": "tool_start", **record}
         started = perf_counter()

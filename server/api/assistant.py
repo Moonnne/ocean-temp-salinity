@@ -1,11 +1,10 @@
 """对话入口：校验请求参数，调用助手服务并映射上游故障。"""
 
-import json
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.sse import EventSourceResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.api.dependencies import AppSettings
@@ -54,28 +53,30 @@ def chat(body: ChatRequest, settings: AppSettings) -> ApiResponse[AssistantReply
     return success(AssistantReply(**reply, session_id=session_id))
 
 
-def _frames(events, session_id):
-    """Serialise service events as SSE frames; done carries the session id."""
-    for event in events:
-        if event["type"] == "done":
-            event = {**event, "session_id": session_id}
-        yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
-
-
 class StreamRequest(ChatRequest):
     resume: bool = Field(default=False, strict=True)
 
 
-@router.post("/chat/stream", response_class=StreamingResponse, responses={
-    200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}},
-    **errors(422, 503),
-})
-def chat_stream(body: StreamRequest, settings: AppSettings):
-    history = [dict(role=item.role, content=item.content) for item in body.history]
+def _prepare_stream(body: StreamRequest, settings: AppSettings):
+    """Validate before FastAPI sends the SSE status and headers."""
     session_id = body.session_id or uuid4().hex
+    history = [item.model_dump() for item in body.history]
     try:
-        events = assistant.stream(settings.assistant, body.message, history, session_id, resume=body.resume)
+        return session_id, assistant.stream(settings.assistant, body.message, history, session_id,
+                                            resume=body.resume)
     except assistant.NotConfigured as exc:
         raise HTTPException(503, str(exc)) from None
-    return StreamingResponse(_frames(events, session_id), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/chat/stream", response_class=EventSourceResponse, responses={
+    200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}},
+    # FastAPI otherwise inherits the stream media type for every error model.
+    **{status: {"content": {"application/json": {"schema": ApiResponse[None].model_json_schema()}}}
+       for status in (422, 503)},
+})
+def chat_stream(prepared=Depends(_prepare_stream)):
+    session_id, events = prepared
+    for event in events:
+        if event["type"] == "done":
+            event = {**event, "session_id": session_id}
+        yield event

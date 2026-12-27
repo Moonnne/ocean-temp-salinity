@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from server.assistant.tools import PARAMETERS
+from server.assistant.tools import REGISTRY
 
 PROMPT_FILE = Path(__file__).with_name("prompts.yaml")
 
@@ -42,7 +42,8 @@ def load() -> Prompts:
         if "{{utc_date}}" not in system:
             raise ValueError("Missing UTC date placeholder")
         specs = []
-        for name, schema in PARAMETERS.items():
+        for name, tool in REGISTRY.items():
+            schema = tool.schema
             labels = data["tools"][name]
             properties = {
                 key: dict(field, description=_text(labels["parameters"][key]))
