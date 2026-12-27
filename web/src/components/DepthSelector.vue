@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { useControls } from '../stores/controls'
-import { chooseDepth } from '../app'
+import { chooseDepth, toggleDepth } from '../app'
 import AppIcon from './common/AppIcon.vue'
 const ui = useControls()
 const track = ref<HTMLElement>()
@@ -81,13 +81,14 @@ function key(e: KeyboardEvent) {
       <button
         id="depthToggle"
         aria-controls="depthPanel"
-        aria-expanded="true"
-        aria-label="收起深度条"
-        title="收起深度条"
+        :aria-expanded="!ui.depthClosed"
+        @click="toggleDepth"
+        :aria-label="ui.depthClosed ? '展开深度条' : '收起深度条'"
+        :title="ui.depthClosed ? '展开深度条' : '收起深度条'"
       >
         <AppIcon name="layers" /><AppIcon name="down" />
       </button>
-      <div id="depthPanel">
+      <div id="depthPanel" :inert="ui.depthClosed">
         <label
           >深度 (m)<select
             id="depth"

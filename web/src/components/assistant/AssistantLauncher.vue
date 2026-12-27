@@ -36,7 +36,7 @@ onKeyStroke('Escape', () => {
 <template>
   <div
     class="assistant"
-    :class="{ 'drop-up': below, 'tip-right': point.x < 260 }"
+    :class="{ 'drop-up': below, 'tip-right': point.x < 130 }"
     :style="{ left: point.x + 'px', top: point.y + 'px' }"
   >
     <button v-if="tip" type="button" class="assistant-tip" @click="toggle">

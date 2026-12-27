@@ -30,20 +30,7 @@ export function createMap(prefs: Preferences, events: MapEvents) {
   let hoverLand = false,
     hoverFrame = 0,
     drawId = 0
-  function fold(id: 'dock' | 'depthPanel', closed: boolean) {
-    const isDock = id === 'dock',
-      toggle = button(isDock ? 'dockToggle' : 'depthToggle')
-    toggle.ariaExpanded = String(!closed)
-    toggle.ariaLabel = toggle.title = (closed ? '展开' : '收起') + (isDock ? '时间轴' : '深度条')
-    if (isDock) {
-      el('timeTip').hidden = true
-      document.body.classList.toggle('dockClosed', closed)
-      el(id).inert = closed || el(id).ariaBusy === 'true'
-    } else el(id).inert = closed
-  }
-  fold('dock', prefs.dockClosed === true)
-  fold('depthPanel', prefs.depthClosed === true)
-
+  document.body.classList.toggle('dockClosed', prefs.dockClosed === true)
   const view = new View({
     projection: 'EPSG:4326',
     extent: [-Infinity, -90, Infinity, 90],
@@ -274,21 +261,16 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     events.onPick()
     draw()
   })
-  button('dockToggle').onclick = () => {
+  function setDockClosed(closed: boolean) {
     const fit = world(),
       center = view.getCenter()
-    fold('dock', !el('dock').inert)
+    document.body.classList.toggle('dockClosed', closed)
     resizeWorld(fit)
     if (fit && center) view.setCenter(center)
     events.onResize()
     draw()
     events.save()
   }
-  button('depthToggle').onclick = () => {
-    fold('depthPanel', !el('depthPanel').inert)
-    events.save()
-  }
-
   button('plus').onclick = () => {
     view.animate({ zoom: view.getZoom()! + 1, duration: duration(240) })
   }
@@ -299,6 +281,7 @@ export function createMap(prefs: Preferences, events: MapEvents) {
 
   return {
     draw,
+    setDockClosed,
     viewport,
     point: () => pinned && geographic(pinned),
     clear() {
@@ -311,8 +294,6 @@ export function createMap(prefs: Preferences, events: MapEvents) {
       zoom: view.getZoom(),
       world: world(),
       point: pinned && geographic(pinned),
-      dockClosed: document.body.classList.contains('dockClosed'),
-      depthClosed: el('depthPanel').inert,
     }),
   }
 }

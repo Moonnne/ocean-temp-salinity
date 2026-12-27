@@ -27,7 +27,7 @@ Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件�
 | --- | --- |
 | `src/main.ts`、`src/App.vue` | 注册 Pinia、挂载页面和启动地图 |
 | `src/components/` | Vue 页面分区、主题选择器、数据集选择和助手 |
-| `src/stores/` | 目录缓存和多会话状态 |
+| `src/stores/` | 目录缓存、播放与深度控制、多会话状态 |
 | `src/app.ts` | 协调地图、上传、图层、时间轴与选点，绑定已有控件 |
 | `src/data/` | 接口契约、请求、目录刷新、日期窗口、播放和偏好 |
 | `src/map/` | OpenLayers 视野、坐标、分块、WebGL 和 Canvas 绘制、海岸、地名和等值线 |

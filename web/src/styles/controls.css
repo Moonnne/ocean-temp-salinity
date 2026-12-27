@@ -18,6 +18,13 @@
   z-index: 30;
   font-size: var(--sm);
 }
+.choice-menu.compact {
+  min-width: 80px;
+  font-size: 12px;
+}
+.choice-menu.compact .choice-option {
+  padding: 6px 8px;
+}
 .choice-option {
   display: flex;
   align-items: center;

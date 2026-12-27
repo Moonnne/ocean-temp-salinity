@@ -1,14 +1,23 @@
-import { computed, ref } from 'vue'
-import { useWindowSize, useLocalStorage } from '@vueuse/core'
+import { computed, ref, onMounted } from 'vue'
+import { useControls } from '../stores/controls'
+import { useWindowSize, useLocalStorage, useElementSize } from '@vueuse/core'
 
 // Preserve the original left,top setting and clamp again on resize.
 export function useAssistantPosition() {
   const { width, height } = useWindowSize()
+  const controls = useControls()
+  const dock = ref<HTMLElement>()
+  onMounted(() => {
+    dock.value = document.getElementById('dock') ?? undefined
+  })
+  const { height: dockHeight } = useElementSize(dock, { width: 0, height: 92 }, { box: 'border-box' })
   const position = useLocalStorage('ots-assistant-position', '')
   const coords = computed(() => {
     const values = position.value.split(',').map(Number)
     const [left, top] =
-      values.length === 2 && values.every(Number.isFinite) ? values : [width.value - 84, height.value - 150]
+      values.length === 2 && values.every(Number.isFinite)
+        ? values
+        : [width.value - 176, height.value - (controls.dockClosed ? 0 : dockHeight.value) - 106]
     return {
       x: Math.max(8, Math.min(left, width.value - 64)),
       y: Math.max(8, Math.min(top, height.value - 64)),

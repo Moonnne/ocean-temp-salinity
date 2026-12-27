@@ -46,6 +46,8 @@ export const useControls = defineStore('controls', () => {
     loop: ref(false),
     speed: ref('1'),
     busy: ref(true),
+    dockClosed: ref(false),
+    depthClosed: ref(false),
     management: ref(false),
     options: ref(true),
     hint: ref(''),

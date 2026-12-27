@@ -4,7 +4,7 @@ import { useControls } from '../stores/controls'
 import { useCatalog } from '../stores/catalog'
 import { computed, ref, watch, nextTick } from 'vue'
 import { useElementSize, useEventListener } from '@vueuse/core'
-import { chooseDate, chooseProvider, player } from '../app'
+import { chooseDate, chooseProvider, player, toggleDock } from '../app'
 import { marks, pos, providerChoices } from '../ui/dock'
 import { runLabel, providers } from '../ui/format'
 import ChoiceMenu from './common/ChoiceMenu.vue'
@@ -36,6 +36,10 @@ function dateChange(event: Event) {
   el.value = ui.base
 }
 const hover = ref(-1)
+function fold() {
+  dismiss()
+  toggleDock()
+}
 function dismiss() {
   hover.value = -1
 }
@@ -59,16 +63,23 @@ async function preview(e: PointerEvent) {
   <button
     id="dockToggle"
     ref="toggle"
-    @click="dismiss"
+    @click="fold"
     class="glass"
     aria-controls="dock"
-    aria-expanded="true"
-    aria-label="收起时间轴"
-    title="收起时间轴"
+    :aria-expanded="!ui.dockClosed"
+    :aria-label="ui.dockClosed ? '展开时间轴' : '收起时间轴'"
+    :title="ui.dockClosed ? '展开时间轴' : '收起时间轴'"
+    :disabled="ui.busy"
   >
     <AppIcon name="down" />
   </button>
-  <footer id="dock" class="glass" aria-label="时间与预报">
+  <footer
+    id="dock"
+    :aria-busy="ui.busy"
+    :inert="ui.busy || ui.dockClosed"
+    class="glass"
+    aria-label="时间与预报"
+  >
     <div id="transport">
       <button
         id="prev"
@@ -109,6 +120,7 @@ async function preview(e: PointerEvent) {
       <ChoiceMenu
         id="speed"
         label="播放倍速"
+        compact
         side="top"
         :choices="rates"
         :order="['0.25', '0.5', '1', '2', '5']"

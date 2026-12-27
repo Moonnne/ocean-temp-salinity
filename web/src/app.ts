@@ -66,6 +66,8 @@ function save() {
     dataset: catalog.dataset,
     colorDataset: catalog.dataset,
     ...map.preferences(),
+    dockClosed: ui.dockClosed,
+    depthClosed: ui.depthClosed,
     ...layers.preferences(),
     mode: catalog.directory.warning ? prefs.mode : ui.mode,
     depth: timeline.depth,
@@ -138,6 +140,14 @@ export function chooseMode(value: Mode) {
   if (!catalog.ready) return
   ui.mode = value
   restart(frameTime())
+}
+export function toggleDock() {
+  ui.dockClosed = !ui.dockClosed
+  map.setDockClosed(ui.dockClosed)
+}
+export function toggleDepth() {
+  ui.depthClosed = !ui.depthClosed
+  save()
 }
 export function chooseDepth(index: number) {
   const z = ui.depths[index]
@@ -405,6 +415,8 @@ async function refreshDirectory() {
 export async function init() {
   catalog = useCatalog()
   ui = useControls()
+  ui.dockClosed = prefs.dockClosed === true
+  ui.depthClosed = prefs.depthClosed === true
   await Promise.all([loadAtlas(), loadPalettes()])
 
   bindPoints()

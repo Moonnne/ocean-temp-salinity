@@ -14,6 +14,7 @@ const props = defineProps<{
   choices: Record<T, string>
   modelValue: T
   order?: T[]
+  compact?: boolean
   side?: 'top' | 'bottom'
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: T] }>()
@@ -29,6 +30,7 @@ function change(value: unknown) {
     <DropdownMenuPortal>
       <DropdownMenuContent
         class="choice-menu"
+        :class="{ compact }"
         align="end"
         :side="side ?? 'bottom'"
         :side-offset="8"
