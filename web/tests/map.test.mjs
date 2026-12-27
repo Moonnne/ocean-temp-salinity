@@ -7,7 +7,7 @@ const vite = await createServer({
   configFile: false,
   optimizeDeps: { noDiscovery: true },
   cacheDir: 'node_modules/.vite-tests',
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   appType: 'custom',
 })
 after(() => vite.close())
@@ -259,8 +259,8 @@ test('marine names and current names retain both languages without a city index'
     fillText: (s) => labels.push(s),
   }
   const settings = { lines: false, names: true, scale: 1, left: 0, right: 0, top: 0, bottom: 800 }
-  geography(ctx, 120, 32, 0.01, settings, 1000, 800)
-  geography(ctx, 133, 34, 0.01, settings, 1000, 800)
+  geography(ctx, 120, 32, 0.01, settings, 1000, 800, { getPropertyValue: () => '#fff' })
+  geography(ctx, 133, 34, 0.01, settings, 1000, 800, { getPropertyValue: () => '#fff' })
   for (const name of ['东海', 'East China Sea', '黑潮区', 'Kuroshio']) assert.ok(labels.includes(name), name)
 })
 test('atlas retains bilingual marine data and filters minor cities only', async () => {

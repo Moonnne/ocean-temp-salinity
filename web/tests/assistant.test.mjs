@@ -6,7 +6,7 @@ const vite = await createServer({
   configFile: false,
   optimizeDeps: { noDiscovery: true },
   cacheDir: 'node_modules/.vite-assistant-tests',
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   appType: 'custom',
 })
 after(() => vite.close())
@@ -133,4 +133,30 @@ test('transient history remains bounded and supports deletion without IndexedDB'
   assert.equal((await archive.get(last)).entries.length, 60)
   await archive.remove(last)
   assert.equal(await archive.get(last), undefined)
+})
+
+test('SSE accepts comments and multi-line data, split into individual UTF-8 bytes', async () => {
+  const payload =
+    ': ping\r\n\r\nevent: message\r\ndata: {"type":"delta",\r\ndata: "text":"温度"}\r\n\r\ndata: {"type":"done","reply":"温度","session_id":"ok"}\r\n\r\n'
+  const bytes = new ReadableStream({
+    start(controller) {
+      for (const byte of new TextEncoder().encode(payload)) controller.enqueue(Uint8Array.of(byte))
+      controller.close()
+    },
+  })
+  const seen = []
+  const result = await readAnswer(bytes, (text) => seen.push(text))
+  assert.deepEqual(seen, ['温度'])
+  assert.equal(result.text, '温度')
+})
+
+test('Markdown renders tables and code without enabling HTML or network content', async () => {
+  const { renderMarkdown } = await vite.ssrLoadModule('/src/data/markdown.ts')
+  const body = renderMarkdown(
+    '**预测**\n\n|海域|温度|\n|---|---|\n|南海|25|\n\n```txt\n<demo>\n```\n\n<img src=x> ![x](https://example.com/image) [链接](javascript:alert(1))',
+  )
+  assert.match(body, /<strong>预测<\/strong>/)
+  assert.match(body, /<table>/)
+  assert.match(body, /&lt;demo&gt;/)
+  assert.doesNotMatch(body, /<img|<a\s|<script/)
 })

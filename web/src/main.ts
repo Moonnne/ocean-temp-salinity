@@ -3,10 +3,9 @@ import './styles/view.css'
 import './styles/analysis.css'
 import './styles/display.css'
 import './styles/management.css'
-import { icons } from './ui/icons'
-import { init, bootError } from './app'
-import { initAssistant } from './ui/assistant'
+import './styles/themes.css'
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import App from './App.vue'
 
-icons()
-initAssistant()
-init().catch((error) => bootError(error.message))
+createApp(App).use(createPinia()).mount('#app')

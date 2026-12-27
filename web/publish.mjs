@@ -1,5 +1,12 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 const licenses = [
+  'vue/LICENSE',
+  'pinia/LICENSE',
+  '@vueuse/core/LICENSE',
+  'reka-ui/LICENSE',
+  'markdown-it/LICENSE',
+  'eventsource-parser/LICENSE',
+  'idb/LICENSE',
   'ol/LICENSE.md',
   'world-atlas/LICENSE',
   'topojson-client/LICENSE',

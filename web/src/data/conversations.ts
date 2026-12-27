@@ -1,3 +1,4 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Entry } from './assistant'
 
 export type Conversation = { id: string; title: string; updated: number; entries: Entry[] }
@@ -12,44 +13,37 @@ export function newConversation(): Conversation {
   return { id, title: '', updated: 0, entries: [] }
 }
 
-function transaction<T>(
-  db: IDBDatabase,
-  stores: string[],
-  mode: IDBTransactionMode,
-  work: (tx: IDBTransaction) => IDBRequest<T>,
-) {
-  return new Promise<T>((resolve, reject) => {
-    const tx = db.transaction(stores, mode)
-    tx.onabort = () => reject(tx.error ?? Error('会话保存失败'))
-    const result = work(tx)
-    tx.oncomplete = () => resolve(result.result)
-  })
+interface HistoryDB extends DBSchema {
+  titles: { key: string; value: Preview }
+  threads: { key: string; value: Conversation }
 }
 
 // Read titles independently. Only the active thread's messages are hydrated.
 export class Conversations {
-  private db?: IDBDatabase
+  private db?: IDBPDatabase<HistoryDB>
   private transient = new Map<string, Conversation>()
   get persistent() {
     return Boolean(this.db)
   }
 
   async open() {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('ots-assistant', 1)
-      req.onupgradeneeded = () => {
-        req.result.createObjectStore('titles', { keyPath: 'id' })
-        req.result.createObjectStore('threads', { keyPath: 'id' })
-      }
-      req.onsuccess = () => resolve(req.result)
-      req.onerror = () => reject(req.error)
+    const db = await openDB<HistoryDB>('ots-assistant', 1, {
+      upgrade(db) {
+        db.createObjectStore('titles', { keyPath: 'id' })
+        db.createObjectStore('threads', { keyPath: 'id' })
+      },
+      blocking: () => this.close(),
+      terminated: () => {
+        this.db = undefined
+      },
     })
-    db.onversionchange = () => {
-      db.close()
-      this.db = undefined
-    }
     this.db = db
     await this.migrate()
+  }
+
+  close() {
+    this.db?.close()
+    this.db = undefined
   }
 
   private async migrate() {
@@ -98,14 +92,12 @@ export class Conversations {
   }
   async list(): Promise<Preview[]> {
     const items: Preview[] = this.db
-      ? await transaction(this.db, ['titles'], 'readonly', (tx) => tx.objectStore('titles').getAll())
+      ? await this.db.getAll('titles')
       : Array.from(this.transient.values(), ({ id, updated, title }) => ({ id, updated, title }))
     return items.sort((a, b) => b.updated - a.updated)
   }
   async get(id: string): Promise<Conversation | undefined> {
-    return this.db
-      ? transaction(this.db, ['threads'], 'readonly', (tx) => tx.objectStore('threads').get(id))
-      : this.transient.get(id)
+    return this.db ? this.db.get('threads', id) : this.transient.get(id)
   }
   async save(thread: Conversation) {
     thread.updated = Date.now()
@@ -118,19 +110,19 @@ export class Conversations {
       return
     }
     const { id, title, updated } = thread
-    await transaction(this.db, ['titles', 'threads'], 'readwrite', (tx) => {
-      tx.objectStore('titles').put({ id, title, updated })
-      return tx.objectStore('threads').put(thread)
-    })
+    const tx = this.db.transaction(['titles', 'threads'], 'readwrite')
+    await Promise.all([
+      tx.objectStore('titles').put({ id, title, updated }),
+      tx.objectStore('threads').put(thread),
+      tx.done,
+    ])
   }
   async remove(id: string) {
     if (!this.db) {
       this.transient.delete(id)
       return
     }
-    await transaction(this.db, ['titles', 'threads'], 'readwrite', (tx) => {
-      tx.objectStore('titles').delete(id)
-      return tx.objectStore('threads').delete(id)
-    })
+    const tx = this.db.transaction(['titles', 'threads'], 'readwrite')
+    await Promise.all([tx.objectStore('titles').delete(id), tx.objectStore('threads').delete(id), tx.done])
   }
 }

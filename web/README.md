@@ -12,6 +12,11 @@
 - `npm run build` 生成 `dist/`。`npm run preview` 通过 `/dashboard/` 验证生产构建。构建保留已有输出，发布使用干净工作区生成的目录。
 - 如需独立部署，在站点的 `/dashboard/` 发布整个 `dist/`，并将 `/api/v1/` 转发到后端。保留静态文件的原始路径，`.gz` 文件以原始压缩字节提供，交给浏览器的 DecompressionStream 解压。
 
+## Vue 与主题
+Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件组件组成，`vue-tsc` 校验组件和 TypeScript。入口使用 Pinia 保存目录快照、ETag、数据集选择和助手会话。目录和会话按完整快照更新。地图实例、帧缓存、网格数组和 Worker 保留在渲染模块，避免逐像素的响应式开销。
+
+顶部主题菜单采用 Reka UI，VueUse 将深色（默认）、浅色或跟随系统的选择保存在 `localStorage` 的 `ots-theme`。切换时更新根节点的 `data-theme` 并刷新覆盖层。科学色表、数值范围和网格缓存保持不变。新增配色优先修改 `styles/tokens.css` 与 `styles/themes.css`。助手面板首次打开时异步加载。
+
 ## 自动刷新
 
 可见且未播放的页面每 5 分钟通过 `If-None-Match` 检查源场与预报目录。两者均未变化时无需读取元数据。隐藏期间不发起轮询，返回页面后若距上次检查已满 5 分钟会立即检查。手动刷新仍在管理菜单中。地图、点位和上传请求参与后端空闲判断，目录检查不打断后台预测。
@@ -20,7 +25,10 @@
 
 | 位置 | 负责内容 |
 | --- | --- |
-| `src/main.ts`、`src/app.ts` | 启动和协调数据、图层、时间轴与选点 |
+| `src/main.ts`、`src/App.vue` | 注册 Pinia、挂载页面和启动地图 |
+| `src/components/` | Vue 页面分区、主题选择器、数据集选择和助手 |
+| `src/stores/` | 目录缓存和多会话状态 |
+| `src/app.ts` | 协调地图、上传、图层、时间轴与选点，绑定已有控件 |
 | `src/data/` | 接口契约、请求、目录刷新、日期窗口、播放和偏好 |
 | `src/map/` | OpenLayers 视野、坐标、分块、WebGL 和 Canvas 绘制、海岸、地名和等值线 |
 | `src/analysis/` | 选点、对齐各来源的序列、图表、剖面和 CSV |

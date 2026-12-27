@@ -126,6 +126,9 @@ function draw(
   settings: MapSettings,
   occupied: Occupied,
 ) {
+  const theme = getComputedStyle(document.documentElement)
+  const labelFill = theme.getPropertyValue('--contour-label')
+  const labelText = theme.getPropertyValue('--contour-text')
   const k = c.r / r,
     dx = (near(c.west + (c.w * c.r) / 2, west + (w * r) / 2) - (c.w * c.r) / 2 - west) / r,
     dy = (north - c.north) / r
@@ -169,11 +172,11 @@ function draw(
     }
     ctx.beginPath()
     ctx.roundRect(x - width / 2, y - 9, width, 18, 9)
-    ctx.fillStyle = '#091324b8'
+    ctx.fillStyle = labelFill
     ctx.fill()
     ctx.strokeStyle = '#f8fafc66'
     ctx.stroke()
-    ctx.fillStyle = '#fff'
+    ctx.fillStyle = labelText
     ctx.fillText(label, x, y)
   }
   ctx.restore()

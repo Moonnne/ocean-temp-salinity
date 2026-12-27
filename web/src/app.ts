@@ -5,7 +5,7 @@ import { loadAtlas } from './map/atlas'
 import { createMap } from './map/viewport'
 import { bindUpload, manage } from './ui/management'
 import * as api from './data/api'
-import { discover, forecastsChanged, type Directory } from './data/catalog'
+import { discover, forecastsChanged } from './data/catalog'
 import { utcDay, styles, unitLabel, methodLabel } from './ui/format'
 import { element as el, input, button, select, options } from './ui/dom'
 import { presentation, status, toast } from './ui/display'
@@ -15,21 +15,21 @@ import { loadPalettes } from './palette'
 import { playbackWindow, Timeline } from './data/timeline'
 import { labels, buildDock, setTime, providerButtons, playState, bindTransport } from './ui/dock'
 import { bindPoints, clearPoint, loadPoint, followFrame } from './analysis/points'
-import { icon } from './ui/icons'
+import { useCatalog } from './stores/catalog'
 
 const prefs = readPrefs()
 let updateRail: ReturnType<typeof depthRail>
-let directory: Directory, metadataRequest: AbortController | undefined
+let catalog: ReturnType<typeof useCatalog>
+let metadataRequest: AbortController | undefined
 let forecasts: Forecast[] = [],
   forecast: Forecast | undefined,
   source: Meta | undefined
-let dataset = '',
-  scene: Scene | undefined,
+let scene: Scene | undefined,
   mode: Mode = 'source'
 let timer = 0,
   loading = 0
 let cancelDrag = () => {}
-let ready = false
+
 let lastNote = '',
   resume = false
 let baseDate = utcDay()
@@ -57,15 +57,15 @@ function notice(s = '') {
   lastNote = s
 }
 function save() {
-  if (!ready || !scene) return
+  if (!catalog.ready || !scene) return
   savePrefs({
-    dataset,
-    colorDataset: dataset,
+    dataset: catalog.dataset,
+    colorDataset: catalog.dataset,
     ...map.preferences(),
     ...layers.preferences(),
-    mode: directory.warning ? prefs.mode : mode,
+    mode: catalog.directory.warning ? prefs.mode : mode,
     depth: timeline.depth,
-    forecastId: directory.warning ? prefs.forecastId : forecast?.forecast_id,
+    forecastId: catalog.directory.warning ? prefs.forecastId : forecast?.forecast_id,
   })
 }
 function queryPoint() {
@@ -148,7 +148,7 @@ function restart(wanted?: string, depth = timeline.depth) {
   ]
     .filter(Boolean)
     .join(' · ')
-  timeline.configure(dataset, seq, source, depth)
+  timeline.configure(catalog.dataset, seq, source, depth)
   buildDock(seq, index, baseDate)
   scene = undefined
   clearPoint()
@@ -169,7 +169,7 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
     depth = initial ? prefs.depth : timeline.depth
   metadataRequest?.abort()
   const controller = (metadataRequest = new AbortController())
-  ready = false
+  catalog.ready = false
   resume = false
   timeline.stop()
   clearTimeout(timer)
@@ -181,10 +181,9 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
   draw()
   notice()
   status('正在读取图层…')
-  dataset = ds.dataset_id
-  for (const btn of el('dataset').querySelectorAll('button')) btn.ariaPressed = String(btn.value === dataset)
+  catalog.dataset = ds.dataset_id
   const oldProvider = forecast?.provider
-  forecasts = directory.forecasts.filter((b) => b.dataset_id === dataset)
+  forecasts = catalog.directory.forecasts.filter((b) => b.dataset_id === catalog.dataset)
   const saved = forecasts.find((b) => b.forecast_id === (initial ? prefs.forecastId : forecast?.forecast_id))
   const preferred =
     saved ??
@@ -194,8 +193,8 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
   forecast = undefined
   if (preferred) selectRun(preferred.provider, preferred)
   try {
-    const hasSource = directory.sources.some((s) => s.dataset_id === dataset)
-    const result = hasSource ? await api.metadata(dataset, undefined, controller.signal) : undefined
+    const hasSource = catalog.directory.sources.some((s) => s.dataset_id === catalog.dataset)
+    const result = hasSource ? await api.metadata(catalog.dataset, undefined, controller.signal) : undefined
     if (id !== loading) return
     source = result
     const modes: [string, string][] = []
@@ -204,10 +203,10 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
     if (forecast) modes.push(['forecast', '仅预报'])
     mode = options('mode', modes, initial ? prefs.mode : mode) as Mode
     if (!refresh) layers.resetColors(ds, initial)
-    ready = true
+    catalog.ready = true
     layerBusy(false)
     restart(oldTime, depth ?? NaN)
-    if (initial && prefs.forecastId && !saved && prefs.colorDataset === dataset)
+    if (initial && prefs.forecastId && !saved && prefs.colorDataset === catalog.dataset)
       updateHint('原预报不可用，请核对当前来源')
   } catch (e) {
     if (id === loading) {
@@ -232,7 +231,7 @@ function panel(open: boolean) {
   draw()
 }
 function schedule() {
-  if (!ready || timeline.index < 0) return
+  if (!catalog.ready || timeline.index < 0) return
   resume = resume || timeline.playing
   timeline.stop()
   clearTimeout(timer)
@@ -244,8 +243,8 @@ function schedule() {
 }
 function bind() {
   button('retryFrame').onclick = () => {
-    const active = directory.entries.find((d) => d.dataset_id === dataset)
-    if (active) void choose(active, false, ready)
+    const active = catalog.directory.entries.find((d) => d.dataset_id === catalog.dataset)
+    if (active) void choose(active, false, catalog.ready)
   }
   const unpin = () => {
     map.clear()
@@ -333,7 +332,7 @@ function bind() {
     }
   }
   select('depth').onchange = () => {
-    if (!ready || select('depth').disabled) return
+    if (!catalog.ready || select('depth').disabled) return
     const depth = select('depth').selectedOptions[0]?.dataset.metres
     if (!depth) return
     const depthM = Number(depth)
@@ -341,7 +340,7 @@ function bind() {
   }
   const calendar = input('date')
   calendar.onchange = () => {
-    if (!ready || !calendar.value || !calendar.validity.valid) {
+    if (!catalog.ready || !calendar.value || !calendar.validity.valid) {
       calendar.value = baseDate
       return
     }
@@ -353,7 +352,7 @@ function bind() {
   }
   const { cancelScrub } = bindTransport(
     timeline,
-    () => ready,
+    () => catalog.ready,
     () => {
       clearTimeout(timer)
       resume = false
@@ -385,7 +384,7 @@ function bind() {
   })
   window.addEventListener('pageshow', (e) => {
     if (!e.persisted) return
-    if (!ready) {
+    if (!catalog.ready) {
       location.reload()
       return
     }
@@ -393,51 +392,39 @@ function bind() {
     queryPoint()
   })
 }
-function renderDatasets() {
-  const buttons = directory.entries.map((ds) => {
-    const btn = document.createElement('button')
-    btn.value = ds.dataset_id
-    btn.ariaPressed = String(dataset === ds.dataset_id)
-    btn.innerHTML = icon(styles[ds.variable]?.icon ?? 'layers')
-    const name = styles[ds.variable]?.label ?? ds.variable
-    btn.append(name)
-    btn.title = '显示' + name
-    btn.onclick = () => {
-      if (dataset !== ds.dataset_id || !ready) void choose(ds)
-    }
-    return btn
-  })
-  el('dataset').replaceChildren(...buttons)
+export function selectDataset(ds: Dataset) {
+  if (catalog.dataset !== ds.dataset_id || !catalog.ready) void choose(ds)
+}
+
+export function redrawTheme() {
+  map?.draw()
 }
 
 let checking = false
 async function refreshDirectory() {
-  if (document.hidden || checking || !ready || timeline.playing) return
+  if (document.hidden || checking || !catalog.ready || timeline.playing) return
   const token = loading
   checking = true
   try {
-    const latest = await discover(directory)
-    if (token !== loading || !ready || timeline.playing) return
-    const hasSource = latest.sources.some((d) => d.dataset_id === dataset)
+    const latest = await discover(catalog.directory)
+    if (token !== loading || !catalog.ready || timeline.playing) return
+    const hasSource = latest.sources.some((d) => d.dataset_id === catalog.dataset)
     const current =
-      source && hasSource && !latest.warning && latest.sources !== directory.sources
-        ? await api.metadata(dataset, new URLSearchParams({ include_grid: 'false' }))
+      source && hasSource && !latest.warning && latest.sources !== catalog.directory.sources
+        ? await api.metadata(catalog.dataset, new URLSearchParams({ include_grid: 'false' }))
         : undefined
-    if (token !== loading || !ready || timeline.playing) return
+    if (token !== loading || !catalog.ready || timeline.playing) return
     if (!latest.entries.length) {
       updateHint('暂无可用数据，请刷新目录')
       return
     }
     const changed =
-      forecastsChanged(directory, latest, dataset) ||
+      forecastsChanged(catalog.directory, latest, catalog.dataset) ||
       !!source !== hasSource ||
       (current && (current.version !== source?.version || current.times.join() !== source?.times.join()))
-    const active = latest.entries.find((d) => d.dataset_id === dataset)
-    const buttonsChanged =
-      latest.entries.map((d) => d.dataset_id).join() !== directory.entries.map((d) => d.dataset_id).join()
-    const recovered = directory.warning && !latest.warning
-    directory = latest
-    if (buttonsChanged) renderDatasets()
+    const active = latest.entries.find((d) => d.dataset_id === catalog.dataset)
+    const recovered = catalog.directory.warning && !latest.warning
+    catalog.directory = latest
     if (latest.warning) notice(latest.warning)
     if (!changed && active && !recovered) return
     const time = frameTime()
@@ -453,6 +440,7 @@ async function refreshDirectory() {
 }
 
 export async function init() {
+  catalog = useCatalog()
   await Promise.all([loadAtlas(), loadPalettes()])
   updateRail = depthRail()
   bindPoints()
@@ -462,20 +450,29 @@ export async function init() {
     .then(draw)
     .catch(() => notice('地名加载失败'))
   status('正在读取数据目录…')
-  directory = await discover()
-  if (!directory.entries.length) {
+  catalog.directory = await discover()
+  if (!catalog.directory.entries.length) {
     status('')
     el('empty').hidden = false
     document.body.classList.add('noData')
     return
   }
-  renderDatasets()
-  await choose(directory.entries.find((d) => d.dataset_id === prefs.dataset) ?? directory.entries[0], true)
-  if (directory.warning) notice(directory.warning)
+  await choose(
+    catalog.directory.entries.find((d) => d.dataset_id === prefs.dataset) ?? catalog.directory.entries[0],
+    true,
+  )
+  if (catalog.directory.warning) notice(catalog.directory.warning)
   const interval = 5 * 60_000
   let lastCheck = Date.now()
   function poll() {
-    if (document.hidden || checking || !ready || timeline.playing || Date.now() - lastCheck < interval) return
+    if (
+      document.hidden ||
+      checking ||
+      !catalog.ready ||
+      timeline.playing ||
+      Date.now() - lastCheck < interval
+    )
+      return
     lastCheck = Date.now()
     void refreshDirectory()
   }

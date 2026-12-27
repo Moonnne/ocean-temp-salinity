@@ -1,12 +1,10 @@
-import type { ToolStep } from '../data/assistant'
-
-const names: Record<string, string> = {
+export const names: Record<string, string> = {
   list_datasets: '查询数据集',
   dataset_metadata: '读取数据集信息',
   list_forecast_series: '查询预报来源',
   point_timeseries: '读取格点时间序列',
 }
-const fields: Record<string, string> = {
+export const fields: Record<string, string> = {
   dataset_id: '数据集',
   time: '时次',
   base_date: '基准日',
@@ -16,57 +14,6 @@ const fields: Record<string, string> = {
   depth_m: '深度 (m)',
   provider: '来源',
   method: '方法',
-}
-
-function label(tag: string, text: string) {
-  const el = document.createElement(tag)
-  el.textContent = text
-  return el
-}
-
-export function activity() {
-  const root = document.createElement('details')
-  root.className = 'asst-activity'
-  const title = document.createElement('summary')
-  root.append(title)
-  const steps = new Map<string, HTMLDetailsElement>()
-  const failures = new Set<string>()
-  function update(step: ToolStep) {
-    const { call_id: id, ok } = step
-    let row = steps.get(id)
-    if (!row) {
-      row = document.createElement('details')
-      row.append(document.createElement('summary'))
-      steps.set(id, row)
-      root.append(row)
-    }
-    const name = names[step.name] ?? '工具调用'
-    row.dataset.state = ok === undefined ? 'running' : ok ? 'success' : 'failed'
-    const summary = row.querySelector('summary')!
-    summary.replaceChildren(
-      label('span', name),
-      label('small', ok === undefined ? '执行中' : ok ? '完成' : '失败'),
-    )
-    if (step.duration_ms !== undefined) {
-      const ms = step.duration_ms
-      summary.append(
-        label('time', ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms < 1 ? '<1 ms' : Math.round(ms) + ' ms'),
-      )
-    }
-    const detail = document.createElement('dl')
-    for (const [key, value] of Object.entries(step.arguments)) {
-      detail.append(label('dt', fields[key] ?? key), label('dd', String(value)))
-    }
-    if (step.summary) detail.append(label('dt', '结果'), label('dd', step.summary))
-    row.replaceChildren(summary, detail)
-    if (ok === false) failures.add(id)
-    root.classList.toggle('running', ok === undefined)
-    title.textContent =
-      ok === undefined
-        ? '正在' + name
-        : '已执行 ' + steps.size + ' 项操作' + (failures.size ? ' · ' + failures.size + ' 项失败' : '')
-  }
-  return { root, update }
 }
 
 // Animate independently from network reads so a slow renderer never stalls SSE.

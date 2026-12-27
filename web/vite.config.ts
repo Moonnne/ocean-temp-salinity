@@ -1,3 +1,4 @@
+import vue from '@vitejs/plugin-vue'
 import { defineConfig, loadEnv } from 'vite'
 
 export default defineConfig(({ mode, command, isPreview }) => {
@@ -5,6 +6,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const target = env.VITE_API_TARGET || 'http://127.0.0.1:8000'
   const proxy = { '/api/v1': target }
   return {
+    plugins: [vue()],
     base: command === 'build' || isPreview ? '/dashboard/' : '/',
     publicDir: 'maps',
     server: { proxy },

@@ -203,8 +203,12 @@ export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>,
   else if (!predictions.length) label(right, top + 16, '暂无可用预报', 'end')
   // Reposition two SVG elements during playback without rebuilding paths or the daily table.
   const marker = shape('g', { id: 'playhead', 'pointer-events': 'none' })
-  shape('line', { y1: top, y2: bottom, stroke: '#f8fafc', 'stroke-width': 1.4, opacity: 0.85 }, marker)
-  const dot = shape('circle', { r: 4.6, fill: '#071626', stroke: '#fff', 'stroke-width': 2 }, marker)
+  shape('line', { y1: top, y2: bottom, stroke: 'var(--source)', 'stroke-width': 1.4, opacity: 0.85 }, marker)
+  const dot = shape(
+    'circle',
+    { r: 4.6, fill: 'var(--abyss-900)', stroke: 'var(--source)', 'stroke-width': 2 },
+    marker,
+  )
   cursor = (position, value) => {
     marker.setAttribute('visibility', position < 0 ? 'hidden' : 'visible')
     marker.setAttribute('transform', 'translate(' + x(position) + ' 0)')
@@ -219,7 +223,11 @@ export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>,
     current = i
     guide.replaceChildren()
     const px = x(i)
-    shape('line', { x1: px, x2: px, y1: top - 3, y2: bottom, stroke: '#d7effaaa', 'stroke-width': 1 }, guide)
+    shape(
+      'line',
+      { x1: px, x2: px, y1: top - 3, y2: bottom, stroke: 'var(--chart-guide)', 'stroke-width': 1 },
+      guide,
+    )
     const title = document.createElement('strong')
     title.textContent = dates[i] + '  ·  ' + unit
     tip.replaceChildren(title)

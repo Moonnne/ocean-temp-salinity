@@ -37,7 +37,7 @@
   overflow: auto;
   padding: 22px 24px;
   border-color: #91ddf040;
-  background: linear-gradient(155deg, #172236f7, #0d1423f7);
+  background: linear-gradient(155deg, var(--heading-panel), var(--chrome));
   font-size: var(--sm);
 }
 #point,
@@ -143,11 +143,11 @@
   font-size: var(--md);
 }
 #submitUpload:hover:enabled {
-  background: #7dd3fc;
+  background: var(--selected);
 }
 #submitUpload:disabled {
   background: #23405f77;
-  color: #acd8de;
+  color: var(--text-2);
 }
 #stepsUpload {
   list-style: none;

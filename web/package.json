@@ -6,22 +6,31 @@
     "test": "node --test tests/*.test.mjs",
     "dev": "vite",
     "prebuild": "node tools/prepare-maps.mjs",
-    "build": "tsc --noEmit && vite build && node publish.mjs",
+    "build": "vue-tsc --noEmit && vite build && node publish.mjs",
     "preview": "vite preview",
-    "format": "prettier --write \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
-    "format:check": "prettier --check \"src/**/*.{ts,css}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
-    "check": "tsc --noEmit && npm run format:check && npm test"
+    "format": "prettier --write \"src/**/*.{ts,css,vue}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
+    "format:check": "prettier --check \"src/**/*.{ts,css,vue}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
+    "check": "vue-tsc --noEmit && npm run format:check && npm test"
   },
   "dependencies": {
     "@fontsource/barlow": "^5.2.0",
+    "@vueuse/core": "^15.1.0",
+    "eventsource-parser": "^4.1.4",
+    "idb": "^8.0.4",
+    "markdown-it": "^15.2.2",
     "ol": "10.11.0",
+    "pinia": "^3.0.4",
+    "reka-ui": "^2.13.0",
     "topojson-client": "3.1.0",
+    "vue": "^3.5.48",
     "world-atlas": "2.0.2"
   },
   "devDependencies": {
     "@types/topojson-client": "^3.1.5",
+    "@vitejs/plugin-vue": "^6.1.2",
     "prettier": "3.6.2",
     "typescript": "~5.9.3",
-    "vite": "^7.3.0"
+    "vite": "^7.3.0",
+    "vue-tsc": "^3.4.5"
   }
 }

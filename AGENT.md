@@ -86,13 +86,16 @@ ocean-temp-salinity/
 │       ├── memory.py               # 有界内存会话历史，服务重启即清空
 │       ├── scope.py                # 越界请求拦截与固定提示
 │       └── tools.py                # 只读数据工具，复用现有业务服务
-├── web/                            # Vite + TypeScript，依赖独立管理
+├── web/                            # Vue 3 + Vite + TypeScript，依赖独立管理
 │   ├── index.html                  # 页面模板
 │   ├── maps/                       # Vite 静态地图资源
 │   ├── tools/build_atlas.py        # 独立离线制图工具
 │   ├── tests/                      # 前端回归测试
 │   └── src/
 │       ├── main.ts                 # 前端入口
+│       ├── App.vue                 # Vue 页面根组件
+│       ├── components/             # 地图分区、主题菜单与助手组件
+│       ├── stores/                 # Pinia 目录缓存与会话状态
 │       ├── app.ts                  # 应用协调
 │       ├── data/                   # API、数据契约、目录和时间轴
 │       ├── analysis/               # 选点、曲线、剖面和 CSV

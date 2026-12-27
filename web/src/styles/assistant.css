@@ -93,7 +93,6 @@
   color: var(--text-1);
   font-size: 13px;
   overflow: hidden;
-  animation: assistantPanelIn 200ms ease;
 }
 .assistant.drop-up .assistant-panel {
   bottom: auto;
@@ -452,5 +451,39 @@
   .asst-activity.running > summary:before,
   .asst-activity [data-state='running'] summary:before {
     animation: none;
+  }
+}
+
+.asst-ai :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--accent);
+  font-size: 1.05em;
+  margin: 6px 0;
+}
+.asst-ai pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.asst-ai blockquote {
+  border-left: 2px solid var(--accent);
+  padding-left: 8px;
+  margin: 6px 0;
+  color: var(--text-2);
+}
+.asst-ai table {
+  min-width: 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-fade-enter-active,
+  .assistant-fade-leave-active {
+    transition:
+      opacity 150ms ease,
+      transform 170ms ease;
+  }
+  .assistant-fade-enter-from,
+  .assistant-fade-leave-to {
+    opacity: 0;
+    transform: translateY(5px);
+    pointer-events: none;
   }
 }

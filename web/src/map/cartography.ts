@@ -31,6 +31,7 @@ export function geography(
   settings: MapSettings,
   w: number,
   h: number,
+  theme: Pick<CSSStyleDeclaration, 'getPropertyValue'>,
 ) {
   const edge = w - settings.right - 10
   const { top, bottom, offsetX: px = 0, offsetY: py = 0 } = settings
@@ -79,8 +80,8 @@ export function geography(
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.lineWidth = 3.2
-    ctx.strokeStyle = '#06142ad9'
-    ctx.fillStyle = '#fff'
+    ctx.strokeStyle = theme.getPropertyValue('--map-outline')
+    ctx.fillStyle = theme.getPropertyValue('--map-label')
     for (const [label, x, y] of labels) {
       if (!reserve(occupied, x, y, ctx.measureText(label).width / 2 + 4, 10)) continue
       ctx.strokeText(label, x, y)
@@ -88,6 +89,10 @@ export function geography(
     }
   }
   if (settings.names) {
+    const outline = theme.getPropertyValue('--map-outline')
+    const seaColor = theme.getPropertyValue('--map-label')
+    const cityColor = theme.getPropertyValue('--map-city')
+    const countryColor = theme.getPropertyValue('--map-country')
     const zoom = Math.log2(360 / (256 * r)),
       seen = new Set<string>()
     const available = (x: number, y: number, rx: number, ry: number) =>
@@ -126,8 +131,8 @@ export function geography(
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.lineWidth = 3
-        ctx.strokeStyle = '#091631db'
-        ctx.fillStyle = sea ? '#f5fbff' : city ? '#d3e1f2' : '#b9cee9'
+        ctx.strokeStyle = outline
+        ctx.fillStyle = sea ? seaColor : city ? cityColor : countryColor
         if (city) {
           ctx.beginPath()
           ctx.arc(x, y, 2, 0, 2 * Math.PI)

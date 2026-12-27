@@ -1,3 +1,4 @@
+import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { send } from './api'
 
 export type ToolStep = {
@@ -27,43 +28,38 @@ export function historyFor(entries: Entry[]) {
 }
 
 export async function readAnswer(
-  stream: ReadableStream<Uint8Array>,
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>,
   update: (text: string) => void,
   progress: Progress = () => {},
 ): Promise<Answer> {
-  const reader = stream.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
+  const reader = stream
+    .pipeThrough(new TextDecoderStream())
+    .pipeThrough(new EventSourceParserStream({ maxBufferSize: 2 * 1024 * 1024 }))
+    .getReader()
   let text = ''
   try {
     for (;;) {
       const { value, done } = await reader.read()
       if (done) throw Error('助手响应中断，请重试')
-      buffer += decoder.decode(value, { stream: true })
-      const frames = buffer.split(/\r?\n\r?\n/)
-      buffer = frames.pop()!
-      for (const frame of frames) {
-        if (!frame.startsWith('data:')) continue
-        const event = JSON.parse(frame.slice(5))
-        if (event.type === 'error') throw Error(event.message || '上游服务异常')
-        if (event.type === 'history_required') throw new MissingHistory()
-        if (event.type === 'tool_start' || event.type === 'tool_end') {
-          progress(event)
-          continue
-        }
-        if (event.type === 'done' && typeof event.reply === 'string' && event.reply.trim()) {
-          return {
-            text: event.reply,
-            session: event.session_id,
-            blocked: Boolean(event.blocked),
-            tools: event.tool_calls ?? [],
-          }
-        }
-        if ((event.type !== 'delta' && event.type !== 'replace') || typeof event.text !== 'string')
-          throw Error('助手响应格式错误')
-        text = event.type === 'replace' ? event.text : text + event.text
-        update(text)
+      const event = JSON.parse(value.data)
+      if (event.type === 'error') throw Error(event.message || '上游服务异常')
+      if (event.type === 'history_required') throw new MissingHistory()
+      if (event.type === 'tool_start' || event.type === 'tool_end') {
+        progress(event)
+        continue
       }
+      if (event.type === 'done' && typeof event.reply === 'string' && event.reply.trim()) {
+        return {
+          text: event.reply,
+          session: event.session_id,
+          blocked: Boolean(event.blocked),
+          tools: event.tool_calls ?? [],
+        }
+      }
+      if ((event.type !== 'delta' && event.type !== 'replace') || typeof event.text !== 'string')
+        throw Error('助手响应格式错误')
+      text = event.type === 'replace' ? event.text : text + event.text
+      update(text)
     }
   } finally {
     await reader.cancel().catch(() => {})

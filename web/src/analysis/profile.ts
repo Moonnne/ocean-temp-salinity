@@ -38,7 +38,7 @@ export function plotProfile({ values, meta: m }: Profile, depth: number) {
   const line = (x1: number, y1: number, x2: number, y2: number) =>
     shape('line', { x1, y1, x2, y2, stroke: 'var(--line)', 'stroke-width': 1 })
   const label = (x: number, y: number, text: string, anchor = 'middle') =>
-    shape('text', { x, y, 'text-anchor': anchor, fill: '#b6c4db', stroke: 'none' }, text)
+    shape('text', { x, y, 'text-anchor': anchor, fill: 'var(--text-2)', stroke: 'none' }, text)
   label(0, 21, 'm ↓', 'start')
   for (let k = 0; k <= 4; k++) {
     const v = min + ((max - min) * k) / 4
@@ -69,14 +69,14 @@ export function plotProfile({ values, meta: m }: Profile, depth: number) {
     path += (connected ? 'L' : 'M') + x(v) + ' ' + y(z[k])
     connected = true
   })
-  shape('path', { d: path, stroke: '#7dd3fc', 'stroke-width': 2.5, fill: 'none' })
+  shape('path', { d: path, stroke: 'var(--selected)', 'stroke-width': 2.5, fill: 'none' })
   values.forEach((v, k) => {
     if (v === null) return
     const node = shape('circle', {
       cx: x(v),
       cy: y(z[k]),
       r: k === i ? 6 : 4,
-      stroke: '#e0f2fe',
+      stroke: 'var(--button-text)',
       fill: k === i ? 'var(--accent)' : '#0369a1',
     })
     const title = document.createElementNS(svg.namespaceURI, 'title')

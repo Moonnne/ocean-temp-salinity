@@ -6,7 +6,7 @@
   max-height: calc(100dvh - var(--dock) - 82px);
   overflow: auto;
   scrollbar-width: thin;
-  background: linear-gradient(155deg, rgba(23, 34, 54, 0.96), rgba(13, 20, 35, 0.97));
+  background: linear-gradient(155deg, var(--heading-panel), var(--chrome));
   border-color: rgba(148, 163, 184, 0.28);
   z-index: 3;
   --space: 12px;
@@ -102,7 +102,7 @@
   pointer-events: none;
   z-index: 5;
   font-size: var(--sm);
-  background: #0d1423f7;
+  background: var(--chrome);
   border: 1px solid #7cc9dd52;
   border-radius: var(--control);
   padding: 10px 12px;
@@ -214,7 +214,7 @@
 #point th {
   font-weight: 500;
   color: var(--text-2);
-  background: #0d142380;
+  background: var(--field-bg);
 }
 #point tr > :first-child {
   text-align: left;
