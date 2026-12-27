@@ -1,6 +1,6 @@
 import { button, element as el, select, options } from './dom'
 import { tables, colorScale } from '../palette'
-import { icon } from './icons'
+import { mountIcon } from './icons'
 
 export function palettePicker() {
   const box = el('palettes'),
@@ -44,7 +44,11 @@ export function palettePicker() {
     for (const b of box.querySelectorAll('button')) {
       const active = b.value === value.value
       b.ariaPressed = String(active)
-      if (active) trigger.innerHTML = b.innerHTML + icon('down')
+      if (active) {
+        const arrow = document.createElement('i')
+        trigger.replaceChildren(...Array.from(b.childNodes, (n) => n.cloneNode(true)), arrow)
+        mountIcon(arrow, 'down')
+      }
     }
   }
 }

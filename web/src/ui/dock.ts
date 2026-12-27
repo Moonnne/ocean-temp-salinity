@@ -2,10 +2,10 @@ import { element as el, button, input, select } from './dom'
 import { providers, runLabel } from './format'
 import type { Forecast, Provider, Mode } from '../data/types'
 import type { Sequence, Timeline } from '../data/timeline'
-import { icon } from './icons'
+import { mountIcon } from './icons'
 
 export function playState(playing: boolean) {
-  button('play').innerHTML = icon(playing ? 'pause' : 'play')
+  mountIcon(button('play'), playing ? 'pause' : 'play')
   button('play').title = button('play').ariaLabel = playing ? '暂停' : '播放'
 }
 export function providerButtons(

@@ -4,7 +4,7 @@ import { button, element as el } from '../ui/dom'
 import { unitLabel, styles, runLabel, fmt, locationLabel } from '../ui/format'
 import { alignSeries, frameSample } from './series'
 import { drawChart, stopChart, moveCursor } from './chart'
-import { icon } from '../ui/icons'
+import { mountIcon } from '../ui/icons'
 import { profileAt } from './profileData'
 import { plotProfile } from './profile'
 import { downloadSeries, downloadProfile } from './csv'
@@ -87,7 +87,7 @@ export async function loadPoint(
   if (forecast) params.set('forecast_id', forecast.forecast_id)
   el('point').hidden = false
   el('tooltip').hidden = true
-  el('pointIcon').innerHTML = icon(styles[meta.variable]?.icon ?? 'layers')
+  mountIcon(el('pointIcon'), styles[meta.variable]?.icon ?? 'layers')
   el('pointTitle').textContent = styles[meta.variable]?.label ?? meta.variable
   el('pointBody').hidden = true
   el('pointInfo').textContent = '正在查询选中格点…'

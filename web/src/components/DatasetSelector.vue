@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useCatalog } from '../stores/catalog'
 import { selectDataset } from '../app'
-import { icon } from '../ui/icons'
+import AppIcon from './common/AppIcon.vue'
 import { styles } from '../ui/format'
 const catalog = useCatalog()
 </script>
@@ -15,8 +15,7 @@ const catalog = useCatalog()
       :title="'显示' + (styles[ds.variable]?.label ?? ds.variable)"
       @click="selectDataset(ds)"
     >
-      <i v-html="icon(styles[ds.variable]?.icon ?? 'layers')"></i
-      >{{ styles[ds.variable]?.label ?? ds.variable }}
+      <AppIcon :name="styles[ds.variable]?.icon ?? 'layers'" />{{ styles[ds.variable]?.label ?? ds.variable }}
     </button>
   </div>
 </template>

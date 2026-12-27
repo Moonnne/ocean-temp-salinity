@@ -229,12 +229,12 @@ select option {
 .tools label:has(:checked),
 #present {
   color: var(--selected);
-  background: #38bdf815;
-  border-color: #38bdf845;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-color: var(--focus-ring);
 }
 .tools label:hover,
 #present:hover {
-  background: #38bdf830;
+  background: color-mix(in srgb, var(--accent) 19%, transparent);
 }
 #present {
   padding-inline: 12px;
@@ -257,7 +257,7 @@ select option {
 .segments button[aria-pressed='true'] {
   background: var(--accent-soft);
   color: var(--selected);
-  box-shadow: inset 0 0 0 1px #38bdf84d;
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 #notice,
 #busy {
@@ -591,8 +591,8 @@ select option {
   outline: none;
 }
 #rail:has(:focus-visible) {
-  border-color: #38bdf89c;
-  box-shadow: 0 0 14px #38bdf82b;
+  border-color: color-mix(in srgb, var(--accent) 61%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 17%, transparent);
 }
 #depthTrack:before {
   content: '';
@@ -639,7 +639,7 @@ select option {
   border: 2px solid #ecfeff;
   background: var(--accent);
   box-shadow:
-    0 0 0 5px #38bdf834,
+    0 0 0 5px color-mix(in srgb, var(--accent) 20%, transparent),
     0 0 12px var(--accent);
 }
 #rail.missing label:after {
@@ -706,7 +706,7 @@ footer.glass {
 #loop[aria-pressed='true'] {
   background: var(--accent-soft);
   color: var(--accent);
-  box-shadow: inset 0 0 0 1px #38bdf855;
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 #speed {
   flex: none;
@@ -882,7 +882,7 @@ footer.glass {
   left: var(--pos);
   background: var(--accent);
   box-shadow:
-    0 0 0 5px #38bdf836,
+    0 0 0 5px color-mix(in srgb, var(--accent) 21%, transparent),
     var(--accent-glow);
   height: 15px;
   width: 15px;

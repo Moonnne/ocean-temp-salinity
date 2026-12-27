@@ -18,7 +18,7 @@
   font-size: var(--sm);
 }
 #manage[aria-expanded='true'] {
-  background: #38bdf81c;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
   color: var(--accent);
 }
 #manage.update:after {
@@ -99,7 +99,7 @@
   min-height: 120px;
   padding: 14px;
   margin: 16px 0 12px;
-  border: 1px dashed #38bdf875;
+  border: 1px dashed color-mix(in srgb, var(--accent) 46%, transparent);
   border-radius: var(--control);
   background: #18365852;
   text-align: center;
@@ -189,8 +189,8 @@
 }
 #stepsUpload li.active:before {
   box-shadow:
-    0 0 0 4px #38bdf829,
-    0 0 16px #38bdf888;
+    0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent),
+    0 0 16px color-mix(in srgb, var(--accent) 53%, transparent);
 }
 #uploadStatus:not(:empty),
 #coverage {

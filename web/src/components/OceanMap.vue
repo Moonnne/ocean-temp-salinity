@@ -1,3 +1,6 @@
+<script setup lang="ts">
+import AppIcon from './common/AppIcon.vue'
+</script>
 <template>
   <main id="stage" aria-label="海洋温盐地图">
     <div id="map" tabindex="0" aria-label="拖动平移，滚轮缩放，点击固定格点"></div>
@@ -15,9 +18,9 @@
     >
   </div>
   <div class="zoom glass">
-    <button id="plus" aria-label="放大" title="放大"><i data-icon="plus"></i></button>
-    <button id="minus" aria-label="缩小" title="缩小"><i data-icon="minus"></i></button>
-    <button id="home" aria-label="全球视野" title="全球视野"><i data-icon="world"></i></button>
+    <button id="plus" aria-label="放大" title="放大"><AppIcon name="plus" /></button>
+    <button id="minus" aria-label="缩小" title="缩小"><AppIcon name="minus" /></button>
+    <button id="home" aria-label="全球视野" title="全球视野"><AppIcon name="world" /></button>
   </div>
   <div id="probe" class="glass" hidden>
     <div id="coords"></div>

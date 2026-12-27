@@ -1,3 +1,6 @@
+<script setup lang="ts">
+import AppIcon from './common/AppIcon.vue'
+</script>
 <template>
   <button
     id="dockToggle"
@@ -7,15 +10,15 @@
     aria-label="收起时间轴"
     title="收起时间轴"
   >
-    <i data-icon="down"></i>
+    <AppIcon name="down" />
   </button>
   <footer id="dock" class="glass" aria-label="时间与预报">
     <div id="transport">
-      <button id="prev" title="上一帧" aria-label="上一帧" disabled><i data-icon="prev"></i></button>
-      <button id="play" title="播放" disabled aria-label="播放"><i data-icon="play"></i></button>
-      <button id="next" title="下一帧" aria-label="下一帧" disabled><i data-icon="next"></i></button>
+      <button id="prev" title="上一帧" aria-label="上一帧" disabled><AppIcon name="prev" /></button>
+      <button id="play" title="播放" disabled aria-label="播放"><AppIcon name="play" /></button>
+      <button id="next" title="下一帧" aria-label="下一帧" disabled><AppIcon name="next" /></button>
       <button id="loop" aria-label="循环播放" title="开启循环" aria-pressed="false">
-        <i data-icon="repeat"></i>
+        <AppIcon name="repeat" />
       </button>
       <select id="speed" aria-label="播放倍速" title="播放倍速">
         <option title="0.25×" value="0.25">0.25×</option>
@@ -26,8 +29,12 @@
       </select>
       <div id="timeInfo">
         <label class="current" title="选择基准日（UTC）"
-          ><span id="dateText">—</span><i data-icon="calendar"></i
-          ><input type="date" required id="date" title="选择基准日" aria-label="选择基准日 UTC"
+          ><span id="dateText">—</span><AppIcon name="calendar" /><input
+            type="date"
+            required
+            id="date"
+            title="选择基准日"
+            aria-label="选择基准日 UTC"
         /></label>
         <div class="timeCaption" title="当前地图时间（UTC）">
           <span id="clock">UTC</span><span id="kind">源场</span>

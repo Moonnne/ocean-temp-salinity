@@ -201,7 +201,7 @@
   text-align: left;
 }
 .asst-ai th {
-  background: rgba(148, 163, 184, 0.12);
+  background: var(--muted-surface);
 }
 .asst-ai code {
   padding: 0 3px;
@@ -353,7 +353,7 @@
 }
 .asst-activity details summary:before {
   content: '✓';
-  color: #6ad5af;
+  color: var(--success);
 }
 .asst-activity details[data-state='failed'] summary:before {
   content: '!';

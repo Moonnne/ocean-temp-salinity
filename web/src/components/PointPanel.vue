@@ -1,10 +1,13 @@
+<script setup lang="ts">
+import AppIcon from './common/AppIcon.vue'
+</script>
 <template>
   <aside id="point" class="glass" aria-label="格点分析" hidden>
     <div class="pointHeader">
       <i id="pointIcon"></i>
       <h2 id="pointTitle"></h2>
-      <button id="csv" title="导出当前数据" disabled><i data-icon="download"></i>导出 CSV</button>
-      <button id="clear" title="清除选点 (Esc)" aria-label="清除选点"><i data-icon="close"></i></button>
+      <button id="csv" title="导出当前数据" disabled><AppIcon name="download" />导出 CSV</button>
+      <button id="clear" title="清除选点 (Esc)" aria-label="清除选点"><AppIcon name="close" /></button>
     </div>
     <p id="pointInfo" role="status"></p>
     <div class="segments" id="tabs">
@@ -45,7 +48,7 @@
         </div>
         <div id="keys" aria-label="切换曲线"></div>
         <details id="daily">
-          <summary title="查看每日数据">逐日数值<i data-icon="down"></i></summary>
+          <summary title="查看每日数据">逐日数值<AppIcon name="down" /></summary>
           <div class="scrollTable"><table id="dayTable"></table></div>
         </details>
         <div id="comparison">
@@ -65,7 +68,7 @@
             </div>
           </div>
           <details id="errors">
-            <summary title="查看逐日误差">误差明细<i data-icon="down"></i></summary>
+            <summary title="查看逐日误差">误差明细<AppIcon name="down" /></summary>
             <div class="scrollTable">
               <table>
                 <thead>

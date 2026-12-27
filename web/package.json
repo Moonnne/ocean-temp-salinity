@@ -17,6 +17,7 @@
     "@vueuse/core": "^15.1.0",
     "eventsource-parser": "^4.1.4",
     "idb": "^8.0.4",
+    "lucide-vue-next": "^0.577.0",
     "markdown-it": "^15.2.2",
     "ol": "10.11.0",
     "pinia": "^3.0.4",

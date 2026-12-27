@@ -122,12 +122,12 @@ progress:indeterminate {
   place-items: center;
   color: var(--accent);
   border-radius: 50%;
-  background: #38bdf80c;
-  border: 1px solid #38bdf847;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   box-shadow:
-    0 0 0 12px #38bdf808,
-    0 0 0 13px #38bdf811,
-    0 0 80px #38bdf819;
+    0 0 0 12px color-mix(in srgb, var(--accent) 3%, transparent),
+    0 0 0 13px color-mix(in srgb, var(--accent) 7%, transparent),
+    0 0 80px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .emptyMark svg {
   width: 36px;
@@ -176,7 +176,7 @@ progress:indeterminate {
   display: none;
 }
 .presentation #present {
-  border-color: #38bdf855;
+  border-color: var(--focus-ring);
   color: var(--accent);
 }
 .presentation body {
@@ -259,7 +259,7 @@ progress:indeterminate {
   padding: 10px 18px;
   background: #112339;
   color: #bdeaff;
-  border-color: #38bdf866;
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 #retryFrame:hover {
   background: #183c57;

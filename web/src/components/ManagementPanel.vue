@@ -1,8 +1,11 @@
+<script setup lang="ts">
+import AppIcon from './common/AppIcon.vue'
+</script>
 <template>
   <aside id="management" class="glass" aria-label="管理" hidden>
     <div class="panelTitle">
-      <i data-icon="gear"></i>管理<button id="closeManage" title="关闭管理" aria-label="关闭管理">
-        <i data-icon="close"></i>
+      <AppIcon name="gear" />管理<button id="closeManage" title="关闭管理" aria-label="关闭管理">
+        <AppIcon name="close" />
       </button>
     </div>
     <form id="upload">
@@ -14,7 +17,7 @@
         ></label>
         <label id="drop" title="拖入或选择文件">
           <input id="uploadFile" title="选择 NetCDF 文件" type="file" aria-label="选择 NetCDF 文件" />
-          <i data-icon="upload"></i>
+          <AppIcon name="upload" />
           <span id="fileName">拖拽文件到此处，或<b>点击选择</b></span>
           <small id="fileSize">单个 NetCDF 文件</small>
         </label>
@@ -41,8 +44,8 @@
       <p id="coverage"></p>
     </section>
     <div class="secondary">
-      <button id="refresh" title="刷新数据目录"><i data-icon="refresh"></i>刷新目录</button>
-      <button id="reset" title="恢复默认设置"><i data-icon="reset"></i>重置视野与参数</button>
+      <button id="refresh" title="刷新数据目录"><AppIcon name="refresh" />刷新目录</button>
+      <button id="reset" title="恢复默认设置"><AppIcon name="reset" />重置视野与参数</button>
     </div>
   </aside>
 </template>

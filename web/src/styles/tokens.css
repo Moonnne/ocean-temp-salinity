@@ -51,6 +51,9 @@
   --control: 7px;
   --pill: 999px;
   --stroke: 1px solid var(--line);
+  --success: #6ad5af;
+  --muted-surface: color-mix(in srgb, var(--text-2) 12%, transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 35%, transparent);
   --motion: 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 :root.presentation {

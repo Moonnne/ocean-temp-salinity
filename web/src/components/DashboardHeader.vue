@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from './common/AppIcon.vue'
 import ThemePicker from './ThemePicker.vue'
 </script>
 <template>
@@ -16,10 +17,10 @@ import ThemePicker from './ThemePicker.vue'
         aria-expanded="false"
         aria-controls="management"
       >
-        <i data-icon="gear"></i><span>管理</span>
+        <AppIcon name="gear" /><span>管理</span>
       </button>
       <button id="present" title="全屏 (F)" aria-label="全屏" aria-pressed="false" disabled>
-        <i data-icon="screen"></i><span id="presentLabel">全屏 (F)</span>
+        <AppIcon name="screen" /><span id="presentLabel">全屏 (F)</span>
       </button>
     </div>
   </header>

@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 const licenses = [
   'vue/LICENSE',
+  'lucide-vue-next/LICENSE',
   'pinia/LICENSE',
   '@vueuse/core/LICENSE',
   'reka-ui/LICENSE',
