@@ -26,7 +26,7 @@
 
 `GET /dashboard` 和 `GET /dashboard/` 返回编译后的 HTML，支持 HEAD。脚本启动期间返回可自动刷新的 HTTP 503 准备页，构建成功后返回 HTTP 200。缺少构建产物或构建失败时返回 HTTP 503，请检查服务终端输出。
 
-`/dashboard/assets/`、`/dashboard/osm/` 和 `/dashboard/countries-10m.json.gz` 提供本地静态资源。页面和静态文件不采用业务 JSON 封装，不列入 OpenAPI。温盐数据请求仍使用 `/api/v1`。
+`/dashboard/assets/`、`/dashboard/osm/` 和 `/dashboard/land-10m.json.gz` 提供本地静态资源。页面和静态文件不采用业务 JSON 封装，不列入 OpenAPI。温盐数据请求仍使用 `/api/v1`。
 
 ## 响应约定
 
@@ -388,9 +388,9 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
 | `list_datasets` | 无 | 数据集 ID、NC 变量名及源场发布状态 `published` |
 | `dataset_metadata` | `dataset_id`，可选 `time`、`forecast_id` | 版本、单位、最近 20 个 UTC 时次、原生深度层、网格尺寸；预报序列附带来源、方法和发布时间 |
 | `list_forecast_series` | 可选 `dataset_id`、`provider`、`method` | 最多 10 个有效序列的标识、来源、方法与有效时次 |
-| `point_timeseries` | `dataset_id`、`base_date`、`longitude`、`latitude`、`depth_m`，可选 `forecast_id` | 基准日及前后各七天的源场和多来源预报。指定 `forecast_id` 时返回基准日及此前七天的误差统计和有效配对，省略播放用的其他日期统计 |
+| `point_timeseries` | `dataset_id`、`longitude`、`latitude`，可选 `base_date`、`depth_m`、`forecast_id` | 基准日及前后各七天的源场和多来源预报。指定 `forecast_id` 时返回基准日及此前七天的误差统计和有效配对，省略播放用的其他日期统计 |
 
-`depth_m` 必须取元数据列出的原生层实际米数。工具参数按白名单校验：未知参数、含路径字符的标识符和越界坐标直接拒绝。工具结果超过 6000 字符时返回带 `truncated: true` 的 JSON 错误，单轮最多执行 12 次工具调用（`assistant.max_rounds` 控制工具循环轮数），随后强制模型基于已有结果作答。
+助手工具省略 `base_date` 时使用最新已发布源场日，省略 `depth_m` 时取所选日期最浅的原生层。显式传入 `depth_m` 时必须使用原生层实际米数。此规则仅用于助手工具，地图时序接口的必填参数不变。工具参数按白名单校验：未知参数、含路径字符的标识符和越界坐标直接拒绝。工具结果超过 6000 字符时返回带 `truncated: true` 的 JSON 错误，单轮最多执行 12 次工具调用（`assistant.max_rounds` 控制工具循环轮数），随后强制模型基于已有结果作答。
 
 ```bash
 curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
@@ -424,11 +424,14 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
 | --- | --- |
 | `delta` | 回答增量，`text` 为本次新增文本，按顺序拼接即完整回答 |
 | `history_required` | 当 `resume=true`、服务端记忆开启、没有可用上下文且请求未带历史时，单独发出此终止帧，不调用模型。客户端只重试一次，带上 `history` 并关闭 `resume` |
+| `retry` | 正在等待重试。示例为 `{"type":"retry","attempt":1,"max_retries":5,"delay_seconds":2}`。次数从 1 开始，等待时间以秒计 |
 | `tool_start` | 工具开始，包含本轮内唯一的 `call_id`、工具名 `name` 和筛选后的 `arguments` |
 | `tool_end` | 按 `call_id` 更新对应步骤，附带 `ok`、执行耗时 `duration_ms` 和简要结果 `summary` |
 | `replace` | 用 `text` 整体替换已显示的内容，用于空回答或模型输出异常标记时的兜底 |
 | `done` | 结束帧，含 `reply`、`model`、`tool_calls` 与 `session_id`；越界拦截时 `blocked` 为 true |
 | `error` | 上游故障，`message` 可直接展示。该帧终止对话，不再发送 `done`，已收到的片段不构成完整回答 |
+
+收到 `retry` 后保持当前 SSE 连接，显示倒计时并等待下一帧，无须重新提交问题。服务端按每次提问共享的 `assistant.max_retries` 限额重试失败的模型请求，默认为 5 次。已执行的工具结果会保留。倒计时期间断开连接会取消等待。
 
 流式接口是 JSON 信封的例外：参数校验失败仍在建流之前返回 HTTP 422 与 `{code, message, data}`；`api_key` 为空返回 HTTP 503。只有收到 `done` 才应保存本轮。上游阻塞读取可能持续至收到响应或超时。
 

@@ -3,6 +3,7 @@ import AppIcon from './common/AppIcon.vue'
 import { ref } from 'vue'
 import { toggleDock } from '../app'
 import { useControls } from '../stores/controls'
+import DepthSelector from './DepthSelector.vue'
 import TransportControls from './playback/TransportControls.vue'
 import TimelineSlider from './playback/TimelineSlider.vue'
 import ProviderSelector from './playback/ProviderSelector.vue'
@@ -31,6 +32,8 @@ const toggle = ref<HTMLElement>()
     class="glass"
     aria-label="时间与预报"
   >
-    <TransportControls /><TimelineSlider :toggle="toggle" /><ProviderSelector />
+    <TransportControls /><TimelineSlider :toggle="toggle" />
+    <ProviderSelector />
   </footer>
+  <DepthSelector />
 </template>

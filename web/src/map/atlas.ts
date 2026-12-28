@@ -1,12 +1,12 @@
-import small from 'world-atlas/countries-110m.json?url'
-import medium from 'world-atlas/countries-50m.json?url'
+import small from 'world-atlas/land-110m.json?url'
+import medium from 'world-atlas/land-50m.json?url'
 import { unpackGeometry } from './geometry'
 import { longitude } from './world'
 import { CoastIndex, tileKeys, decodeCoast } from './coastalTiles'
 
 type Geometry = ReturnType<typeof unpackGeometry>
 
-function trace(points: Float64Array, coast?: CoastIndex) {
+function trace(points: Float64Array, coast: CoastIndex) {
   const path = new Path2D()
   let i = 0
   while (i < points.length) {
@@ -19,28 +19,26 @@ function trace(points: Float64Array, coast?: CoastIndex) {
     for (let j = 1; j < count; j++) {
       const u = points[i++],
         v = points[i++]
-      coast?.edge(x, y, u, v)
+      coast.edge(x, y, u, v)
       path.lineTo(u, v)
       x = u
       y = v
     }
-    if (coast) {
-      coast.edge(x, y, startX, startY)
-      // Fill closes subpaths implicitly. Explicitly join the last edge for
-      // strokes: closing thousands of rings on a growing Path2D stalls Chrome.
-      if (x !== startX || y !== startY) path.lineTo(startX, startY)
-    }
+    coast.edge(x, y, startX, startY)
+    // Fill closes subpaths implicitly. Explicitly join the last edge for
+    // strokes: closing thousands of rings on a growing Path2D stalls Chrome.
+    if (x !== startX || y !== startY) path.lineTo(startX, startY)
   }
   return path
 }
 
 function baseMap(data: Geometry) {
   const coast = new CoastIndex()
-  return { coast, shape: trace(data.shape, coast), borders: trace(data.borders) }
+  return { coast, shape: trace(data, coast) }
 }
 
 async function detailedBase() {
-  const response = await unpack('countries-10m.json.gz')
+  const response = await unpack('land-10m.json.gz')
   const bytes = await response.arrayBuffer()
   let worker: Worker | undefined
   try {
@@ -220,13 +218,6 @@ export function landLayer(ctx: CanvasRenderingContext2D, west: number, north: nu
     ctx.clip()
     paint(path)
     ctx.restore()
-  }
-  const zoom = Math.log2(360 / (256 * res))
-  if (zoom >= 2.5 && zoom < 8) {
-    ctx.strokeStyle = css.getPropertyValue('--land-border')
-    ctx.globalAlpha = Math.min(1, (zoom - 2.5) * 1.6, 8 - zoom)
-    ctx.lineWidth = res
-    ctx.stroke(base.borders)
   }
   ctx.restore()
 }

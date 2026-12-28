@@ -7,8 +7,8 @@ export const useSidebar = defineStore('sidebar', () => {
   const open = ref(false)
   const side = useLocalStorage<'left' | 'right'>('ots-sidebar-side', 'right')
   const preferred = useLocalStorage('ots-sidebar-width', 360)
-  const drawer = computed(() => width.value < 940)
-  const max = computed(() => Math.max(300, Math.min(520, width.value - 640)))
+  const drawer = computed(() => width.value < 760)
+  const max = computed(() => Math.max(300, Math.min(520, width.value - 450)))
   const size = computed(() =>
     Math.min(max.value, Math.max(300, Number.isFinite(preferred.value) ? preferred.value : 360)),
   )

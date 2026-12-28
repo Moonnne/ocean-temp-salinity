@@ -23,6 +23,7 @@ watch(
     ref="panel"
     class="glass"
     aria-label="格点分析"
+    tabindex="0"
     :hidden="!point.label"
     @scroll="chart?.dismiss()"
   >

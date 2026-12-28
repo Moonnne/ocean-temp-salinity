@@ -8,7 +8,7 @@ defineEmits<{ close: [] }>()
 </script>
 <template>
   <header>
-    <strong>{{ chat.history ? '会话历史' : '智能助手' }}</strong>
+    <strong><AppIcon name="spark" />{{ chat.history ? '会话历史' : '智能助手' }}</strong>
     <button
       class="assistant-history"
       :disabled="!chat.ready"

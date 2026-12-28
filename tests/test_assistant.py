@@ -251,11 +251,13 @@ class ChatTests(unittest.TestCase):
             result = service.chat(assistant_settings(), "哪个来源更准？")
         self.assertEqual(result["reply"], service.FALLBACK)
 
-    def test_transport_failure_is_retried_once(self):
+    @patch("server.assistant.service.sleep")
+    def test_transport_failure_is_retried_once(self, wait):
         ok = httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "好"}}]})
         with upstream(httpx.ConnectError("boom"), ok) as send:
             result = service.chat(assistant_settings(), "你好")
         self.assertEqual((send.call_count, result["reply"]), (2, "好"))
+        wait.assert_called_once_with(2)
 
     def test_rejection_is_not_retried(self):
         for status, body in ((401, b"private"), (307, b""), (200, b"not json"), (200, b'{"choices": []}')):
@@ -286,6 +288,82 @@ class ChatTests(unittest.TestCase):
             with upstream(httpx.Response(200, json=MemoryTests.answer)):
                 with self.assertRaises(service.UpstreamError):
                     service.chat(assistant_settings(), "海温")
+
+class RetryTests(unittest.TestCase):
+    @staticmethod
+    def frame(delta):
+        data = json.dumps({"choices": [{"delta": delta}]})
+        return httpx.Response(200, content=f"data: {data}\n\ndata: [DONE]\n\n")
+
+    @patch("server.assistant.service.sleep")
+    def test_shared_budget_survives_tool_round_and_never_replays_it(self, wait):
+        first = self.frame({"tool_calls": [{"id": "q", "index": 0, "function": {
+            "name": "list_datasets", "arguments": "{}"}}]})
+        responses = [httpx.Response(429, headers={"Retry-After": "6"}), first,
+                     *[httpx.Response(503) for _ in range(5)]]
+        with upstream(*responses) as send, patch.object(tools, "call", return_value=[]) as call:
+            events = list(service.stream(assistant_settings(), "有哪些数据集"))
+        self.assertEqual(send.call_count, 7)
+        call.assert_called_once()
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [6, 4, 8, 16, 32])
+        retries = [e for e in events if e["type"] == "retry"]
+        self.assertEqual([e["attempt"] for e in retries], [1, 2, 3, 4, 5])
+        self.assertEqual(retries[0], dict(type="retry", attempt=1, max_retries=5, delay_seconds=6))
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertEqual(len({c.args[0].content for c in send.call_args_list[2:]}), 1)
+
+    @patch("server.assistant.service.sleep")
+    def test_throttle_recovery_and_zero_retry(self, wait):
+        with upstream(httpx.Response(429), self.frame({"content": "好"})) as send:
+            events = list(service.stream(assistant_settings(), "海温"))
+        self.assertEqual([e["type"] for e in events], ["retry", "delta", "done"])
+        self.assertEqual(send.call_count, 2)
+        wait.assert_called_once_with(2)
+        with upstream(httpx.Response(429)) as send:
+            with self.assertRaises(service.UpstreamError):
+                service.chat(assistant_settings(max_retries=0), "海温")
+        self.assertEqual(send.call_count, 1)
+        wait.assert_called_once()
+
+    @patch("server.assistant.service.sleep")
+    def test_retry_after_respects_dates_and_invalid_values(self, wait):
+        with patch.object(service.upstream, "time", return_value=0), upstream(
+            httpx.Response(429, headers={"Retry-After": "Thu, 01 Jan 1970 00:00:09 GMT"}),
+            httpx.Response(502, headers={"Retry-After": "invalid"}),
+            httpx.Response(503, headers={"Retry-After": "0"}),
+            httpx.Response(200, json=MemoryTests.answer),
+        ):
+            service.chat(assistant_settings(), "海温")
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [9, 4, 8])
+
+    def test_long_provider_cooldown_does_not_trigger_early_retry(self):
+        with upstream(httpx.Response(429, headers={"Retry-After": "121"})) as send:
+            events = list(service.stream(assistant_settings(), "海温"))
+        self.assertEqual([event["type"] for event in events], ["error"])
+        send.assert_called_once()
+
+    def test_one_call_resolves_latest_surface_and_reports_selected_values(self):
+        arguments = dict(dataset_id="global-temperature", longitude=115, latitude=15)
+        grid = Mock(selected_time="2026-12-28T00:00:00Z", depths=(186, 0.494))
+        with patch.object(tools.service, "current_grid", return_value=grid) as lookup, \
+                patch.object(tools, "point_series", return_value={"depth_m": 0.494}) as query:
+            result = tools.call("point_timeseries", arguments)
+        lookup.assert_called_once_with("global-temperature")
+        self.assertEqual(query.call_args.args[1].isoformat(), "2026-12-28")
+        self.assertEqual(query.call_args.args[2:5], (115, 15, 0.494))
+        self.assertEqual(result["depth_m"], 0.494)
+
+    def test_surface_uses_selected_day_and_does_not_substitute_missing_dates(self):
+        args = dict(dataset_id="global-temperature", longitude=115, latitude=15, base_date="2026-12-19")
+        grid = Mock(selected_time="2026-12-28T00:00:00Z", depths=[0.494],
+                    available_times=["2026-12-19T12:00:00Z","2026-12-28T00:00:00Z"])
+        with patch.object(tools.service, "current_grid", side_effect=[grid, Mock(depths=[1.54]), grid]), \
+                patch.object(tools, "point_series", return_value={"depth_m": 1.54}) as query:
+            tools.call("point_timeseries", args)
+            self.assertEqual(query.call_args.args[4], 1.54)
+            self.assertIn("error", tools.call("point_timeseries", dict(args, base_date="2026-12-20")))
+            query.assert_called_once()
+
 
 class StreamTests(unittest.TestCase):
     def test_fragmented_tool_calls_are_merged(self):
@@ -572,6 +650,29 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         text = b"".join(m.get("body", b"") for m in messages
                         if m["type"] == "http.response.body").decode()
         return head["status"], dict(head["headers"]), text
+
+    async def test_stream_retries_answer_without_repeating_surface_query(self):
+        self.app.state.settings = self.app.state.settings.model_copy(update={"assistant": assistant_settings()})
+        arguments = dict(dataset_id="global-temperature", longitude=115, latitude=15)
+        tool = {"name": "point_timeseries", "arguments": json.dumps(arguments)}
+        first = RetryTests.frame({"tool_calls": [{"index": 0, "id": "q", "function": tool}]})
+        grid = Mock(selected_time="2026-12-28T00:00:00Z", depths=(0.494, 186))
+        with (
+            upstream(first, httpx.Response(429), RetryTests.frame({"content": "已查询"})) as send,
+            patch.object(tools.service, "current_grid", return_value=grid),
+            patch.object(tools, "point_series", return_value={"depth_m": 0.494}) as query,
+            patch.object(self.controller, "sleep") as wait,
+            patch.object(service, "sleep") as blocking_wait,
+        ):
+            status, _, text = await self.call_stream({"message": "南海 115°E、15°N 近一周的表层水温如何变化？"})
+        frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+        self.assertEqual(status, 200)
+        self.assertEqual([f["type"] for f in frames], ["tool_start", "tool_end", "retry", "delta", "done"])
+        self.assertTrue(frames[1]["ok"])
+        self.assertEqual(send.call_count, 3)
+        query.assert_called_once()
+        wait.assert_awaited_once_with(2)
+        blocking_wait.assert_not_called()
 
     async def test_stream_endpoint_emits_sse_frames(self):
         events = [{"type": "delta", "text": "答"},

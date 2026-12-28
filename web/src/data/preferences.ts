@@ -1,6 +1,5 @@
 export interface Preferences {
   dockClosed?: boolean
-  depthClosed?: boolean
   smooth?: boolean
   contours?: boolean
   names?: boolean
@@ -17,7 +16,6 @@ export interface Preferences {
   minimum?: number
   maximum?: number
   steps?: string
-  opacity?: string
   lines?: boolean
 }
 const key = 'ots_salinity_map'

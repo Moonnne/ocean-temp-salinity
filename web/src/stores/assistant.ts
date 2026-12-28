@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { Conversations, newConversation, type Preview } from '../data/conversations'
-import { ask, clearSession, type Entry, type ToolStep } from '../data/assistant'
+import { ask, clearSession, type Entry, type ToolStep, type RetryInfo } from '../data/assistant'
 
 export const useAssistant = defineStore('assistant', () => {
   const archive = new Conversations()
@@ -11,6 +11,7 @@ export const useAssistant = defineStore('assistant', () => {
   const notice = ref('')
   const history = shallowRef<Preview[] | null>(null)
   const pending = ref(false)
+  const retry = shallowRef<RetryInfo>()
   const partial = ref('')
   const turn = shallowRef<{ question: Entry; answer: Entry }>()
   const ids = new WeakMap<Entry, number>()
@@ -53,6 +54,7 @@ export const useAssistant = defineStore('assistant', () => {
   }
   void restore()
   function cancel() {
+    retry.value = undefined
     controller?.abort()
     controller = undefined
     pending.value = false
@@ -143,6 +145,9 @@ export const useAssistant = defineStore('assistant', () => {
             ? tools.value.map((s) => (s.call_id === step.call_id ? step : s))
             : [...tools.value, step]
         },
+        (state) => {
+          if (!signal.aborted) retry.value = state
+        },
       )
       if (signal.aborted) return
       Object.assign(answer, { text: result.text, blocked: result.blocked, tools: result.tools })
@@ -166,6 +171,7 @@ export const useAssistant = defineStore('assistant', () => {
       error.value = (e as Error).message
     } finally {
       if (controller === request) {
+        retry.value = undefined
         pending.value = false
         controller = undefined
       }
@@ -178,6 +184,7 @@ export const useAssistant = defineStore('assistant', () => {
     notice,
     history,
     pending,
+    retry,
     messages,
     select,
     list,

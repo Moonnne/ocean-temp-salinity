@@ -1,14 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useElementSize } from '@vueuse/core'
+import { useResizeObserver } from '@vueuse/core'
+import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
 import { useControls } from '../stores/controls'
-import { chooseDepth, toggleDepth } from '../app'
+import { chooseDepth } from '../app'
 import AppIcon from './common/AppIcon.vue'
-import ChoiceMenu from './common/ChoiceMenu.vue'
 
+const open = ref(false)
 const ui = useControls()
 const track = ref<HTMLElement>()
-const { height } = useElementSize(track)
+const rail = ref<HTMLElement>()
+const offset = ref(10)
+function alignPanel() {
+  const toggle = rail.value
+  if (!toggle || !open.value) return
+  const dock = document.getElementById('dock')
+  const space =
+    dock && !ui.dockClosed ? toggle.getBoundingClientRect().top - dock.getBoundingClientRect().top : 0
+  offset.value = Math.max(0, space) + 10
+}
+watch(open, alignPanel, { flush: 'sync' })
+useResizeObserver(rail, alignPanel)
 const drag = ref<number>()
 watch(
   () => [ui.depths, ui.depthReady],
@@ -17,41 +29,27 @@ watch(
   },
 )
 const current = computed(() => drag.value ?? ui.depthIndex)
-const label = (z: number) => (z < 10 ? z.toFixed(1) : String(Math.round(z)))
-const positions = computed(() => {
-  const values = ui.depths,
-    last = values.at(-1) ?? 1
-  return values.map((v, i) =>
-    values.length === 1
-      ? 0
-      : 100 * ((0.7 * i) / (values.length - 1) + (0.3 * (v - values[0])) / Math.max(1, last - values[0])),
-  )
-})
-const labels = computed(() => {
-  let last = -Infinity
-  return positions.value.map((pos, i) => {
-    const y = (pos * height.value) / 100
-    const visible =
-      current.value === i ||
-      (y - last >= 23 &&
-        (current.value < 0 || Math.abs(y - (positions.value[current.value] * height.value) / 100) >= 23))
-    if (visible) last = y
-    return visible
-  })
-})
+const label = (z: number) => String(Number(z.toFixed(3)))
+const depthText = computed(() =>
+  current.value < 0 ? '缺层' : label(ui.depths[current.value] ?? ui.wanted) + ' m',
+)
+watch(
+  [track, () => ui.depthIndex],
+  () => {
+    track.value?.querySelector('.currentDepth')?.scrollIntoView({ block: 'nearest' })
+  },
+  { flush: 'post' },
+)
 function move(e: PointerEvent) {
   if (!track.value?.hasPointerCapture(e.pointerId) || !ui.depthReady) return
-  const box = track.value.getBoundingClientRect(),
-    target = (100 * (e.clientY - box.top)) / box.height
-  drag.value = positions.value.reduce(
-    (best, p, j) => (Math.abs(p - target) < Math.abs(positions.value[best] - target) ? j : best),
-    0,
-  )
+  const box = track.value.getBoundingClientRect()
+  const index = Math.floor(((e.clientY - box.top) / box.height) * ui.depths.length)
+  drag.value = Math.min(ui.depths.length - 1, Math.max(0, index))
 }
 function begin(e: PointerEvent) {
   if (e.button !== 0 || !track.value || !ui.depthReady) return
   track.value.setPointerCapture(e.pointerId)
-  track.value.focus()
+  track.value.focus({ preventScroll: true })
   move(e)
 }
 function commit() {
@@ -70,70 +68,61 @@ function key(e: KeyboardEvent) {
   e.preventDefault()
   chooseDepth(Math.max(0, Math.min(end, keys[e.key])))
 }
-const depthOptions = computed(() =>
-  Object.fromEntries(ui.depths.map((z, i) => [String(i), z.toFixed(3) + ' m'])),
-)
 </script>
 <template>
   <section
+    ref="rail"
+    class="glass"
     id="rail"
     aria-label="深度"
     :hidden="!ui.depths.length"
     :inert="!ui.depthReady"
-    :class="{ missing: current < 0 }"
   >
-    <div class="depthShell glass">
-      <button
+    <PopoverRoot v-model:open="open">
+      <PopoverTrigger
         id="depthToggle"
-        aria-controls="depthPanel"
-        :aria-expanded="!ui.depthClosed"
-        @click="toggleDepth"
-        :aria-label="ui.depthClosed ? '展开深度条' : '收起深度条'"
-        :title="ui.depthClosed ? '展开深度条' : '收起深度条'"
+        :disabled="!ui.depthReady"
+        :aria-label="'选择深度 · ' + depthText"
+        :title="'深度 · ' + ui.wanted.toFixed(3) + ' m'"
       >
-        <AppIcon name="layers" /><AppIcon name="down" />
-      </button>
-      <div id="depthPanel" :inert="ui.depthClosed">
-        <label
-          >深度 (m)<ChoiceMenu
-            id="depth"
-            label="选择深度（米）"
-            :choices="depthOptions"
-            :model-value="String(ui.depthIndex)"
-            :placeholder="ui.wanted.toFixed(3) + ' m · 缺层'"
-            :disabled="!ui.depthReady"
-            @update:model-value="chooseDepth(Number($event))"
-        /></label>
-        <div
-          id="depthTrack"
-          ref="track"
-          role="slider"
-          aria-label="水深（米）"
-          aria-orientation="vertical"
-          tabindex="0"
-          title="拖动换层"
-          :class="{ single: ui.depths.length === 1 }"
-          aria-valuemin="0"
-          :aria-valuemax="Math.max(0, ui.depths.length - 1)"
-          :aria-valuenow="Math.max(0, current)"
-          :aria-valuetext="ui.depths[current] === undefined ? '缺层' : label(ui.depths[current]) + ' m'"
-          :style="{ '--progress': (positions[current] ?? 0) + '%' }"
-          @pointerdown="begin"
-          @pointermove="move"
-          @pointercancel="drag = undefined"
-          @lostpointercapture="commit"
-          @keydown="key"
+        <AppIcon name="layers" /><span>{{ depthText }}</span
+        ><AppIcon name="down" />
+      </PopoverTrigger>
+      <PopoverPortal>
+        <PopoverContent
+          id="depthPanel"
+          aria-label="选择深度"
+          side="top"
+          align="end"
+          :collision-padding="10"
+          :side-offset="offset"
+          @escape-key-down="$event.stopPropagation()"
         >
-          <span
-            v-for="(z, i) in ui.depths"
-            :key="z"
-            :title="z.toFixed(3) + ' m'"
-            :style="{ top: positions[i] + '%' }"
-            :class="{ currentDepth: i === current, labelled: labels[i] }"
-            >{{ label(z) }}</span
+          <div
+            id="depthTrack"
+            ref="track"
+            role="slider"
+            aria-label="水深（米）"
+            aria-orientation="vertical"
+            tabindex="0"
+            title="拖动换层"
+            :aria-disabled="!ui.depthReady"
+            aria-valuemin="0"
+            :aria-valuemax="Math.max(0, ui.depths.length - 1)"
+            :aria-valuenow="Math.max(0, current)"
+            :aria-valuetext="ui.depths[current] === undefined ? '缺层' : label(ui.depths[current]) + ' m'"
+            @pointerdown="begin"
+            @pointermove="move"
+            @pointercancel="drag = undefined"
+            @lostpointercapture="commit"
+            @keydown="key"
           >
-        </div>
-      </div>
-    </div>
+            <span v-for="(z, i) in ui.depths" :key="z" :class="{ currentDepth: i === current }"
+              >{{ label(z) }} m</span
+            >
+          </div>
+        </PopoverContent>
+      </PopoverPortal>
+    </PopoverRoot>
   </section>
 </template>

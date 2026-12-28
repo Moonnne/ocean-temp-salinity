@@ -159,7 +159,10 @@ function draw(
       y < (settings.offsetY ?? 0) + 90 ||
       y > settings.bottom - 34 ||
       x <
-        Math.max((settings.offsetX ?? 0) + 62, y < (settings.offsetY ?? 0) + 565 ? settings.left + 60 : 0) ||
+        Math.max(
+          (settings.offsetX ?? 0) + settings.sidebarInset + 62,
+          y < (settings.offsetY ?? 0) + 565 ? settings.left + 60 : 0,
+        ) ||
       x > w - settings.right - 42
     )
       continue

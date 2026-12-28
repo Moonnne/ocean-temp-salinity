@@ -13,7 +13,7 @@ from pydantic import AfterValidator, Field, FiniteFloat, TypeAdapter, Validation
 from server.datasets import forecast_catalog, service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.forecast_storage import PROVIDERS
-from server.datasets.timeseries import point_series
+from server.datasets.timeseries import daily_stamp, point_series
 
 MAX_SERIES = 10
 MAX_TIMES = 20
@@ -59,10 +59,10 @@ class ForecastArguments(TypedDict, total=False):
 
 class PointArguments(TypedDict):
     dataset_id: DatasetId
-    base_date: str
+    base_date: NotRequired[str]
     longitude: FiniteFloat
     latitude: FiniteFloat
-    depth_m: FiniteFloat
+    depth_m: NotRequired[FiniteFloat]
     forecast_id: NotRequired[Identifier]
 
 
@@ -119,11 +119,24 @@ def list_forecast_series(arguments):
 def point_series_at(arguments):
     dataset_id = arguments["dataset_id"]
     longitude, latitude = arguments["longitude"], arguments["latitude"]
-    depth = arguments["depth_m"]
+    depth = arguments.get("depth_m")
     _, latitudes = service.grid_edges()
-    if not -180 <= longitude <= 180 or not latitudes[0] < latitude <= latitudes[-1] or depth < 0:
+    if not -180 <= longitude <= 180 or not latitudes[0] < latitude <= latitudes[-1] or (depth is not None and depth < 0):
         raise InvalidArgument("Longitude, latitude or depth is outside the grid.")
-    raw = arguments["base_date"]
+    raw = arguments.get("base_date")
+    if raw is None or depth is None:
+        # Resolve both defaults locally, using the exact source day for the surface layer.
+        grid = service.current_grid(dataset_id)
+        latest = grid.selected_time[:10]
+        if raw is None:
+            raw = latest
+        if depth is None:
+            if raw != latest:
+                stamp = daily_stamp([t for t in grid.available_times if t[:10] == raw])
+                if not stamp:
+                    raise InvalidArgument("No published surface layer for this date.")
+                grid = service.current_grid(dataset_id, stamp)
+            depth = float(min(grid.depths))
     try:
         base = date.fromisoformat(raw)
     except (ValueError, TypeError):

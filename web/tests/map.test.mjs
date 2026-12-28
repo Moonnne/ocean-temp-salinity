@@ -2,6 +2,7 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia } from 'pinia'
 import { createServer } from 'vite'
+import { checkAtlas, checkLabels } from '../tools/check-atlas.mjs'
 import { prepareMaps } from '../tools/prepare-maps.mjs'
 
 const vite = await createServer({
@@ -259,10 +260,24 @@ test('marine names and current names retain both languages without a city index'
     strokeText() {},
     fillText: (s) => labels.push(s),
   }
-  const settings = { lines: false, names: true, scale: 1, left: 0, right: 0, top: 0, bottom: 800 }
+  const settings = {
+    lines: false,
+    names: true,
+    scale: 1,
+    left: 0,
+    sidebarInset: 0,
+    right: 0,
+    top: 0,
+    bottom: 800,
+  }
   geography(ctx, 120, 32, 0.01, settings, 1000, 800, { getPropertyValue: () => '#fff' })
   geography(ctx, 133, 34, 0.01, settings, 1000, 800, { getPropertyValue: () => '#fff' })
   for (const name of ['东海', 'East China Sea', '黑潮区', 'Kuroshio']) assert.ok(labels.includes(name), name)
+  labels.length = 0
+  geography(ctx, 120, 32, 0.01, { ...settings, left: 960, sidebarInset: 960 }, 1000, 800, {
+    getPropertyValue: () => '#fff',
+  })
+  assert.ok(!labels.includes('东海'))
 })
 test('atlas retains bilingual marine data and filters minor cities only', async () => {
   const { readFile } = await import('node:fs/promises')
@@ -272,6 +287,35 @@ test('atlas retains bilingual marine data and filters minor cities only', async 
   assert.ok(places.filter((row) => row[3] === 2).every((row) => row[2] >= 5))
 })
 
+test('map builds reject a second hierarchy for a province and retain sea labels', async () => {
+  checkAtlas()
+  const { readFile } = await import('node:fs/promises')
+  const rows = JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8'))
+  const { PlaceKind, places } = await vite.ssrLoadModule('/src/map/placeNames.ts')
+  assert.ok(places.some(([, , , name, en]) => name === '台湾东部海域' && en === 'East of Taiwan'))
+  const province = rows.find((row) => row[4] === '台湾')
+  assert.equal(province[3], PlaceKind.Province)
+  assert.equal(rows.find((row) => row[4] === '台北')[3], PlaceKind.ProvincialCenter)
+  assert.throws(
+    () => checkLabels([...rows, [province[0], province[1], 5, PlaceKind.Country, '测试', 'test']]),
+    /行政层级/,
+  )
+  province[4] = '测试'
+  assert.throws(() => checkLabels(rows), /台湾/)
+})
+
+test('atlas geometry accepts land-only topology at every scale', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { unpackGeometry } = await vite.ssrLoadModule('/src/map/geometry.ts')
+  for (const scale of [110, 50, 10]) {
+    const file = new URL('../node_modules/world-atlas/land-' + scale + 'm.json', import.meta.url)
+    const topology = JSON.parse(await readFile(file, 'utf8'))
+    assert.deepEqual(Object.keys(topology.objects), ['land'])
+    const coords = unpackGeometry(topology)
+    assert.ok(coords.length > 0 && coords.every(Number.isFinite))
+  }
+})
+
 test('archive date selection keeps the nearest available window and chooses a real day', () => {
   const window = playbackWindow(source, undefined, 'source', '2027-03-01')
   assert.equal(window.baseDate, '2026-12-03')
@@ -279,16 +323,23 @@ test('archive date selection keeps the nearest available window and chooses a re
   assert.equal(playbackWindow(undefined, undefined, 'source', '2026-12-01').index, -1)
 })
 
-test('source-only datasets clear providers and date marks always include the last day', async () => {
-  const { providerChoices, marks } = await vite.ssrLoadModule('/src/ui/dock.ts')
+test('source-only datasets clear providers and timeline keeps every frame across a month boundary', async () => {
+  const { providerChoices, dateLabels } = await vite.ssrLoadModule('/src/ui/dock.ts')
   assert.deepEqual(providerChoices([]), [])
   assert.deepEqual(
     providerChoices([{ provider: 'model' }, { provider: 'algorithm' }, { provider: 'model' }]),
     ['algorithm', 'model'],
   )
-  assert.deepEqual(marks(15, 4), [0, 4, 8, 14])
-  assert.deepEqual(marks(1, 4), [0])
-  assert.deepEqual(marks(0, 1), [])
+  const times = Array.from({ length: 15 }, (_, i) => new Date(Date.UTC(2026, 11, 24 + i)).toISOString())
+  for (const width of [180, 196, 280, 294, 480, 518, 840]) {
+    const ticks = dateLabels(times, width)
+    assert.equal(ticks.labels.length, 15)
+    assert.deepEqual(ticks.labels.slice(7, 9), width >= 294 ? ['12/31', '01/01'] : ['31', '01'])
+    assert.equal(ticks.stagger, width < 196)
+    assert.equal(ticks.tilted, width >= 196 && width < 518)
+  }
+  assert.deepEqual(dateLabels([], 0).labels, [])
+  assert.deepEqual(dateLabels(times.slice(0, 1), 500).labels, ['12/24'])
 })
 
 test('map buffers translate across the dateline and reject exposed or oversized frames', () => {
@@ -533,4 +584,29 @@ test('light and dark custom colors stay separate, with independent contrast fall
   assert.equal(colors(p, false).adjusted, true)
   assert.equal(colors(p, false).panel, '#111b2e')
   assert.deepEqual(colors({ ...p, glass: true }, false), colors(p, false))
+})
+
+test('palette steps encode solid colors for valid ocean samples', async () => {
+  const { tables, colorScale } = await vite.ssrLoadModule('/src/palette.ts')
+  tables.set(
+    'test',
+    Array.from({ length: 256 }, (_, i) => [i, 0, 255 - i]),
+  )
+  try {
+    for (const steps of [6, 12, 24, 256]) {
+      const { colorTable } = colorScale('test', 0, 10, steps)
+      assert.equal(colorTable.length, 4 * steps)
+      assert.ok(colorTable.every((byte, i) => i % 4 !== 3 || byte === 255))
+    }
+  } finally {
+    tables.delete('test')
+  }
+})
+test('incomplete color edits retain the preceding valid theme settings', async () => {
+  const { normalize, defaults } = await vite.ssrLoadModule('/src/ui/appearance.ts')
+  const old = { ...defaults, dark: '#abc123' }
+  const next = normalize({ ...old, dark: '#ab', glass: true }, old)
+  assert.equal(next.dark, old.dark)
+  assert.equal(next.glass, true)
+  assert.equal(normalize({ ...next, dark: '#fefefe' }, next).dark, '#fefefe')
 })

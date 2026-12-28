@@ -40,9 +40,7 @@
   background: linear-gradient(155deg, var(--heading-panel), var(--chrome));
   font-size: var(--sm);
 }
-#point,
 #management,
-.scrollTable,
 #options {
   scrollbar-width: thin;
   scrollbar-color: #416489 #0d142366;
@@ -257,7 +255,6 @@
 }
 @container mapspace (max-height: 850px) and (min-width: 761px) {
   .workbench {
-    --dock-height: 82px;
     --drawer: 400px;
   }
   #point,
@@ -306,18 +303,6 @@
   }
   #daily {
     order: 2;
-    margin: 0;
-  }
-  #point:has(#comparison:not([hidden])):not(:has(details[open])) #daily {
-    align-self: flex-end;
-    margin-top: -26px;
-    position: relative;
-  }
-  #point:not(:has(details[open])) #errors summary {
-    width: 47%;
-  }
-  #daily summary {
-    gap: 14px;
   }
   #pointValue {
     font-size: 36px;
@@ -337,9 +322,6 @@
   #point p {
     margin-top: 2px;
   }
-  #point summary {
-    padding: 3px 0;
-  }
 
   #sources > span {
     display: none;
@@ -349,10 +331,5 @@
   }
   #provider button {
     padding: 0 14px;
-  }
-}
-@container mapspace (max-height: 850px) and (min-width: 761px) and (max-width: 980px) {
-  .workbench {
-    --dock-height: 150px;
   }
 }

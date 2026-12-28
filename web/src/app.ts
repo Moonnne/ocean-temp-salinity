@@ -65,7 +65,6 @@ function save() {
     colorDataset: catalog.dataset,
     ...map.preferences(),
     dockClosed: ui.dockClosed,
-    depthClosed: ui.depthClosed,
     ...layers.preferences(),
     mode: catalog.directory.warning ? prefs.mode : ui.mode,
     depth: timeline.depth,
@@ -141,10 +140,6 @@ export function chooseMode(value: Mode) {
 export function toggleDock() {
   ui.dockClosed = !ui.dockClosed
   map.setDockClosed(ui.dockClosed)
-}
-export function toggleDepth() {
-  ui.depthClosed = !ui.depthClosed
-  save()
 }
 export function chooseDepth(index: number) {
   const z = ui.depths[index]
@@ -244,7 +239,7 @@ function updateHint(text: string) {
   notice(text)
 }
 export function panel(open: boolean) {
-  if (open && el('stage').clientWidth < 1000) {
+  if (open && el('workspace').clientWidth < 1000) {
     toggleManage(false)
     if (map.point()) unpin()
   }
@@ -259,7 +254,7 @@ export function unpin() {
 }
 export function toggleManage(open: boolean) {
   if (open) {
-    if (el('stage').clientWidth < 1000) panel(false)
+    if (el('workspace').clientWidth < 1000) panel(false)
     if (map.point()) unpin()
   }
   ui.management = open
@@ -326,7 +321,7 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
       },
       onPick() {
         toggleManage(false)
-        if (el('stage').clientWidth < 1000) panel(false)
+        if (el('workspace').clientWidth < 1000) panel(false)
         save()
         queryPoint()
       },
@@ -346,13 +341,14 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
       else panel(false)
     },
   )
-  let wide = el('stage').clientWidth >= 1000
+  let wide = el('workspace').clientWidth >= 1000
   const sizes = new ResizeObserver(([entry]) => {
     const next = entry.contentRect.width >= 1000
-    if (wide && !next) panel(false)
+    if (wide && !next && (ui.management || map.point())) panel(false)
+    else draw()
     wide = next
   })
-  sizes.observe(el('stage'))
+  sizes.observe(el('workspace'))
   signal.addEventListener('abort', () => sizes.disconnect(), { once: true })
   function suspend() {
     metadataRequest?.abort()
@@ -391,7 +387,7 @@ export function selectDataset(ds: Dataset) {
   if (catalog.dataset !== ds.dataset_id || !catalog.ready) void choose(ds)
 }
 
-export function redrawTheme() {
+export function redrawOverlays() {
   map?.draw()
 }
 
@@ -441,12 +437,11 @@ export async function init(signal: AbortSignal, overlay: MapOverlay) {
   ui = useControls()
   point = usePoint()
   ui.dockClosed = prefs.dockClosed === true
-  ui.depthClosed = prefs.depthClosed === true
   await Promise.all([loadAtlas(), loadPalettes()])
 
   if (signal.aborted) return
   bind(signal, overlay)
-  if (el('stage').clientWidth <= 760 || innerHeight < 580) panel(false)
+  if (el('workspace').clientWidth <= 760 || innerHeight < 580) panel(false)
   void loadPlaces()
     .then(() => {
       if (!signal.aborted) draw()

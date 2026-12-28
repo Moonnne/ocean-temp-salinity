@@ -4,6 +4,9 @@
   --edge-bottom: max(21px, env(safe-area-inset-bottom));
   --bar: calc(var(--edge-top) + 46px);
   --dock-height: 86px;
+  --dock-edge: max(var(--gutter), (100cqw - 1660px) / 2);
+  --depth-space: 110px;
+  --depth-width: 98px;
   --dock: calc(var(--dock-height) + var(--edge-bottom));
 }
 .dockClosed .workbench {
@@ -88,9 +91,6 @@
     inset 0 0 0 1px var(--accent),
     var(--shadow);
 }
-#toolbar .actions #assistantToggle {
-  color: var(--accent);
-}
 #toolbar .actions :is(#manage span, #presentLabel) {
   display: none;
 }
@@ -114,16 +114,16 @@
   max-height: calc(100dvh - var(--bar) - var(--dock) - 40px);
 }
 #dock {
-  inset: auto var(--gutter) var(--edge-bottom);
+  inset: auto calc(var(--dock-edge) + var(--depth-space)) var(--edge-bottom) var(--dock-edge);
   border: var(--stroke);
   border-radius: calc(var(--panel) + 8px);
   margin: auto;
-  max-width: 1550px;
   padding: 0 22px;
   gap: 30px;
 }
 #dockToggle,
 #dockToggle:hover {
+  left: calc(50% - var(--depth-space) / 2);
   width: 48px;
   height: 28px;
   bottom: calc(var(--dock) + 6px);
@@ -148,7 +148,8 @@
   padding-inline: 11px;
 }
 #dock #sources {
-  padding-left: 12px;
+  padding-left: 0;
+  border: 0;
 }
 #dock #transport {
   gap: 6px;
@@ -182,18 +183,13 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   border-radius: 50%;
   border: 0;
 }
-#rail {
-  width: 74px;
-}
-#rail .depthShell {
-  box-shadow: none;
-}
 #scaleBar {
-  bottom: calc(var(--dock) + 18px);
+  bottom: calc(var(--dock) + 21px);
+  left: calc(var(--gutter) + 60px);
 }
 @container mapspace (min-width:1000px) and (min-height:740px) {
   #layers #options {
-    max-height: calc(100dvh - var(--bar) - var(--dock) - 194px);
+    max-height: calc(100dvh - var(--bar) - var(--dock) - 158px);
   }
 }
 @container mapspace (max-height:739px) {
@@ -201,73 +197,85 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
     display: none;
   }
 }
-@container mapspace (max-width:1150px) {
+@container mapspace (min-width:761px) and (max-width:1359px) {
   #dock {
-    gap: 24px;
-    padding-inline: 16px;
-  }
-  #dock #sources {
-    padding: 0;
-    border: none;
-  }
-  #dock #provider button {
-    padding-inline: 8px;
-  }
-}
-@container mapspace (max-width:980px) {
-  .workbench {
-    --gutter: max(10px, env(safe-area-inset-left), env(safe-area-inset-right));
-    --dock-height: 128px;
-  }
-  #dock {
-    gap: 0 12px;
-    grid-template-rows: 58px 64px;
+    gap: clamp(22px, 2.2cqw, 30px);
     padding-inline: 14px;
-  }
-  #dock .timeline {
-    height: 62px;
-    margin-inline: 17px;
   }
   #dock #timeInfo {
     min-width: 0;
     padding-left: 10px;
     margin-left: 0;
   }
-  #dock #sources {
-    justify-self: end;
+  #dock #provider button {
+    padding-inline: 8px;
+    gap: 4px;
+    font-size: 13px;
   }
-  #dock #marks span,
-  #dock #baseMark {
+}
+@container mapspace (min-width:761px) and (max-width:1050px) {
+  .workbench {
+    --depth-space: 88px;
+    --depth-width: 80px;
+  }
+  #dock {
+    padding-inline: 10px;
+  }
+  #dock #transport {
+    gap: 3px;
+  }
+  #dock #dateText {
+    font-size: 16px;
+  }
+  #dock .timeCaption {
+    font-size: 11px;
+    gap: 4px;
+  }
+  #dock #provider button {
+    padding-inline: 6px;
     font-size: 12px;
   }
   #dock #baseMark {
-    top: -29px;
+    font-size: 12px;
+  }
+}
+@container mapspace (min-width:761px) and (max-width:900px) {
+  #dock #provider button:before,
+  #dock #provider b {
+    display: none;
+  }
+  #dock #transport > button:not(#play, #speed) {
+    width: 26px;
+    padding: 0;
+  }
+  #dock #play {
+    width: 34px;
+    height: 34px;
+  }
+  #dock #speed {
+    width: 40px;
+  }
+}
+@container mapspace (max-width:980px) {
+  .workbench {
+    --gutter: max(10px, env(safe-area-inset-left), env(safe-area-inset-right));
   }
 }
 @container mapspace (max-width:760px) {
   .workbench {
     --dock-height: 156px;
+    --depth-space: 0px;
     --edge-top: max(10px, env(safe-area-inset-top));
   }
   #dock {
-    grid-template-rows: 52px 56px 42px;
+    height: calc(var(--dock-height) - 48px);
+    bottom: calc(var(--edge-bottom) + 48px);
+    display: grid;
+    grid-template-rows: 56px 48px;
     grid-template-columns: minmax(0, 1fr);
     padding: 2px 8px;
     gap: 0;
     border-radius: var(--panel);
-  }
-  #dock:has(#sources[hidden]) {
-    grid-template-rows: 52px 56px;
-  }
-  .workbench:has(#sources[hidden]) {
-    --dock-height: 116px;
-  }
-  #dock #sources {
-    justify-self: center;
-  }
-  #dock #provider button {
-    height: 30px;
-    padding-inline: 14px;
   }
   #dock #transport {
     width: 100%;
@@ -291,9 +299,12 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
     gap: 4px;
   }
   #dock .timeline {
+    grid-area: 1/1;
     height: 56px;
+    margin-inline: 17px;
   }
   #dock #baseMark {
+    font-size: 12px;
     top: -26px;
   }
   #dock #marks span {
@@ -314,11 +325,16 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   #toolbar {
     gap: 4px;
   }
-  #rail {
-    width: 68px;
-  }
   #layers #options {
     width: min(320px, calc(100cqw - var(--gutter) * 2));
+  }
+  .workbench:has(#options:not([hidden]), #point:not([hidden]), #management:not([hidden])) #dockToggle {
+    visibility: hidden;
+  }
+  #layers #options,
+  #management,
+  #point {
+    max-height: calc(100dvh - var(--bar) - var(--dock) - 24px);
   }
 }
 @container mapspace (max-width:370px) {
@@ -329,6 +345,13 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   #dock #transport > button:not(#play, #speed) {
     padding: 0;
     width: 24px;
+    flex: none;
+  }
+  #dock #transport {
+    gap: 1px;
+  }
+  #dock #timeInfo {
+    margin-left: 3px;
   }
   #dock #dateText {
     font-size: 14px;
@@ -359,15 +382,6 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   }
 }
 @container mapspace (max-height:520px) {
-  #rail #depthTrack {
-    height: 54px;
-  }
-  #rail {
-    bottom: calc(var(--dock) + 8px);
-  }
-  #dockToggle {
-    left: 56%;
-  }
   #layers #options,
   #point,
   #management {
@@ -389,20 +403,22 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   }
 }
 
-@container mapspace (max-height:520px) and (min-width:560px) and (max-width:980px) {
-  .workbench,
-  .workbench:has(#sources[hidden]) {
+@container mapspace (max-height:520px) and (min-width:560px) and (max-width:760px) {
+  .workbench {
     --dock-height: 108px;
+    --depth-space: 86px;
+    --depth-width: 78px;
   }
-  #dock,
-  #dock:has(#sources[hidden]) {
+  #dock {
+    height: var(--dock-height);
+    bottom: var(--edge-bottom);
     grid-template-columns: auto 1fr;
-    grid-template-rows: 48px 54px;
+    grid-template-rows: 54px 48px;
     padding: 2px 14px;
     gap: 0 10px;
   }
   #dock .timeline {
-    grid-area: 2/1/3/3;
+    grid-area: 1/1/2/3;
     height: 54px;
     margin-inline: 20px;
   }
@@ -434,6 +450,7 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
     width: 34px;
   }
   #dock #baseMark {
+    font-size: 12px;
     top: -26px;
   }
 }
@@ -459,21 +476,6 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   #layers #options {
     max-height: calc(100dvh - var(--bar) - 20px);
   }
-  #rail {
-    bottom: calc(var(--dock) + 6px);
-  }
-  #rail #depthTrack {
-    height: 42px;
-  }
-  #rail #depthPanel {
-    padding-bottom: 12px;
-  }
-  #rail #depthPanel label {
-    height: 18px;
-  }
-  #rail #depthTrack span {
-    font-size: 11px;
-  }
   .zoom button {
     height: 31px;
   }
@@ -489,5 +491,296 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+  }
+}
+
+#rail {
+  bottom: var(--edge-bottom);
+  right: var(--dock-edge);
+  width: var(--depth-width);
+  height: var(--dock-height);
+  border-radius: calc(var(--panel) + 8px);
+  color: var(--text-1);
+  background: var(--chrome);
+}
+#depthToggle {
+  width: 100%;
+  height: 100%;
+  padding: 0 6px;
+  border-radius: inherit;
+  flex-direction: column;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  gap: 6px;
+}
+#depthToggle i:first-child {
+  color: var(--accent);
+}
+#depthToggle i:first-child svg {
+  width: 21px;
+  height: 21px;
+}
+#depthToggle i:last-child {
+  display: none;
+}
+#depthToggle:hover,
+#depthToggle[data-state='open'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+#depthToggle[data-state='open'] {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+#depthPanel {
+  z-index: 22;
+  width: 148px;
+  max-height: min(340px, var(--reka-popover-content-available-height));
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 6px;
+  box-shadow: var(--shadow);
+  background: var(--surface);
+  border: var(--stroke);
+  border-radius: var(--panel);
+}
+#depthTrack {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  cursor: ns-resize;
+  outline: none;
+}
+#depthPanel:has(:focus-visible) {
+  border-color: var(--accent);
+}
+#depthTrack:before {
+  content: '';
+  position: absolute;
+  top: 22px;
+  bottom: 22px;
+  left: 20px;
+  width: 2px;
+  background: var(--line);
+}
+#depthTrack span {
+  position: relative;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  padding-left: 42px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+  border-radius: calc(var(--panel) - 5px);
+}
+#depthTrack span:before {
+  content: '';
+  position: absolute;
+  left: 21px;
+  transform: translateX(-50%);
+  width: 6px;
+  height: 6px;
+  background: var(--text-2);
+  border-radius: 50%;
+}
+#depthTrack span:hover {
+  color: var(--text-1);
+  background: var(--muted-surface);
+}
+#depthTrack .currentDepth {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+#depthTrack .currentDepth:before {
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+@media (pointer: coarse) {
+  #depthTrack:has(:nth-child(5)) {
+    touch-action: pan-y;
+  }
+}
+.dockClosed #rail {
+  height: 42px;
+  width: 108px;
+  border-radius: var(--pill);
+}
+.dockClosed #depthToggle {
+  flex-direction: row;
+  font-size: 12px;
+  gap: 4px;
+}
+.dockClosed #depthToggle i:first-child svg {
+  width: 16px;
+  height: 16px;
+}
+.dockClosed #dockToggle {
+  left: 50%;
+}
+.noData #rail {
+  display: none;
+}
+.workbench:has(#rail[hidden]) {
+  --depth-space: 0px;
+}
+#dock #marks span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#marks em {
+  display: block;
+  font-style: normal;
+  line-height: 14px;
+}
+#dock #marks.tilted span {
+  top: 14px;
+}
+#dock #marks.tilted span:before {
+  top: -28px;
+}
+#marks.tilted em {
+  transform: rotate(-45deg);
+}
+#dock #marks.compact.tilted span {
+  top: 9px;
+  font-size: 11px;
+}
+#dock #marks.compact.tilted span:before {
+  top: -23px;
+}
+#marks.compact.tilted em {
+  transform: rotate(-60deg);
+}
+@container mapspace (max-width:760px) {
+  #dock .timeline:has(.tilted:not(.compact)) #track {
+    top: 43%;
+  }
+  #dock .timeline:has(.tilted:not(.compact)) #baseMark {
+    top: -23px;
+  }
+  #dock #marks.tilted:not(.compact) span {
+    top: 12px;
+    font-size: 11px;
+  }
+  #dock #marks.tilted:not(.compact) span:before {
+    top: -26px;
+  }
+}
+#dock #marks.stagger span {
+  font-size: 11px;
+  top: 6px;
+}
+#dock #marks.stagger span:before {
+  top: -20px;
+}
+#dock #marks.stagger span:nth-child(even) {
+  top: 18px;
+}
+#dock #marks.stagger span:nth-child(even):before {
+  top: -32px;
+}
+@container mapspace ((max-width:760px) and (min-height:521px)) or (max-width:559px) {
+  #rail {
+    height: 42px;
+    width: 105px;
+    border-radius: var(--pill);
+  }
+  #depthToggle {
+    flex-direction: row;
+    font-size: 12px;
+    gap: 4px;
+  }
+  #depthToggle i:first-child svg {
+    width: 16px;
+    height: 16px;
+  }
+  #dock #sources {
+    position: absolute;
+    top: calc(100% + 7px);
+    left: 0;
+    right: 112px;
+    height: 42px;
+    border-radius: var(--pill);
+    background: var(--chrome);
+    box-shadow: var(--shadow);
+    border: var(--stroke);
+    justify-self: stretch;
+    justify-content: center;
+  }
+  #dock #provider {
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: inherit;
+  }
+  #dock #provider button {
+    border-radius: var(--pill);
+    height: 34px;
+  }
+  #dock #transport {
+    justify-self: center;
+  }
+  .dockClosed #dock {
+    transform: translateY(calc(100% + var(--edge-bottom) + 48px));
+  }
+}
+@container mapspace (max-height:520px) and (min-width:560px) and (max-width:760px) {
+  #depthToggle {
+    font-size: 12px;
+  }
+  #rail {
+    border-radius: var(--panel);
+  }
+  #dock #transport {
+    justify-self: start;
+  }
+}
+@container mapspace (max-width:390px) or ((max-height:520px) and (max-width:660px)) {
+  #dock #provider button {
+    padding-inline: 4px;
+    font-size: 12px;
+    gap: 3px;
+  }
+  #dock #provider button:before,
+  #dock #provider b {
+    display: none;
+  }
+}
+@container mapspace (max-height:520px) and (min-width:560px) and (max-width:660px) {
+  #dock {
+    padding-inline: 6px;
+    column-gap: 4px;
+  }
+  #dock #transport {
+    gap: 1px;
+  }
+  #dock #dateText {
+    font-size: 14px;
+  }
+  #dock #timeInfo {
+    padding: 0;
+    margin: 0;
+  }
+  #dock #transport > button:not(#play, #speed) {
+    width: 26px;
+    padding: 0;
+  }
+  #dock #clock {
+    font-size: 10px;
+  }
+  #dock #speed {
+    width: 38px;
+    font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #depthPanel {
+    animation: choice-in 140ms ease-out;
   }
 }

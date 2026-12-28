@@ -429,6 +429,7 @@ export function renderer(
       settings.lines,
       settings.names,
       settings.right,
+      settings.sidebarInset,
       settings.left,
       settings.bottom,
       document.documentElement.className,

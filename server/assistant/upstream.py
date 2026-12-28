@@ -2,6 +2,9 @@
 
 import json
 import logging
+from email.utils import parsedate_to_datetime
+from math import ceil
+from time import time
 from threading import Lock
 
 import httpx
@@ -15,6 +18,28 @@ INVALID_RESPONSE = "Assistant service returned an unexpected response."
 
 class UpstreamError(Exception):
     """Only fixed, client-safe messages may cross the API boundary."""
+
+
+class RetryableError(UpstreamError):
+    """Only failures before any response fragment are eligible for replay."""
+
+    def __init__(self, message, retry_after=0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _retry_after(header):
+    if not header:
+        return 0
+    try:
+        if header.strip().isdecimal():
+            return int(header)
+        stamp = parsedate_to_datetime(header)
+        if stamp.tzinfo is not None:
+            return max(0, ceil(stamp.timestamp() - time()))
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return 0
 
 
 def _parse(raw):
@@ -92,33 +117,35 @@ def _request(settings, key, messages, use_tools, *, stream):
                "Accept": "text/event-stream" if stream else "application/json"}
     url = settings.base_url.rstrip("/") + "/chat/completions"
     started = False
-    for attempt in range(2):
+    try:
+        client = _client()
+        request = client.build_request("POST", url, json=payload, headers=headers,
+                                       timeout=settings.timeout_seconds)
+        # Reuse connections without sharing upstream cookies between conversations.
+        request.headers.pop("cookie", None)
+        response = client.send(request, stream=True)
         try:
-            client = _client()
-            request = client.build_request("POST", url, json=payload, headers=headers,
-                                           timeout=settings.timeout_seconds)
-            # Reuse connections without sharing upstream cookies between conversations.
-            request.headers.pop("cookie", None)
-            response = client.send(request, stream=True)
-            try:
-                if not response.is_success:
-                    log.warning("Assistant upstream rejected request (HTTP %s)", response.status_code)
-                    raise UpstreamError("Assistant service rejected the request.")
-                if stream:
-                    for chunk in _events(response):
-                        started = True
-                        yield chunk
-                else:
-                    yield _parse(b"".join(_bounded(response)))
-                return
-            finally:
-                response.close()
-        except httpx.TransportError as exc:
-            if started or attempt:
-                raise UpstreamError("Assistant service is unavailable.") from None
-            log.warning("Retrying assistant request after %s", type(exc).__name__)
-        except (ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL):
-            raise UpstreamError(INVALID_RESPONSE) from None
+            if not response.is_success:
+                log.warning("Assistant upstream rejected request (HTTP %s)", response.status_code)
+                if response.status_code in (408, 429, 500, 502, 503, 504):
+                    raise RetryableError("Assistant service is unavailable.",
+                                         _retry_after(response.headers.get("Retry-After")))
+                raise UpstreamError("Assistant service rejected the request.")
+            if stream:
+                for chunk in _events(response):
+                    started = True
+                    yield chunk
+            else:
+                yield _parse(b"".join(_bounded(response)))
+            return
+        finally:
+            response.close()
+    except httpx.TransportError as exc:
+        failure = UpstreamError if started else RetryableError
+        log.warning("Assistant transport failed (%s)", type(exc).__name__)
+        raise failure("Assistant service is unavailable.") from None
+    except (ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL):
+        raise UpstreamError(INVALID_RESPONSE) from None
 
 
 def complete(settings, key, messages, use_tools=True):

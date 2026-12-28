@@ -1,10 +1,12 @@
 """对话入口：校验请求参数，调用助手服务并映射上游故障。"""
 
+from asyncio import sleep
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.sse import EventSourceResponse
+from starlette.concurrency import iterate_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.api.dependencies import AppSettings
@@ -63,7 +65,7 @@ def _prepare_stream(body: StreamRequest, settings: AppSettings):
     history = [item.model_dump() for item in body.history]
     try:
         return session_id, assistant.stream(settings.assistant, body.message, history, session_id,
-                                            resume=body.resume)
+                                            resume=body.resume, defer_wait=True)
     except assistant.NotConfigured as exc:
         raise HTTPException(503, str(exc)) from None
 
@@ -74,9 +76,12 @@ def _prepare_stream(body: StreamRequest, settings: AppSettings):
     **{status: {"content": {"application/json": {"schema": ApiResponse[None].model_json_schema()}}}
        for status in (422, 503)},
 })
-def chat_stream(prepared=Depends(_prepare_stream)):
+async def chat_stream(prepared=Depends(_prepare_stream)):
     session_id, events = prepared
-    for event in events:
+    async for event in iterate_in_threadpool(events):
         if event["type"] == "done":
             event = {**event, "session_id": session_id}
         yield event
+        if event["type"] == "retry":
+            # Disconnects cancel the wait without tying up an HTTP worker.
+            await sleep(event["delay_seconds"])

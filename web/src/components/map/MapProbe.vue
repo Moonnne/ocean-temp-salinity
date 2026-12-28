@@ -30,7 +30,11 @@ watchPostEffect(() => {
   if (!pos || !el) return
   const { right, bottom } = hover.value!
   const [x, y] = pos
-  el.style.left = Math.max(6, x + el.offsetWidth + 30 > right ? x - el.offsetWidth - 18 : x + 18) + 'px'
+  el.style.left =
+    Math.max(
+      6,
+      Math.min(right - el.offsetWidth, x + el.offsetWidth + 30 > right ? x - el.offsetWidth - 18 : x + 18),
+    ) + 'px'
   el.style.top = Math.max(54, y + el.offsetHeight + 24 > bottom ? y - el.offsetHeight - 16 : y + 16) + 'px'
 })
 </script>

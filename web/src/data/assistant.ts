@@ -11,6 +11,8 @@ export type ToolStep = {
 }
 export type Entry = { role: 'user' | 'assistant'; text: string; blocked?: boolean; tools?: ToolStep[] }
 type Answer = { text: string; blocked: boolean; session: string; tools: ToolStep[] }
+export type RetryInfo = { attempt: number; max_retries: number; delay_seconds: number }
+type RetryUpdate = (retry?: RetryInfo) => void
 type Progress = (step: ToolStep) => void
 class MissingHistory extends Error {}
 
@@ -31,18 +33,37 @@ export async function readAnswer(
   stream: ReadableStream<Uint8Array<ArrayBuffer>>,
   update: (text: string) => void,
   progress: Progress = () => {},
+  retry?: RetryUpdate,
 ): Promise<Answer> {
   const reader = stream
     .pipeThrough(new TextDecoderStream())
     .pipeThrough(new EventSourceParserStream({ maxBufferSize: 2 * 1024 * 1024 }))
     .getReader()
   let text = ''
+  let waiting = false
   const steps = new Map<string, ToolStep>()
   try {
     for (;;) {
       const { value, done } = await reader.read()
       if (done) throw Error('助手响应中断，请重试')
       const event = JSON.parse(value.data)
+      if (event.type === 'retry') {
+        const { attempt, max_retries, delay_seconds } = event
+        if (
+          ![attempt, max_retries, delay_seconds].every(Number.isSafeInteger) ||
+          attempt < 1 ||
+          attempt > max_retries ||
+          delay_seconds < 1
+        )
+          throw Error('助手响应格式错误')
+        waiting = true
+        retry?.({ attempt, max_retries, delay_seconds })
+        continue
+      }
+      if (waiting) {
+        retry?.()
+        waiting = false
+      }
       if (event.type === 'error') throw Error(event.message || '上游服务异常')
       if (event.type === 'history_required') throw new MissingHistory()
       if (event.type === 'tool_start' || event.type === 'tool_end') {
@@ -76,6 +97,7 @@ export async function ask(
   signal: AbortSignal,
   update: (text: string) => void,
   progress: Progress,
+  retry?: RetryUpdate,
 ) {
   async function request(restore: boolean) {
     const response = await send('/assistant/chat/stream', {
@@ -91,7 +113,7 @@ export async function ask(
     })
     if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream'))
       throw Error('助手响应格式错误')
-    return readAnswer(response.body, update, progress)
+    return readAnswer(response.body, update, progress, retry)
   }
   try {
     return await request(false)

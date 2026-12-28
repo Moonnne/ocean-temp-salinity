@@ -5,7 +5,8 @@
   padding: 22px;
   max-height: calc(100dvh - var(--dock) - 82px);
   overflow: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
   background: linear-gradient(155deg, var(--heading-panel), var(--chrome));
   border-color: rgba(148, 163, 184, 0.28);
   z-index: 3;
@@ -13,6 +14,10 @@
   --half: 8px;
   --card: 9px;
   --plot-height: 292px;
+}
+
+#point::-webkit-scrollbar {
+  display: none;
 }
 
 #point h2,
@@ -28,8 +33,7 @@
 .pointHeader,
 .sectionTitle,
 .baseline,
-#keys button,
-#errors summary {
+#keys button {
   display: flex;
   align-items: center;
 }
@@ -45,8 +49,7 @@
   font-size: var(--md);
 }
 .baseline,
-.sectionTitle,
-#errors summary {
+.sectionTitle {
   justify-content: space-between;
 }
 .baseline {
@@ -180,56 +183,141 @@
   margin-right: 6px;
   font-variant-numeric: tabular-nums;
 }
-#point summary {
-  padding: 6px 0;
+
+#point .series-details {
+  margin-top: 8px;
+  border: var(--stroke);
+  border-radius: var(--control);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+#point .series-details summary {
   cursor: pointer;
   display: flex;
+  gap: 8px;
   align-items: center;
-  justify-content: space-between;
+  padding: 10px;
+  min-height: 40px;
+  font-weight: 550;
+  font-size: 13px;
+  border-radius: inherit;
 }
 #point summary::-webkit-details-marker {
   display: none;
 }
-#point details[open] i {
-  transform: rotate(180deg);
-}
-#daily {
-  margin-top: 6px;
-}
-#daily summary {
-  color: var(--text-2);
-}
-#point table {
-  border-collapse: collapse;
-  width: 100%;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-#point td,
-#point th {
-  padding: 4px;
-  border-top: var(--stroke);
-}
-#point th {
-  font-weight: 500;
-  color: var(--text-2);
-  background: var(--field-bg);
-}
-#point tr > :first-child {
-  text-align: left;
-}
-#point .baseDay {
+#point .series-details summary i:first-child {
   color: var(--accent);
 }
-#errors td span {
-  color: var(--warn);
-  padding: 1px 6px;
-  background: #ffb54714;
-  border-radius: 4px;
+#point .series-details summary small {
+  margin-left: auto;
+  color: var(--text-2);
+  font-weight: 400;
+  font-size: 11px;
 }
-.scrollTable {
-  overflow: auto;
+#point .series-details summary:hover,
+#point .series-details[open] summary {
+  background: var(--accent-soft);
+}
+#point details[open] summary i:last-child {
+  transform: rotate(180deg);
+}
+.reading-list {
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  margin: 0;
+  list-style: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.reading-list li {
+  background: color-mix(in srgb, var(--text-1) 5%, transparent);
+  border-radius: max(6px, calc(var(--control) - 3px));
+  padding: 10px;
+  min-width: 0;
+}
+.reading-list .base-reading {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+.reading-list header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.reading-list header :is(small, strong) {
+  color: var(--accent);
+}
+.reading-list header .lag {
+  color: var(--warn);
+}
+.reading-list dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+.reading-list dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.reading-list dt {
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#daily dt:before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: 2px;
+  background: var(--curve);
+}
+.reading-list dd {
+  margin: 0 0 0 auto;
+  font-weight: 600;
+}
+.reading-list .deviation {
+  background: var(--line);
+  height: 4px;
+  border-radius: 8px;
+  position: relative;
+  margin: 12px 0;
+}
+.deviation:before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  height: 10px;
+  width: 1px;
+  background: var(--text-2);
+}
+.deviation span {
+  position: absolute;
+  left: 50%;
+  height: 100%;
+  border-radius: 8px;
+  background: var(--accent);
+}
+.deviation span.negative {
+  right: 50%;
+  left: auto;
+  background: var(--model);
+}
+.reading-list header strong.negative {
+  color: var(--model);
+}
+.reading-list .unavailable,
+.reading-list header strong.unavailable {
+  color: var(--text-3);
 }
 @media (max-height: 850px) {
   #point {

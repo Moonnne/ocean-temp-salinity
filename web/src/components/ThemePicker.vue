@@ -4,24 +4,26 @@ import { useLocalStorage, usePreferredDark } from '@vueuse/core'
 import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
 import AppIcon from './common/AppIcon.vue'
 import { defaults, normalize, colors, type Mode } from '../ui/appearance'
-import { redrawTheme } from '../app'
+import { redrawOverlays } from '../app'
 const ThemeEditor = defineAsyncComponent(() => import('./ThemeEditor.vue'))
 const open = ref(false),
   error = ref(''),
   busy = ref(false)
 const saved = useLocalStorage('ots-appearance-v1', { ...defaults })
 const mode = useLocalStorage<Mode>('ots-theme', 'dark')
-const draft = ref(normalize(saved.value)),
-  previewMode = ref(mode.value)
-const active = computed(() => normalize(open.value ? draft.value : saved.value))
+const draft = ref(normalize(saved.value))
+watch(
+  draft,
+  (value) => {
+    saved.value = normalize(value, normalize(saved.value))
+  },
+  { deep: true },
+)
+const active = computed(() => normalize(saved.value))
 const dark = usePreferredDark()
-const light = computed(() => {
-  const setting = open.value ? previewMode.value : mode.value
-  return setting === 'light' || (setting === 'auto' && !dark.value)
-})
+const light = computed(() => mode.value === 'light' || (mode.value === 'auto' && !dark.value))
 const palette = computed(() => colors(active.value, light.value))
 const original = shallowRef<Blob>()
-const pending = shallowRef<Blob | null>()
 let generation = 0
 watch(
   () => saved.value.image,
@@ -41,16 +43,9 @@ watch(
   },
   { immediate: true },
 )
-const image = computed(() =>
-  active.value.image
-    ? open.value && pending.value !== undefined
-      ? pending.value
-      : original.value
-    : undefined,
-)
 const root = document.documentElement
 watch(
-  image,
+  original,
   (blob, _, cleanup) => {
     const url = blob ? URL.createObjectURL(blob) : ''
     root.style.setProperty('--panel-image', url ? 'url("' + url + '")' : 'none')
@@ -67,7 +62,7 @@ watch(
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute('content', isLight ? '#edf3fa' : '#080c14')
-    redrawTheme()
+    redrawOverlays()
   },
   { immediate: true },
 )
@@ -90,31 +85,34 @@ onScopeDispose(() => {
 })
 function change(show: boolean) {
   if (busy.value) return
-  if (show) {
-    draft.value = normalize(saved.value)
-    previewMode.value = mode.value
-    error.value = ''
-  }
-  pending.value = undefined
+  draft.value = normalize(saved.value)
   open.value = show
 }
-function replace(blob: Blob | null) {
-  pending.value = blob
-  draft.value.image = !!blob
+function reset() {
+  error.value = ''
+  if (draft.value.image) void replace(null)
+  draft.value = { ...defaults, image: draft.value.image }
+  mode.value = 'dark'
 }
-async function apply() {
+async function replace(file: File | null) {
   if (busy.value) return
   busy.value = true
+  error.value = ''
   try {
-    if (pending.value !== undefined) {
-      await (await import('../data/wallpaper')).saveImage(pending.value)
-      generation++
-      original.value = pending.value ?? undefined
+    const { importImage, saveImage } = await import('../data/wallpaper')
+    let blob: Blob | null = null
+    if (file) {
+      try {
+        blob = await importImage(file)
+      } catch (e) {
+        error.value = e instanceof Error && !(e instanceof DOMException) ? e.message : '图片加载失败'
+        return
+      }
     }
-    saved.value = normalize(draft.value)
-    mode.value = previewMode.value
-    open.value = false
-    pending.value = undefined
+    await saveImage(blob)
+    generation++
+    original.value = blob ?? undefined
+    draft.value.image = !!blob
   } catch {
     error.value = '无法保存背景，请检查浏览器可用空间'
   } finally {
@@ -138,14 +136,14 @@ async function apply() {
       >
         <ThemeEditor
           v-model="draft"
-          v-model:mode="previewMode"
+          v-model:mode="mode"
           :light="light"
           :adjusted="palette.adjusted"
           :busy="busy"
           :error="error"
           @image="replace"
-          @cancel="change(false)"
-          @apply="apply"
+          @reset="reset"
+          @close="change(false)"
         />
       </PopoverContent>
     </PopoverPortal>

@@ -21,38 +21,14 @@ SIZE = 5
 PAD = 0.025
 
 
-def labels():
-    rows = []
-    for category, name in enumerate(("10m_geography_marine_polys", "110m_admin_0_countries", "10m_populated_places")):
-        features = json.loads((RAW / f"ne_{name}.geojson").read_bytes())["features"]
-        for f in features:
-            p = {k.lower(): v for k, v in f["properties"].items()}
-            en = p.get("name_en") or p["name"]
-            zh = p.get("name_zh") or en
-            priority = 0
-            if category == 0:
-                shape = geo.from_geojson(json.dumps(f["geometry"]))
-                part = max(geo.get_parts(shape), key=lambda s: s.area)
-                point = part.representative_point()
-                x, y = point.x, point.y
-                zoom = p["min_label"] or 3
-            elif category == 1:
-                x, y = p["label_x"], p["label_y"]
-                zoom = p["min_label"] or 3
-            else:
-                x, y = f["geometry"]["coordinates"][:2]
-                # Density restrictions apply exclusively to cities.
-                population = p["pop_max"] or 0
-                if p["featurecla"] != "Admin-0 capital" and population < 2_000_000:
-                    continue
-                zoom = 5 if population >= 5_000_000 else 6 if population >= 1_000_000 else 7
-                priority = -population
-            if -180 <= x <= 180 and -90 <= y <= 90:
-                rows.append([round(x, 4), round(y, 4), zoom, category, zh, en if zh != en else "", priority])
-    rows.sort(key=lambda row: (row[3], row[2], row[6]))
-    (WEB / "src/map/places.json").write_bytes(json.dumps([r[:6] for r in rows]) + b"\n")
-    source = WEB / "node_modules/world-atlas/countries-10m.json"
-    (OUT / "countries-10m.json.gz").write_bytes(gzip.compress(source.read_bytes(), 6, mtime=0))
+def land_atlas():
+    """Publish only coastlines. The local bilingual gazetteer is maintained separately."""
+    source = WEB / "node_modules/world-atlas/land-10m.json"
+    data = source.read_bytes()
+    if set(json.loads(data)["objects"]) != {"land"}:
+        raise ValueError("Expected land-only topology")
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "land-10m.json.gz").write_bytes(gzip.compress(data, 6, mtime=0))
 
 
 def open_shapes():
@@ -182,5 +158,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--osm-only", action="store_true")
     if not parser.parse_args().osm_only:
-        labels()
+        land_atlas()
     compile_osm()

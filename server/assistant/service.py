@@ -1,7 +1,7 @@
 """对话编排：调用 OpenAI 兼容接口，执行只读工具并返回最终回答。"""
 
 import json
-from time import perf_counter
+from time import perf_counter, sleep
 
 from server.assistant import memory, prompts, scope, tools, upstream
 from server.assistant.upstream import INVALID_RESPONSE, UpstreamError
@@ -183,14 +183,29 @@ def _run(settings, key, messages, session_id, streaming, restored, token):
     """Both endpoints share the same budgets, tool execution and memory commit."""
     user = messages[-1]
     trace, usage = [], None
+    retries = 0
+
+    def request(context, use_tools):
+        nonlocal retries, usage
+        while True:
+            try:
+                if streaming:
+                    return (yield from _relay(settings, key, context, use_tools))
+                body = upstream.complete(settings, key, context, use_tools=use_tools)
+                usage = body.get("usage") or usage
+                return _message(body)
+            except upstream.RetryableError as exc:
+                # Never shorten a provider cooldown or wait indefinitely on an invalid response.
+                if retries >= settings.max_retries or exc.retry_after > 120:
+                    raise UpstreamError("模型暂时不可用，请稍后再试。") from None
+                retries += 1
+                delay = max(2 ** retries, exc.retry_after)
+                yield dict(type="retry", attempt=retries, max_retries=settings.max_retries,
+                           delay_seconds=delay)
+
     for index in range(settings.max_rounds + 1):
         use_tools = index < settings.max_rounds and len(trace) < MAX_CALLS
-        if streaming:
-            reply = yield from _relay(settings, key, messages, use_tools)
-        else:
-            body = upstream.complete(settings, key, messages, use_tools=use_tools)
-            reply = _message(body)
-            usage = body.get("usage") or usage
+        reply = yield from request(messages, use_tools)
         if not reply.get("tool_calls"):
             break
         if not use_tools:
@@ -201,9 +216,8 @@ def _run(settings, key, messages, session_id, streaming, restored, token):
     if MARKUP in text and not streaming:
         retry = [*messages, {"role": "assistant", "content": text},
                  {"role": "user", "content": prompts.load().retry}]
-        body = upstream.complete(settings, key, retry, use_tools=False)
-        usage = body.get("usage") or usage
-        text = (_message(body).get("content") or "").strip()
+        corrected = yield from request(retry, False)
+        text = (corrected.get("content") or "").strip()
     if not text or MARKUP in text:
         text = FALLBACK
         yield {"type": "replace", "text": text}
@@ -216,21 +230,26 @@ def _run(settings, key, messages, session_id, streaming, restored, token):
     yield result
 
 
-def _stream(events):
+def _stream(events, defer_wait):
     try:
-        yield from events
+        for event in events:
+            yield event
+            if event["type"] == "retry" and not defer_wait:
+                sleep(event["delay_seconds"])
     except UpstreamError as exc:
         yield {"type": "error", "message": str(exc)}
 
 
-def stream(settings, message, history=(), session_id=None, *, resume=False):
-    """Validate before starting SSE. Later transport failures are terminal events."""
-    return _stream(_turn(settings, message, history, session_id, streaming=True, resume=resume))
+def stream(settings, message, history=(), session_id=None, *, resume=False, defer_wait=False):
+    """The HTTP event consumer defers retry waits to the cancellable async response."""
+    return _stream(_turn(settings, message, history, session_id, streaming=True, resume=resume), defer_wait)
 
 
 def chat(settings, message, history=(), session_id=None):
     for event in _turn(settings, message, history, session_id, streaming=False):
-        if event["type"] == "done":
+        if event["type"] == "retry":
+            sleep(event["delay_seconds"])
+        elif event["type"] == "done":
             event.pop("type")
             event.setdefault("usage", None)
             return event

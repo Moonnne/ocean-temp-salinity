@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import DashboardStatus from './components/DashboardStatus.vue'
-import DepthSelector from './components/DepthSelector.vue'
-import { onMounted, onBeforeUnmount } from 'vue'
-import { init, bootError } from './app'
+import { onMounted, onBeforeUnmount, watch } from 'vue'
+import { init, bootError, redrawOverlays } from './app'
 import OceanMap from './components/OceanMap.vue'
+import MapNavigation from './components/map/MapNavigation.vue'
+import MapProbe from './components/map/MapProbe.vue'
 import DashboardHeader from './components/DashboardHeader.vue'
 import LayerPanel from './components/LayerPanel.vue'
 import ManagementPanel from './components/ManagementPanel.vue'
@@ -15,6 +16,7 @@ import { useSidebar } from './ui/assistant'
 import { useMapOverlay } from './ui/workbench'
 const sidebar = useSidebar()
 const overlay = useMapOverlay()
+watch(() => sidebar.side, redrawOverlays, { flush: 'post' })
 const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
 onMounted(() => {
@@ -24,12 +26,18 @@ onMounted(() => {
 })
 </script>
 <template>
-  <div class="map-space" :inert="sidebar.drawer && sidebar.open">
+  <OceanMap :inert="sidebar.drawer && sidebar.open" />
+  <div
+    id="workspace"
+    class="map-space"
+    :inert="sidebar.drawer && sidebar.open"
+    :data-side="sidebar.open && !sidebar.drawer ? sidebar.side : undefined"
+    :style="{ '--sidebar-size': sidebar.size + 'px' }"
+  >
     <div class="workbench">
-      <OceanMap :overlay="overlay" />
+      <MapNavigation :overlay="overlay" /><MapProbe :overlay="overlay" />
       <DashboardHeader />
       <DashboardStatus />
-      <DepthSelector />
       <LayerPanel />
       <ManagementPanel />
       <PointPanel />

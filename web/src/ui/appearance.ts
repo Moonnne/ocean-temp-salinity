@@ -25,16 +25,16 @@ export type Appearance = typeof defaults
 export const validHex = (v: unknown): v is string => typeof v === 'string' && /^#[a-f\d]{6}$/i.test(v)
 const clamp = (v: number, min: number, max: number, fallback: number) =>
   Number.isFinite(v) ? Math.max(min, Math.min(v, max)) : fallback
-export function normalize(input: Partial<Appearance> | null): Appearance {
+export function normalize(input: Partial<Appearance> | null, fallback: Appearance = defaults): Appearance {
   const p = input ?? {}
   return {
     skin: typeof p.skin === 'string' && Object.hasOwn(skins, p.skin) ? p.skin : 'ocean',
     glass: p.glass === true,
     image: p.image === true,
-    dark: validHex(p.dark) ? p.dark : defaults.dark,
-    light: validHex(p.light) ? p.light : defaults.light,
-    panelDark: validHex(p.panelDark) ? p.panelDark : defaults.panelDark,
-    panelLight: validHex(p.panelLight) ? p.panelLight : defaults.panelLight,
+    dark: validHex(p.dark) ? p.dark : fallback.dark,
+    light: validHex(p.light) ? p.light : fallback.light,
+    panelDark: validHex(p.panelDark) ? p.panelDark : fallback.panelDark,
+    panelLight: validHex(p.panelLight) ? p.panelLight : fallback.panelLight,
     radius: clamp(p.radius!, 8, 30, 22),
     shadow: clamp(p.shadow!, 0, 48, 24),
     spacing: clamp(p.spacing!, -2, 6, 0),

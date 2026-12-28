@@ -2,7 +2,7 @@
 import { useControls } from '../../stores/controls'
 import { computed, ref, nextTick, watch } from 'vue'
 import { useElementSize, useEventListener } from '@vueuse/core'
-import { marks, pos } from '../../ui/dock'
+import { dateLabels, pos } from '../../ui/dock'
 import { player } from '../../app'
 
 const ui = useControls()
@@ -11,16 +11,7 @@ const track = ref<HTMLElement>(),
   tip = ref<HTMLElement>()
 const count = computed(() => ui.seq.times.length)
 const { width } = useElementSize(track)
-const stride = computed(() =>
-  Math.max(
-    1,
-    Math.ceil(
-      ((count.value - 1) * (track.value ? parseFloat(getComputedStyle(track.value).fontSize) : 14) * 3.8) /
-        Math.max(width.value, 1),
-    ),
-  ),
-)
-const ticks = computed(() => marks(count.value, stride.value))
+const ticks = computed(() => dateLabels(ui.seq.times, width.value))
 const marker = computed(() => ui.seq.times.findIndex((t) => t.slice(0, 10) === ui.base))
 const forecast = computed(() => ui.index >= ui.seq.split)
 const stamp = (i: number) => ui.seq.times[i]?.slice(0, 16).replace('T', ' ') + ' UTC'
@@ -56,15 +47,19 @@ async function preview(e: PointerEvent) {
     >
       <div id="past"></div>
       <div id="future"></div>
-      <div id="ruler" :style="{ backgroundSize: (25 * stride) / Math.max(1, count - 1) + '% 100%' }"></div>
-      <div id="marks">
+      <div
+        id="ruler"
+        :style="{ backgroundSize: (ticks.compact ? 100 : 25) / Math.max(1, count - 1) + '% 100%' }"
+      ></div>
+      <div id="marks" :class="{ tilted: ticks.tilted, compact: ticks.compact, stagger: ticks.stagger }">
         <span
-          v-for="i in ticks"
+          v-for="(label, i) in ticks.labels"
+          :aria-label="ui.seq.times[i].slice(0, 10)"
           :data-index="i"
           :key="i"
           :class="{ selected: i === ui.index }"
           :style="{ left: pos(i, count) }"
-          >{{ ui.seq.times[i].slice(5, 10).replace('-', '/') }}</span
+          ><em>{{ label }}</em></span
         >
       </div>
       <span id="baseMark" :hidden="marker < 0" :style="{ left: pos(marker, count) }">基准日</span

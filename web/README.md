@@ -16,9 +16,9 @@
 ## Vue 与主题
 Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件组件组成，`vue-tsc` 校验组件和 TypeScript。Pinia 管理目录快照、ETag、数据集、图层、播放、深度和助手会话。目录和会话按完整快照更新。地图实例、帧缓存、网格数组和 Worker 保留在渲染模块，避免逐像素的响应式开销。
 
-- **地图**。全球视图按容器高度铺满，左右循环。Dock 和顶部按钮组都可收起。左侧打开图层，右下角调深度。基准日用 UTC 日历选择，时间轴只落在真实帧。
-- **智能助手**。顶部星光按钮控制侧栏。可换边、调宽或完全隐藏。小屏为全高抽屉。首次展开才加载消息、工具链、Markdown 和会话依赖。详见[智能问答助手](../docs/智能问答助手.md)。
-- **外观**。顶部调色板打开编辑器，选择深色、浅色或系统模式，再选海蓝、青屿、暮紫、琥珀或自定义。明暗模式各有独立的自定义强调色和面板颜色。使用 `#RRGGBB`，对比度不足时回退到安全配色。支持圆角、间距、边框、阴影及背景浓度。点击应用保存，关闭取消预览。
+- **地图**。全球视图按容器高度铺满，左右循环。Dock 和顶部按钮组都可收起。左侧打开图层，深度选择独立于播放 Dock，收起 Dock 仍可换层。时间条随可用宽度收缩，日期按刻度间距从水平月日切换到倾斜月日、短日号或交错日号。窄屏将播放控件放到时间条下方。基准日用 UTC 日历选择，时间轴只落在真实帧。
+- **智能助手**。顶部星光按钮控制侧栏。半透明侧栏覆盖在地图上，可换边、调宽或完全隐藏。地图画布保持全尺寸，工作区控件和标注随侧栏位置避让。小屏为覆盖式抽屉。新对话显示三个快捷问题，点击即提交。当前对话和历史记录使用同一套消息气泡，工具调用可展开，异常单独显示。首次展开才加载消息、工具链、Markdown 和会话依赖。详见[智能问答助手](../docs/智能问答助手.md)。
+- **外观**。顶部调色板打开编辑器，选择深色、浅色或系统模式，再选海蓝、青屿、暮紫、琥珀或自定义。明暗模式各有独立的自定义强调色和面板颜色。使用 `#RRGGBB`，对比度不足时回退到安全配色。支持圆角、间距、边框、阴影及背景浓度。调整即时生效并保存在本机。未完成的色值保留上次有效颜色。
 - **玻璃和图片**。玻璃默认关闭，开启后局部使用模糊和饱和度效果。偏好降低透明度、强制颜色或浏览器不支持时回退。图片只用于面板和助手，支持 PNG、JPEG 和 WebP，文件不超过 8 MiB，最多 2400 万像素，长边缩至不超过 1280 px。背景保存在当前浏览器的 IndexedDB，清除站点数据会丢失。
 - **存储和样式**。VueUse 保存 `ots-theme`、`ots-appearance-v1`、`ots-sidebar-side` 和 `ots-sidebar-width`。基础变量在 `styles/tokens.css` 和 `styles/themes.css`，工作区尺寸和外观分别在 `styles/workspace.css`、`styles/appearance.css`。地图科学色表独立于主题。
 - **公共控件**。选择列表复用 Reka UI 的 `common/ChoiceMenu.vue`，说明信息复用 `common/InfoTip.vue`，支持悬停与触控。图标由 Lucide 提供。
@@ -34,7 +34,7 @@ Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件�
 | 位置 | 负责内容 |
 | --- | --- |
 | `src/main.ts`、`src/App.vue` | 注册 Pinia、挂载页面和启动地图 |
-| `src/components/` | 页面容器与独立选择器，按 map、layers、playback、analysis、management、assistant、common 分组，ThemePicker 与 ThemeEditor 提供外观预览和保存 |
+| `src/components/` | 页面容器与独立选择器，按 map、layers、playback、analysis、management、assistant、common 分组，ThemePicker 与 ThemeEditor 提供外观调整与即时保存 |
 | `src/stores/` | 目录缓存、播放与深度控制、多会话状态 |
 | `src/app.ts` | 协调地图、图层、时间轴与选点，根组件卸载时释放监听与轮询 |
 | `src/data/` | 接口契约、请求、目录刷新、日期窗口、播放和偏好 |
@@ -43,7 +43,7 @@ Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件�
 | `src/ui/`、`src/styles/` | 控件、显示名称、单位、样式 |
 | `src/palettes/` | cmocean 的六套 256 级 RGB 色表和许可 |
 
-`map/placeNames.ts` 保留手工标注的海域、洋流与地理名称，`places.json` 是生成的双语索引。海域优先，城市只保留首都或 Natural Earth 的 `POP_MAX` 达到 200 万的城市，按人口和视野避让。缺少某语言时仅显示已有名称。不要对海域套用城市过滤。
+地名以中国大陆标准名称为准。`map/placeNames.ts` 保留优先显示的海域、洋流和地理名称，`places.json` 是独立维护的中外文索引，按经度、纬度、最小缩放、类别、中文、外文排列。类别见 `PlaceKind`。海域优先，城市、国家、省级单位、省级行政中心和其他地区分开标注。更新前核对名称、坐标和行政层级，禁止直接使用第三方政区数据覆盖索引。公开展示前请完成[地图核查](../docs/公开展示地图核查.md)。
 
 地图按 CSS 像素选择数据采样档位，标注和等值线单独使用高分屏画布。等值线按当前 1×1 或 3×3 图层的每个格点中心计算，不再根据屏幕尺寸跳格。平滑模式下，Worker 对高倍率下穿过等值线的网格按双线性曲面细分。拖动和缩放期间同步变换地图各层，停稳后按实际视野重绘。缺测区域不造值。海岸线只影响绘制和陆地拾取，不改变温盐数值或网格精度。
 
@@ -61,12 +61,9 @@ Natural Earth 提供适合全球和区域视野的简化海岸线，10m 表示 1
 - 离线部署直接复制完整的 `web/dist/`，其中包含构建时可用的分块。只需给另一台开发机复用地图时，可将 `dist/osm/` 复制到其 `web/maps/osm/`。
 - 放大后平移时，地图各层一起移动，越过预绘边缘或停止拖动后按实际视野重绘。额外绘制每侧最多 320 × 180 CSS 像素的边距。
 
-### 手动更新海岸线和双语地名
+### 手动更新海岸线
 
-先安装前端依赖，再把以下原料放到项目根目录的 `data/cartography/raw/`。
-
-- 从 [OSM Land Polygons](https://osmdata.openstreetmap.de/data/land-polygons.html) 下载 WGS84 分片版 [land-polygons-split-4326.zip](https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip)。
-- 从 [Natural Earth 官方 GeoJSON](https://github.com/nvkelso/natural-earth-vector/tree/master/geojson) 下载 `ne_10m_geography_marine_polys.geojson`、`ne_110m_admin_0_countries.geojson`、`ne_10m_populated_places.geojson`。
+先安装前端依赖。全球、区域和详细底图使用 `world-atlas` 仅含陆地轮廓的 `land` 数据，不读取国界或行政区属性。下列脚本重新压缩详细海岸线并编译 OSM 分块，不修改地名。若需离线准备，可先将 [OSM WGS84 分片版](https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip) 放入 `data/cartography/raw/`。
 
 在项目根目录运行以下命令。更新输入时请使用新的原料目录，避免复用已有的解压文件。
 

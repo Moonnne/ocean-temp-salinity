@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { skins, defaults, validHex, type Mode, type Appearance } from '../ui/appearance'
-import { importImage } from '../data/wallpaper'
+import { computed } from 'vue'
+import { skins, validHex, type Mode, type Appearance } from '../ui/appearance'
 import AppIcon from './common/AppIcon.vue'
 import InfoTip from './common/InfoTip.vue'
 const props = defineProps<{ light: boolean; adjusted: boolean; busy: boolean; error: string }>()
 const draft = defineModel<Appearance>({ required: true })
 const mode = defineModel<Mode>('mode', { required: true })
-const emit = defineEmits<{ image: [file: Blob | null]; apply: []; cancel: [] }>()
+const emit = defineEmits<{ image: [file: File | null]; close: []; reset: [] }>()
 const modes = { dark: ['moon', '深色'], light: ['sun', '浅色'], auto: ['monitor', '系统'] }
 const fields = computed(() =>
   props.light ? (['light', 'panelLight'] as const) : (['dark', 'panelDark'] as const),
@@ -23,35 +22,18 @@ const ranges = [
   ['border', '边框', 0, 45],
   ['shadow', '阴影', 0, 48],
 ] as const
-const working = ref(false),
-  problem = ref('')
-async function select(e: Event) {
+function select(e: Event) {
   const field = e.target as HTMLInputElement
   const file = field.files?.[0]
   field.value = ''
-  if (!file) return
-  working.value = true
-  problem.value = ''
-  try {
-    emit('image', await importImage(file))
-  } catch (e) {
-    problem.value = e instanceof Error ? e.message : '图片加载失败'
-  } finally {
-    working.value = false
-  }
-}
-function reset() {
-  if (draft.value.image) emit('image', null)
-  draft.value = { ...defaults }
-  mode.value = 'dark'
-  problem.value = ''
+  if (file) emit('image', file)
 }
 </script>
 <template>
   <div class="appearance-toolbar">
     <strong>外观</strong>
-    <button title="恢复默认" :disabled="working || busy" @click="reset"><AppIcon name="reset" /></button>
-    <button title="取消" @click="emit('cancel')"><AppIcon name="close" /></button>
+    <button title="恢复默认" :disabled="busy" @click="emit('reset')"><AppIcon name="reset" /></button>
+    <button title="关闭" @click="emit('close')"><AppIcon name="close" /></button>
   </div>
   <div class="appearance-body" :inert="busy">
     <div class="segments" role="group" aria-label="明暗模式">
@@ -113,7 +95,7 @@ function reset() {
         ><AppIcon name="image" /><input
           type="file"
           aria-label="选择背景"
-          :disabled="working"
+          :disabled="busy"
           accept="image/png,image/jpeg,image/webp"
           @change="select"
       /></label>
@@ -140,9 +122,8 @@ function reset() {
           :style="{ '--fill': ((draft[key] - min) / (max - min)) * 100 + '%' }"
       /></label>
     </details>
-    <small role="alert" v-if="error || problem">{{ error || problem }}</small>
+    <small role="alert" v-if="error">{{ error }}</small>
   </div>
-  <button class="apply-look" :disabled="invalid || busy || working" @click="emit('apply')">应用</button>
 </template>
 <style scoped>
 .appearance-toolbar,
@@ -276,13 +257,5 @@ summary::-webkit-details-marker {
 }
 details[open] summary i {
   transform: rotate(180deg);
-}
-.apply-look {
-  width: 100%;
-  height: 40px;
-  flex: none;
-  background: var(--accent);
-  color: var(--bg-void);
-  border-radius: var(--pill);
 }
 </style>

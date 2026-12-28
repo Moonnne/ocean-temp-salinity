@@ -74,7 +74,7 @@ defineExpose({ dismiss: () => chart.value?.dismiss() })
       {{ line.name }}
     </button>
   </div>
-  <DailyValues :dates="aligned.dates" :base="base" :lines="lines" />
+  <DailyValues :unit="unit" :dates="aligned.dates" :base="base" :lines="lines" />
   <Teleport to="body"
     ><div ref="tip" id="tooltip" role="tooltip" :hidden="selected < 0">
       <template v-if="selected >= 0"

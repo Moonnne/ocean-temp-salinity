@@ -7,12 +7,20 @@ import { unitLabel, runLabel } from '../../ui/format'
 const props = defineProps<{ series: Series; day: string }>()
 const comparison = computed(() => props.series.comparison)
 const scores = computed(() => comparison.value?.daily[props.day])
-const rows = computed(() =>
-  comparison.value?.rows.filter(
-    (row) =>
-      scores.value && row.time.slice(0, 10) >= scores.value.start && row.time.slice(0, 10) <= props.day,
-  ),
-)
+const rows = computed(() => {
+  const score = scores.value
+  if (!score) return []
+  return (comparison.value?.rows ?? [])
+    .filter((row) => {
+      const date = row.time.slice(0, 10)
+      return date >= score.start && date <= props.day
+    })
+    .map((row) => ({
+      ...row,
+      delta: row.available_at && row.on_time && row.units === score.units ? row.error : null,
+    }))
+})
+const extent = computed(() => Math.max(0.001, ...rows.value.map((row) => Math.abs(row.delta ?? 0))))
 const metrics = { mae: '平均绝对误差', rmse: '均方根误差' }
 const format = (v: number | null) => (v === null ? '—' : v.toFixed(3).replace(/^-0\.000$/, '0.000'))
 </script>
@@ -40,33 +48,46 @@ const format = (v: number | null) => (v === null ? '—' : v.toFixed(3).replace(
         </div>
       </div>
     </div>
-    <details id="errors">
-      <summary title="查看逐日误差">误差明细<AppIcon name="down" /></summary>
-      <div class="scrollTable">
-        <table>
-          <thead>
-            <tr>
-              <th>有效时间 UTC</th>
-              <th>预报</th>
-              <th>源场</th>
-              <th>误差</th>
-            </tr>
-          </thead>
-          <tbody id="rows">
-            <tr v-for="row in rows" :key="row.time">
-              <td :title="row.time + ' · ' + unitLabel(row.units)">
-                {{ row.time.slice(5, 16).replace('T', ' ') }}
-              </td>
-              <td>{{ format(row.prediction) }}</td>
-              <td>{{ format(row.reference) }}</td>
-              <td>
-                <span v-if="!row.available_at || !row.on_time">{{ row.available_at ? '迟发' : '缺层' }}</span
-                ><template v-else>{{ row.units === scores.units ? format(row.error) : '—' }}</template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+
+    <details id="errors" class="series-details">
+      <summary title="查看逐日误差">
+        <AppIcon name="waves" />误差明细<small
+          >UTC · {{ unitLabel(scores.units ?? series.units ?? '') }}</small
+        ><AppIcon name="down" />
+      </summary>
+      <ol class="reading-list">
+        <li v-for="row in rows" :key="row.time">
+          <header>
+            <time :datetime="row.time">{{ row.time.slice(0, 16).replace('T', ' ') }}</time>
+            <small v-if="!row.available_at || !row.on_time" class="lag">{{
+              row.available_at ? '迟发' : '缺层'
+            }}</small>
+            <strong
+              v-else
+              :class="{ negative: (row.delta ?? 0) < 0, unavailable: row.delta === null }"
+              title="预报减源场"
+              >{{ row.delta !== null && Number(format(row.delta)) > 0 ? '+' : ''
+              }}{{ format(row.delta) }}</strong
+            >
+          </header>
+          <div v-if="row.delta !== null" class="deviation" aria-hidden="true">
+            <span
+              :class="{ negative: row.delta < 0 }"
+              :style="{ width: (50 * Math.abs(row.delta)) / extent + '%' }"
+            ></span>
+          </div>
+          <dl>
+            <div>
+              <dt>源场</dt>
+              <dd>{{ format(row.reference) }}</dd>
+            </div>
+            <div>
+              <dt :title="unitLabel(row.units)">预报</dt>
+              <dd>{{ format(row.prediction) }}</dd>
+            </div>
+          </dl>
+        </li>
+      </ol>
     </details>
   </div>
 </template>

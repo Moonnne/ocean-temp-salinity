@@ -7,14 +7,16 @@ import { useControls } from '../stores/controls'
 export const providerChoices = (forecasts: Forecast[]) =>
   (Object.keys(providers) as Provider[]).filter((p) => forecasts.some((f) => f.provider === p))
 export const pos = (i: number, n: number) => (100 * i) / Math.max(1, n - 1) + '%'
-export function marks(n: number, stride: number) {
-  const visible: number[] = []
-  for (let i = 0; i < n; i += stride) {
-    if (n - 1 - i < stride && i !== n - 1 && i !== 0) break
-    visible.push(i)
+export function dateLabels(times: string[], width: number) {
+  const pitch = width / Math.max(1, times.length - 1)
+  // Rotate the label only. Tick marks stay aligned with the original data frames.
+  const compact = pitch < 21
+  return {
+    compact,
+    tilted: pitch >= 14 && pitch < 37,
+    stagger: pitch < 14,
+    labels: times.map((t) => (compact ? t.slice(8, 10) : t.slice(5, 10).replace('-', '/'))),
   }
-  if (n > 1 && (n - 1) % stride) visible.push(n - 1)
-  return visible
 }
 export function setTime(seq: Sequence, i: number, weight: number) {
   const ui = useControls()

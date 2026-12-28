@@ -11,8 +11,7 @@ export const useLayers = defineStore('layers', () => {
     names = ref(true),
     contours = ref(true)
   const palette = ref('thermal'),
-    steps = ref('256'),
-    opacity = ref(100)
+    steps = ref('256')
   const low = ref<number | string>(-2),
     high = ref<number | string>(35)
   const scale = shallowRef<Scale>()
@@ -24,27 +23,17 @@ export const useLayers = defineStore('layers', () => {
       return
     }
     error.value = ''
-    scale.value = colorScale(
-      palette.value,
-      Number(low.value),
-      Number(high.value),
-      Number(steps.value),
-      100 - opacity.value,
-    )
+    scale.value = colorScale(palette.value, Number(low.value), Number(high.value), Number(steps.value))
   }
   function initialize(prefs: Preferences, changed: () => void) {
-    gradients.value = Object.fromEntries(
-      [...tables.keys()].map((k) => [k, colorScale(k, 0, 1, 32, 0).gradient]),
-    )
+    gradients.value = Object.fromEntries([...tables.keys()].map((k) => [k, colorScale(k, 0, 1, 32).gradient]))
     smooth.value = prefs.smooth ?? true
     lines.value = prefs.lines ?? true
     names.value = prefs.names ?? true
     contours.value = prefs.contours ?? true
     if (['256', '6', '12', '24'].includes(prefs.steps!)) steps.value = prefs.steps!
-    const alpha = Number(prefs.opacity ?? 0)
-    opacity.value = Number.isFinite(alpha) ? Math.min(100, Math.max(0, 100 - alpha)) : 100
     update()
-    const stopColors = watch([palette, low, high, steps, opacity], update)
+    const stopColors = watch([palette, low, high, steps], update)
     const stopDraw = watch([scale, smooth, lines, names, contours], changed)
     return () => {
       stopColors()
@@ -79,7 +68,6 @@ export const useLayers = defineStore('layers', () => {
     minimum: scale.value?.minimum,
     maximum: scale.value?.maximum,
     steps: steps.value,
-    opacity: String(100 - opacity.value),
   })
   return {
     initialize,
@@ -94,7 +82,6 @@ export const useLayers = defineStore('layers', () => {
     smooth,
     palette,
     steps,
-    opacity,
     low,
     high,
     error,

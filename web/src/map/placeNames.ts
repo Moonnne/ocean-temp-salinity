@@ -50,7 +50,17 @@ export const places: [number, number, number, string, string?][] = [
   [1, -8, 0.07, '安哥拉海盆', 'Angola Basin'],
   [150.4, 34.3, 0.07, '黑潮延伸体', 'Kuroshio Extension'],
 ]
-type Place = [number, number, number, number, string, string]
+// Stored as compact category codes in places.json.
+export enum PlaceKind {
+  Sea = 0,
+  Country = 1,
+  City = 2,
+  Province = 3,
+  ProvincialCenter = 4,
+  Region = 5,
+}
+export const regions = new Set(['格陵兰岛', '南极洲', '非洲', '撒哈拉沙漠'])
+type Place = [number, number, number, PlaceKind, string, string]
 export let gazetteer: Place[] = []
 export const placeCount = () => gazetteer.length
 export async function loadPlaces() {
@@ -76,5 +86,5 @@ export const translations: Record<string, string> = {
   菲律宾: 'Philippines',
   越南: 'Vietnam',
   尼日利亚: 'Nigeria',
-  科特迪瓦: 'Ivory Coast',
+  科特迪瓦: 'Côte d’Ivoire',
 }

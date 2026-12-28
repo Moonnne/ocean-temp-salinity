@@ -23,6 +23,6 @@ for (const item of Object.values(manifest)) {
     if (!manifest[dependency]) throw Error('Missing dashboard chunk: ' + dependency)
   }
 }
-if (!existsSync(join(outDir, 'countries-10m.json.gz'))) throw Error('Natural Earth atlas missing')
+if (!existsSync(join(outDir, 'land-10m.json.gz'))) throw Error('Natural Earth atlas missing')
 if (atlas !== 'fallback' && !hasTiles(join(outDir, 'osm'))) throw Error('Incomplete OSM atlas')
 console.log('Verified dashboard (' + atlas + '): ' + outDir)

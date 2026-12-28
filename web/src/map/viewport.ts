@@ -57,6 +57,7 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
   // Use the target layout during transitions so the map never follows intermediate panel positions.
   const dockHeight = () =>
     document.body.classList.contains('dockClosed') ? 18 : el('stage').clientHeight - el('dock').offsetTop
+  const workspace = el('workspace')
   const layerWidth = () => (el('options').hidden ? 0 : el('options').offsetWidth)
   function resizeWorld(reset: boolean) {
     const size = map.getSize()
@@ -92,7 +93,8 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
         const scene = events.scene(),
           { scale, smooth, lines, names, contours } = events.colors()
         const drawer = document.querySelector<HTMLElement>('#point:not([hidden]),#management:not([hidden])')
-        const right = drawer ? map.getSize()![0] - drawer.offsetLeft + 12 : 100
+        const right =
+          map.getSize()![0] - workspace.offsetLeft - (drawer ? drawer.offsetLeft : workspace.clientWidth) + 12
         paint(
           scene,
           scale,
@@ -104,7 +106,8 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
             lines,
             names,
             contours,
-            left: layerWidth(),
+            left: workspace.offsetLeft + layerWidth(),
+            sidebarInset: workspace.offsetLeft,
             right,
             bottom: map.getSize()![1] - dockHeight(),
           },
@@ -155,7 +158,7 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
     }
     const drawer = el('point').hidden ? el('management') : el('point')
     overlay.hover.value = {
-      pixel,
+      pixel: [pixel[0] - workspace.offsetLeft, pixel[1]],
       coord: geographic(hover),
       land: hoverLand,
       data: probe(scene, hover),
@@ -163,7 +166,7 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
       units: scene.left.metadata.units,
       missingLayer: scene.left.depthIndex < 0,
       outside: hover[1] < scene.left.metadata.latitude_edges.at(-1)!,
-      right: drawer.hidden ? map.getSize()![0] - 98 : drawer.offsetLeft - 8,
+      right: drawer.hidden ? workspace.clientWidth - 12 : drawer.offsetLeft - 8,
       bottom: map.getSize()![1] - dockHeight(),
     }
   }

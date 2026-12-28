@@ -37,6 +37,33 @@ test('split UTF-8, replacements and terminal answer', async () => {
   assert.deepEqual(answer, { text: '盐度', session: 'session', blocked: false, tools: [] })
 })
 
+test('retry is transient, preserving completed tools and partial text across model rounds', async () => {
+  const tool = { type: 'tool_end', call_id: '1', name: 'point_timeseries', arguments: {}, ok: true }
+  const retry = { type: 'retry', attempt: 1, max_retries: 5, delay_seconds: 2 }
+  const states = [],
+    updates = []
+  const result = await readAnswer(
+    stream(
+      { type: 'delta', text: '查询' },
+      tool,
+      retry,
+      { ...retry, attempt: 2, delay_seconds: 4 },
+      { type: 'delta', text: '完成' },
+      { type: 'done', session_id: 'id', reply: '查询完成' },
+    ),
+    (t) => updates.push(t),
+    undefined,
+    (r) => states.push(r?.attempt),
+  )
+  assert.deepEqual(states, [1, 2, undefined])
+  assert.deepEqual(updates, ['查询', '查询完成'])
+  assert.deepEqual(result.tools, [tool])
+  await assert.rejects(
+    readAnswer(stream({ ...retry, delay_seconds: 0 }), () => {}),
+    /格式错误/,
+  )
+})
+
 test('interrupted streams and errors never become completed answers', async () => {
   const partial = { type: 'delta', text: 'partial' }
   await assert.rejects(
