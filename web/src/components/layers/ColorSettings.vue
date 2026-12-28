@@ -32,6 +32,13 @@ const steps = { '256': '连续', '6': '6 级', '12': '12 级', '24': '24 级' }
   </div>
   <label class="opacity"
     >不透明度<output id="percent" for="opacity">{{ layers.opacity }}%</output
-    ><input id="opacity" v-model="layers.opacity" title="调整不透明度" type="range" min="0" max="100"
+    ><input
+      id="opacity"
+      :style="{ '--fill': layers.opacity + '%' }"
+      v-model="layers.opacity"
+      title="调整不透明度"
+      type="range"
+      min="0"
+      max="100"
   /></label>
 </template>

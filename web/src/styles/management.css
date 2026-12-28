@@ -192,8 +192,7 @@
     0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent),
     0 0 16px color-mix(in srgb, var(--accent) 53%, transparent);
 }
-#uploadStatus:not(:empty),
-#coverage {
+#uploadStatus:not(:empty) {
   display: block;
   margin-top: 12px;
   color: var(--text-2);

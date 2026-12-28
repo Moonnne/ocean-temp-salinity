@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoTip from '../common/InfoTip.vue'
 import ChoiceMenu from '../common/ChoiceMenu.vue'
 import { computed } from 'vue'
 import { chooseProvider, chooseMode } from '../../app'
@@ -17,7 +18,9 @@ function changeMethod(id: string) {
 </script>
 <template>
   <section id="settings">
-    <h3>时间与预报</h3>
+    <h3 class="info-heading">
+      时间与预报<InfoTip label="数据覆盖">{{ ui.coverage }}</InfoTip>
+    </h3>
     <div class="row">
       时间轴内容<ChoiceMenu
         field
@@ -42,6 +45,5 @@ function changeMethod(id: string) {
         />
       </div>
     </div>
-    <p id="coverage">{{ ui.coverage }}</p>
   </section>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoTip from '../common/InfoTip.vue'
 import AppIcon from '../common/AppIcon.vue'
 import { computed } from 'vue'
 import type { Series } from '../../data/types'
@@ -18,7 +19,11 @@ const format = (v: number | null) => (v === null ? '—' : v.toFixed(3).replace(
 <template>
   <div id="comparison" v-if="comparison && scores">
     <div class="sectionTitle">
-      <h3>预报误差</h3>
+      <h3 class="info-heading">
+        预报误差<InfoTip label="误差说明"
+          >MAE 为平均绝对误差，RMSE 为均方根误差。仅统计同日有源场和有效预报的配对，不含插值。</InfoTip
+        >
+      </h3>
       <span id="pairCount">{{
         scores.count ? '有效配对 ' + scores.count + ' 组' : '暂无有效配对 · 0 组'
       }}</span>

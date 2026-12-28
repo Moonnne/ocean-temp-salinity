@@ -31,11 +31,12 @@ watch(
       <h2 id="pointTitle">{{ point.label }}</h2>
       <button
         id="csv"
-        title="导出当前数据"
+        title="导出 CSV"
+        aria-label="导出 CSV"
         :disabled="!point.series && !point.profile"
         @click="point.download"
       >
-        <AppIcon name="download" />导出 CSV
+        <AppIcon name="download" />
       </button>
       <button id="clear" title="清除选点 (Esc)" aria-label="清除选点" @click="unpin">
         <AppIcon name="close" />

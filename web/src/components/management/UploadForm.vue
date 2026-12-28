@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppIcon from '../common/AppIcon.vue'
+import InfoTip from '../common/InfoTip.vue'
 import ChoiceMenu from '../common/ChoiceMenu.vue'
 import { computed, watch } from 'vue'
 import { useUpload } from '../../ui/management'
@@ -31,7 +32,9 @@ watch([busy, stage], () => emit('status', busy.value, stage.value === 'published
 </script>
 <template>
   <form id="upload" @submit.prevent="submit" :data-state="stage">
-    <h3>上传 NetCDF</h3>
+    <h3 class="info-heading">
+      上传 NetCDF<InfoTip label="上传要求">一次上传一个全球温度或盐度 .nc 文件，网格需与源场一致。</InfoTip>
+    </h3>
     <fieldset id="fileControls" :disabled="disabled">
       <div class="row">
         文件分类<ChoiceMenu
@@ -53,6 +56,7 @@ watch([busy, stage], () => emit('status', busy.value, stage.value === 'published
       >
         <input
           id="uploadFile"
+          accept=".nc"
           @change="pick"
           title="选择 NetCDF 文件"
           type="file"
@@ -61,9 +65,9 @@ watch([busy, stage], () => emit('status', busy.value, stage.value === 'published
         <AppIcon name="upload" />
         <span id="fileName" :title="selected?.name"
           ><template v-if="selected">{{ selected.name }}</template
-          ><template v-else>拖拽文件到此处，或<b>点击选择</b></template></span
+          ><template v-else>选择文件</template></span
         >
-        <small id="fileSize">{{ size }}</small>
+        <small v-if="selected" id="fileSize">{{ size }}</small>
       </label>
       <button type="submit" id="submitUpload" title="开始上传" :disabled="!canSubmit">{{ caption }}</button>
     </fieldset>

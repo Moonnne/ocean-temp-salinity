@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from '../common/AppIcon.vue'
 import { useAssistant } from '../../stores/assistant'
 import { ref } from 'vue'
 import {
@@ -32,7 +33,14 @@ function remove() {
         <span>{{ item.title }}</span
         ><time>{{ new Date(item.updated).toLocaleString('zh-CN', { hour12: false }) }}</time>
       </button>
-      <button class="asst-delete" :aria-label="'删除' + item.title" @click="selected = item.id">删除</button>
+      <button
+        class="asst-delete"
+        :aria-label="'删除' + item.title"
+        title="删除对话"
+        @click="selected = item.id"
+      >
+        <AppIcon name="trash" />
+      </button>
     </div>
   </div>
 

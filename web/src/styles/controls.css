@@ -8,11 +8,6 @@
   color: var(--accent);
 }
 .choice-menu {
-  background: var(--chrome);
-  color: var(--text-1);
-  border: var(--stroke);
-  border-radius: 12px;
-  box-shadow: 0 8px 24px #07162925;
   padding: 5px;
   min-width: 144px;
   z-index: 30;
@@ -124,4 +119,121 @@
 .choice-menu {
   max-width: calc(100vw - 20px);
   overflow-wrap: anywhere;
+}
+
+.info-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.info-tip {
+  color: var(--text-2);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+.info-tip svg {
+  width: 16px;
+  height: 16px;
+}
+.info-tip:is(:hover, [aria-expanded='true']) {
+  color: var(--accent);
+}
+.hint-popover,
+.date-popover,
+.choice-menu {
+  z-index: 32;
+  border: var(--stroke);
+  border-radius: 16px;
+  background: var(--popover);
+  color: var(--text-1);
+  box-shadow: 0 6px 26px #02091a33;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.hint-popover,
+.date-popover {
+  max-height: var(--reka-popover-content-available-height);
+  padding: 12px;
+  font-size: var(--sm);
+  width: min(312px, calc(100vw - 20px));
+}
+.hint-popover {
+  max-width: 248px;
+  line-height: 1.65;
+}
+.choice-option {
+  border-radius: 11px;
+}
+#options input[type='number'] {
+  appearance: textfield;
+  text-align: center;
+}
+input[type='number']::-webkit-inner-spin-button {
+  appearance: none;
+}
+#csv {
+  padding: 6px;
+}
+input.control-slider,
+#opacity {
+  appearance: none;
+  background: transparent;
+  width: 100%;
+  height: 20px;
+  --rail-background: linear-gradient(to right, var(--accent) var(--fill), var(--muted-surface) var(--fill));
+}
+:is(.control-slider, #opacity)::-webkit-slider-runnable-track {
+  background: var(--rail-background);
+  height: 5px;
+  border-radius: 9px;
+}
+:is(.control-slider, #opacity)::-moz-range-track {
+  background: var(--rail-background);
+  height: 5px;
+  border-radius: 9px;
+}
+:is(.control-slider, #opacity)::-webkit-slider-thumb {
+  appearance: none;
+  background: var(--accent);
+  border: 2px solid var(--popover);
+  box-shadow: 0 1px 5px #04122655;
+  margin-top: -6px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+}
+:is(.control-slider, #opacity)::-moz-range-thumb {
+  background: var(--accent);
+  border: 2px solid var(--popover);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+@media (pointer: coarse) {
+  .choice-option,
+  .choice-menu.compact .choice-option {
+    min-height: 40px;
+  }
+  .info-tip,
+  .panelTitle button,
+  #clear,
+  #csv {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .choice-field,
+  .segments button,
+  #options input[type='number'] {
+    min-height: 38px;
+  }
+  input[type='number'] {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hint-popover,
+  .date-popover {
+    animation: choice-in 140ms ease-out;
+  }
 }
