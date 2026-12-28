@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url'
 import { readFileSync, writeFileSync } from 'node:fs'
 const licenses = [
   'vue/LICENSE',
@@ -15,14 +16,17 @@ const licenses = [
   '@fontsource/barlow/LICENSE',
 ].map((file) => file + '\n' + readFileSync('node_modules/' + file, 'utf8'))
 licenses.push('cmocean 4.0.3\n' + readFileSync('src/palettes/LICENSE.txt', 'utf8'))
-writeFileSync(
-  'dist/assets/NOTICE.txt',
-  [
-    'Natural Earth via world-atlas and naturalearthdata.com',
-    'Coastlines © OpenStreetMap contributors (ODbL) via osmdata.openstreetmap.de',
-    'https://www.openstreetmap.org/copyright',
-    ...licenses,
-  ]
-    .join('\n')
-    .replaceAll('\r\n', '\n'),
-)
+export function publish(outDir) {
+  writeFileSync(
+    outDir + '/assets/NOTICE.txt',
+    [
+      'Natural Earth via world-atlas and naturalearthdata.com',
+      'Coastlines © OpenStreetMap contributors (ODbL) via osmdata.openstreetmap.de',
+      'https://www.openstreetmap.org/copyright',
+      ...licenses,
+    ]
+      .join('\n')
+      .replaceAll('\r\n', '\n'),
+  )
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) publish('dist')

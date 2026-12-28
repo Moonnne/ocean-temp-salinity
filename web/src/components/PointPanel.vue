@@ -2,11 +2,11 @@
 import AppIcon from './common/AppIcon.vue'
 import PointReading from './analysis/PointReading.vue'
 import ForecastErrors from './analysis/ForecastErrors.vue'
-import DepthProfile from './analysis/DepthProfile.vue'
-import SeriesChart from './analysis/SeriesChart.vue'
-import { ref, watch } from 'vue'
+import { ref, watch, defineAsyncComponent } from 'vue'
 import { usePoint } from '../analysis/points'
 import { unpin } from '../app'
+const DepthProfile = defineAsyncComponent(() => import('./analysis/DepthProfile.vue'))
+const SeriesChart = defineAsyncComponent(() => import('./analysis/SeriesChart.vue'))
 const point = usePoint()
 const panel = ref<HTMLElement>(),
   chart = ref<InstanceType<typeof SeriesChart>>()

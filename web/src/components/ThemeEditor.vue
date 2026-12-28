@@ -50,10 +50,10 @@ function reset() {
 <template>
   <div class="appearance-toolbar">
     <strong>外观</strong>
-    <button title="恢复默认" :disabled="working" @click="reset"><AppIcon name="reset" /></button>
+    <button title="恢复默认" :disabled="working || busy" @click="reset"><AppIcon name="reset" /></button>
     <button title="取消" @click="emit('cancel')"><AppIcon name="close" /></button>
   </div>
-  <div class="appearance-body">
+  <div class="appearance-body" :inert="busy">
     <div class="segments" role="group" aria-label="明暗模式">
       <button v-for="([icon, name], id) in modes" :key="id" :aria-pressed="mode === id" @click="mode = id">
         <AppIcon :name="icon" />{{ name }}

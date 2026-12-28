@@ -8,8 +8,9 @@
     "prebuild": "node tools/prepare-maps.mjs",
     "build": "vue-tsc --noEmit && vite build && node publish.mjs",
     "preview": "vite preview",
-    "format": "prettier --write \"src/**/*.{ts,css,vue}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
-    "format:check": "prettier --check \"src/**/*.{ts,css,vue}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/prepare-maps.mjs",
+    "release": "vue-tsc --noEmit && node tools/release.mjs",
+    "format": "prettier --write \"src/**/*.{ts,css,vue}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/*.mjs",
+    "format:check": "prettier --check \"src/**/*.{ts,css,vue}\" \"tests/*.mjs\" index.html vite.config.ts publish.mjs tools/*.mjs",
     "check": "vue-tsc --noEmit && npm run format:check && npm test"
   },
   "dependencies": {

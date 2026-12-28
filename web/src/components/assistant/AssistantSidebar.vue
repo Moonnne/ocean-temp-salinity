@@ -1,17 +1,43 @@
 <script setup lang="ts">
-import { ref, watch, defineAsyncComponent } from 'vue'
+import { ref, watch, shallowRef } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { useSidebar } from '../../ui/assistant'
 import '../../styles/assistant.css'
-const AssistantPanel = defineAsyncComponent(() => import('./AssistantPanel.vue'))
+import AppIcon from '../common/AppIcon.vue'
+const AssistantPanel = shallowRef<(typeof import('./AssistantPanel.vue'))['default']>()
+const failed = ref(false)
+let pending = false
+async function loadPanel() {
+  if (pending || AssistantPanel.value) return
+  pending = true
+  failed.value = false
+  try {
+    AssistantPanel.value = (await import('./AssistantPanel.vue')).default
+  } catch {
+    failed.value = true
+  } finally {
+    pending = false
+  }
+}
 const sidebar = useSidebar()
-const loaded = ref(false)
+const area = ref<HTMLElement>()
+function keyboard() {
+  const view = window.visualViewport
+  if (!area.value || !view) return
+  const mobile = sidebar.drawer && view.scale === 1
+  area.value.style.setProperty('--keyboard-height', mobile ? view.height + 'px' : '100dvh')
+  area.value.style.setProperty('--keyboard-top', mobile ? view.offsetTop + 'px' : '0px')
+}
+useEventListener(window.visualViewport, 'resize', keyboard)
+useEventListener(window.visualViewport, 'scroll', keyboard)
+watch(() => [sidebar.drawer, sidebar.open], keyboard, { flush: 'post' })
 const offset = ref(0)
 let origin = 0
 const resizing = ref(false)
 watch(
   () => sidebar.open,
   (value) => {
-    if (value) loaded.value = true
+    if (value) void loadPanel()
   },
   { immediate: true },
 )
@@ -42,6 +68,7 @@ function step(delta: number) {
     <aside
       v-show="sidebar.open"
       id="assistant"
+      ref="area"
       :class="{ drawer: sidebar.drawer }"
       :data-side="sidebar.side"
       :style="{ '--sidebar-size': sidebar.size + 'px' }"
@@ -71,7 +98,12 @@ function step(delta: number) {
         @keydown.home.prevent="sidebar.resize(300)"
         @keydown.end.prevent="sidebar.resize(sidebar.max)"
       />
-      <AssistantPanel v-if="loaded" :visible="sidebar.open" @close="sidebar.close" />
+      <AssistantPanel v-if="AssistantPanel" :visible="sidebar.open" @close="sidebar.close" />
+      <div v-else class="assistant-loading" role="status">
+        <span>{{ failed ? '助手加载失败' : '正在加载助手…' }}</span>
+        <button v-if="failed" title="重新加载" @click="loadPanel"><AppIcon name="refresh" /></button>
+        <button title="收起助手" @click="sidebar.close"><AppIcon name="close" /></button>
+      </div>
     </aside>
   </Transition>
 </template>

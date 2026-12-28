@@ -237,3 +237,15 @@ input.control-slider,
     animation: choice-in 140ms ease-out;
   }
 }
+
+@media (pointer: coarse) {
+  #dock #transport > button {
+    position: relative;
+  }
+  #dock #transport > button::after {
+    content: '';
+    position: absolute;
+    inset-block: calc((100% - 44px) / 2);
+    inset-inline: 0;
+  }
+}

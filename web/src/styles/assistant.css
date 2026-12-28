@@ -32,8 +32,9 @@
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100dvh;
-  padding-top: env(safe-area-inset-top);
+  height: var(--keyboard-height, 100dvh);
+  top: var(--keyboard-top, 0px);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 .splitter {
   position: absolute;
@@ -481,4 +482,19 @@
 }
 .asst-ai table {
   min-width: 100%;
+}
+
+.assistant-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+}
+.assistant-loading span {
+  margin-right: auto;
+}
+.assistant-loading button {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
 }

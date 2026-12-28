@@ -9,13 +9,19 @@
 在 `web/` 使用 Node.js 22.12+。首次安装运行 `npm ci`，开发运行 `npm run dev`，使用开发地址的根路径。默认代理地址为 `http://127.0.0.1:8000`，可在 `web/.env.local` 设置 `VITE_API_TARGET=http://127.0.0.1:7891`。不要将凭据放在前端配置里。
 
 - `npm run check` 执行严格类型检查、Prettier 校验和测试。`npm run format` 统一源码格式。
-- `npm run build` 生成 `dist/`。`npm run preview` 通过 `/dashboard/` 验证生产构建。构建保留已有输出，发布使用干净工作区生成的目录。
+- `npm run build` 生成 `dist/`。`npm run preview` 通过 `/dashboard/` 验证生产构建。日常构建保留已有输出。
+- 正式打包运行 `npm run release`。每次在 `web/.tmp/dashboard-*` 新建独立目录，验证入口、动态分包、地图和许可，终端会打印路径。发布该目录的完整内容，保留上一版本用于回退。该命令不切换在线服务。
 - 如需独立部署，在站点的 `/dashboard/` 发布整个 `dist/`，并将 `/api/v1/` 转发到后端。保留静态文件的原始路径，`.gz` 文件以原始压缩字节提供，交给浏览器的 DecompressionStream 解压。
 
 ## Vue 与主题
 Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件组件组成，`vue-tsc` 校验组件和 TypeScript。Pinia 管理目录快照、ETag、数据集、图层、播放、深度和助手会话。目录和会话按完整快照更新。地图实例、帧缓存、网格数组和 Worker 保留在渲染模块，避免逐像素的响应式开销。
 
-主题、倍速、深度、色表、分级、上传分类及时间与预报选项统一使用 Reka UI 单选组件 `common/ChoiceMenu.vue`，通用图标来自 Lucide。主题使用 CSS 变量，VueUse 将深色（默认）、浅色或跟随系统的选择保存在 `localStorage` 的 `ots-theme`。切换时更新根节点的 `data-theme` 并刷新覆盖层。科学色表、数值范围和网格缓存保持不变。新增配色优先修改 `styles/tokens.css` 与 `styles/themes.css`。助手面板首次打开时异步加载。POST 流由 eventsource-parser 解析，回复完成后立即写入 IndexedDB。打字动画由单条消息组件控制，完成后才用 markdown-it 渲染，工具详情保留展开状态。
+- **地图**。全球视图按容器高度铺满，左右循环。Dock 和顶部按钮组都可收起。左侧打开图层，右下角调深度。基准日用 UTC 日历选择，时间轴只落在真实帧。
+- **智能助手**。顶部星光按钮控制侧栏。可换边、调宽或完全隐藏。小屏为全高抽屉。首次展开才加载消息、工具链、Markdown 和会话依赖。详见[智能问答助手](../docs/智能问答助手.md)。
+- **外观**。顶部调色板打开编辑器，选择深色、浅色或系统模式，再选海蓝、青屿、暮紫、琥珀或自定义。明暗模式各有独立的自定义强调色和面板颜色。使用 `#RRGGBB`，对比度不足时回退到安全配色。支持圆角、间距、边框、阴影及背景浓度。点击应用保存，关闭取消预览。
+- **玻璃和图片**。玻璃默认关闭，开启后局部使用模糊和饱和度效果。偏好降低透明度、强制颜色或浏览器不支持时回退。图片只用于面板和助手，支持 PNG、JPEG 和 WebP，文件不超过 8 MiB，最多 2400 万像素，长边缩至不超过 1280 px。背景保存在当前浏览器的 IndexedDB，清除站点数据会丢失。
+- **存储和样式**。VueUse 保存 `ots-theme`、`ots-appearance-v1`、`ots-sidebar-side` 和 `ots-sidebar-width`。基础变量在 `styles/tokens.css` 和 `styles/themes.css`，工作区尺寸和外观分别在 `styles/workspace.css`、`styles/appearance.css`。地图科学色表独立于主题。
+- **公共控件**。选择列表复用 Reka UI 的 `common/ChoiceMenu.vue`，说明信息复用 `common/InfoTip.vue`，支持悬停与触控。图标由 Lucide 提供。
 
 ## 自动刷新
 
@@ -28,7 +34,7 @@ Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件�
 | 位置 | 负责内容 |
 | --- | --- |
 | `src/main.ts`、`src/App.vue` | 注册 Pinia、挂载页面和启动地图 |
-| `src/components/` | 页面容器与独立选择器，按 map、layers、playback、analysis、management、assistant、common 分组 |
+| `src/components/` | 页面容器与独立选择器，按 map、layers、playback、analysis、management、assistant、common 分组，ThemePicker 与 ThemeEditor 提供外观预览和保存 |
 | `src/stores/` | 目录缓存、播放与深度控制、多会话状态 |
 | `src/app.ts` | 协调地图、图层、时间轴与选点，根组件卸载时释放监听与轮询 |
 | `src/data/` | 接口契约、请求、目录刷新、日期窗口、播放和偏好 |

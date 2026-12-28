@@ -22,7 +22,6 @@
     var(--panel-image) center / cover no-repeat,
     var(--surface);
 }
-#options .tools,
 #options .segments,
 .assistant-log {
   gap: calc(6px + var(--spacing, 0px));
