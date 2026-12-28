@@ -236,7 +236,7 @@
     --plot-height: 182px;
   }
 }
-@media (max-width: 760px) {
+@container mapspace (max-width: 760px) {
   #point {
     top: 60px;
     max-height: calc(100dvh - var(--dock) - 72px);
@@ -288,7 +288,7 @@
   }
 }
 
-@media (max-width: 760px) {
+@container mapspace (max-width: 760px) {
   #point {
     --space: 8px;
     --half: 4px;

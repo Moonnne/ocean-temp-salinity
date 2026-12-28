@@ -60,7 +60,7 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
   function resizeWorld(reset: boolean) {
     const size = map.getSize()
     if (!size?.every((v) => v > 0)) return
-    const top = document.querySelector('header')!.getBoundingClientRect().bottom
+    const top = document.querySelector<HTMLElement>('header.glass')!.getBoundingClientRect().bottom
     const end = size[1] - dockHeight()
     globalResolution = Math.max(360 / size[0], 180 / Math.max(1, end - top))
     view.setMinZoom(Math.log2(360 / 256 / globalResolution))
@@ -92,21 +92,21 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
         const scene = events.scene(),
           { scale, smooth, lines, names, contours } = events.colors()
         const drawer = document.querySelector<HTMLElement>('#point:not([hidden]),#management:not([hidden])')
-        const right = drawer ? innerWidth - drawer.offsetLeft + 12 : 100
+        const right = drawer ? map.getSize()![0] - drawer.offsetLeft + 12 : 100
         paint(
           scene,
           scale,
           {
             smooth,
             scale: Number(getComputedStyle(document.documentElement).getPropertyValue('--scale')) || 1,
-            top: document.querySelector('header')!.offsetHeight,
+            top: document.querySelector<HTMLElement>('header.glass')!.offsetHeight,
             moving: inMotion || view.getAnimating() || view.getInteracting(),
             lines,
             names,
             contours,
             left: layerWidth(),
             right,
-            bottom: innerHeight - dockHeight(),
+            bottom: map.getSize()![1] - dockHeight(),
           },
           map.getSize()!,
           extent(),
@@ -163,8 +163,8 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
       units: scene.left.metadata.units,
       missingLayer: scene.left.depthIndex < 0,
       outside: hover[1] < scene.left.metadata.latitude_edges.at(-1)!,
-      right: drawer.hidden ? innerWidth - 98 : drawer.offsetLeft - 8,
-      bottom: innerHeight - dockHeight(),
+      right: drawer.hidden ? map.getSize()![0] - 98 : drawer.offsetLeft - 8,
+      bottom: map.getSize()![1] - dockHeight(),
     }
   }
 

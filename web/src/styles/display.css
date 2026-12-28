@@ -204,7 +204,7 @@ progress:indeterminate {
 .presentation #baseMark {
   top: -36px;
 }
-@media (max-width: 1200px) {
+@container mapspace (max-width: 1200px) {
   .presentation .brand {
     gap: 8px;
   }
@@ -215,7 +215,7 @@ progress:indeterminate {
     font-size: var(--md);
   }
 }
-@media (max-width: 980px) {
+@container mapspace (max-width: 980px) {
   #present {
     display: flex;
     padding: 6px;
@@ -233,7 +233,7 @@ progress:indeterminate {
     display: none;
   }
 }
-@media (max-width: 760px) {
+@container mapspace (max-width: 760px) {
   .presentation #timeInfo {
     min-width: 0;
   }
@@ -268,12 +268,12 @@ progress:indeterminate {
   opacity: 0.68;
 }
 /* Keep the depth control alongside the open drawer. */
-@media (min-width: 570px) {
+@container mapspace (min-width: 570px) {
   body:has(#point:not([hidden]), #management:not([hidden])) #rail {
     right: calc(var(--gutter) + var(--drawer) + 14px);
   }
 }
-@media (max-width: 569px) {
+@container mapspace (max-width: 569px) {
   body:has(#point:not([hidden]), #management:not([hidden])) #rail {
     visibility: hidden;
     pointer-events: none;

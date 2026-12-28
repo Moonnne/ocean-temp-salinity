@@ -80,7 +80,13 @@ export function presentation(
   window.addEventListener(
     'keydown',
     (event) => {
-      if (event.repeat || event.defaultPrevented) return
+      if (
+        event.repeat ||
+        event.defaultPrevented ||
+        (event.target instanceof HTMLElement &&
+          event.target.closest('#assistant,[role=dialog],[role=alertdialog]'))
+      )
+        return
       if (event.key === 'Escape') {
         closeOverlays()
         if (active) exit()

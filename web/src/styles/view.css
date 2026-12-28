@@ -726,7 +726,7 @@ footer.glass {
 #clock {
   white-space: nowrap;
 }
-@media (max-width: 760px) {
+@container mapspace (max-width: 760px) {
   #timeInfo {
     min-width: 0;
     padding-left: 10px;
@@ -879,7 +879,7 @@ footer.glass {
   padding: 0 4px;
   font-size: 12px;
 }
-@media (max-width: 1450px) {
+@container mapspace (max-width: 1450px) {
   #sources > span {
     display: none;
   }
@@ -893,7 +893,7 @@ footer.glass {
     gap: 13px;
   }
 }
-@media (max-width: 1150px) {
+@container mapspace (max-width: 1150px) {
   #transport {
     gap: 4px;
   }
@@ -901,8 +901,8 @@ footer.glass {
     gap: 28px;
   }
 }
-@media (max-width: 980px) {
-  body {
+@container mapspace (max-width: 980px) {
+  .workbench {
     --dock-height: 144px;
     --gutter: 12px;
   }
@@ -945,7 +945,7 @@ footer.glass {
     display: none;
   }
 }
-@media (max-width: 999px) {
+@container mapspace (max-width: 999px) {
   body:has(#options:not([hidden])) :is(.zoom, #scaleBar) {
     display: none;
   }
@@ -953,8 +953,8 @@ footer.glass {
     max-height: calc(100dvh - var(--bar) - var(--dock) - 42px);
   }
 }
-@media (max-width: 760px) {
-  body {
+@container mapspace (max-width: 760px) {
+  .workbench {
     --dock-height: 154px;
   }
   header.glass {
@@ -1004,7 +1004,7 @@ footer.glass {
     font-size: 17px;
   }
 }
-@media (max-width: 410px) {
+@container mapspace (max-width: 410px) {
   #transport {
     gap: 2px;
   }
@@ -1067,7 +1067,7 @@ footer.glass {
     margin-block: 8px 5px;
   }
 }
-@media (max-height: 780px) and (min-width: 1000px) {
+@container mapspace (max-height: 780px) and (min-width: 1000px) {
   #options {
     max-height: calc(100dvh - var(--bar) - var(--dock) - 184px);
   }

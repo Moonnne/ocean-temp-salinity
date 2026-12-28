@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from '../common/AppIcon.vue'
 import { useAssistant } from '../../stores/assistant'
 import { ref, watch, nextTick } from 'vue'
 
@@ -34,10 +35,15 @@ function submit() {
       v-model="message"
       :disabled="!chat.ready"
       maxlength="4000"
-      placeholder="问点数据相关的问题…"
+      placeholder="询问海洋数据…"
       aria-label="消息"
       autocomplete="off"
     />
-    <button type="submit" :disabled="!chat.ready || chat.pending">发送</button>
+    <button v-if="chat.pending" type="button" title="停止生成" @click="chat.cancel">
+      <AppIcon name="stop" />
+    </button>
+    <button v-else type="submit" title="发送" :disabled="!chat.ready || !message.trim()">
+      <AppIcon name="send" />
+    </button>
   </form>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useAssistant } from '../../stores/assistant'
 import { ref, watch } from 'vue'
+import AppIcon from '../common/AppIcon.vue'
 import AssistantMessage from './AssistantMessage.vue'
 
 const chat = useAssistant()
@@ -13,7 +14,7 @@ function follow(force = false) {
     box.scrollTop = box.scrollHeight
 }
 watch(
-  () => [props.visible, chat.ready, chat.history, chat.current.id],
+  () => [chat.ready, chat.history, chat.current.id],
   () => {
     if (props.visible && chat.ready && !chat.history) {
       follow(true)
@@ -29,9 +30,9 @@ watch(
 </script>
 <template>
   <div ref="log" role="log" class="assistant-log" :hidden="!!chat.history" :key="chat.current.id">
-    <p v-if="!chat.messages.length" class="assistant-hint">
-      可以问：南海的水温怎么样、某个格点的表层盐度、现在有哪些预报来源。
-    </p>
+    <div v-if="!chat.messages.length" class="assistant-empty" aria-label="新对话">
+      <AppIcon name="spark" />
+    </div>
     <template v-for="row in chat.messages" :key="row.id">
       <div v-if="row.entry.role === 'user'" class="asst-me">{{ row.entry.text }}</div>
       <AssistantMessage

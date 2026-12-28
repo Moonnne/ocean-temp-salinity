@@ -3,6 +3,8 @@ import AppIcon from './common/AppIcon.vue'
 import ThemePicker from './ThemePicker.vue'
 import { toggleManage } from '../app'
 import { useControls } from '../stores/controls'
+import { useSidebar } from '../ui/assistant'
+const sidebar = useSidebar()
 const ui = useControls()
 </script>
 <template>
@@ -13,6 +15,15 @@ const ui = useControls()
     </div>
     <div class="actions">
       <ThemePicker />
+      <button
+        id="assistantToggle"
+        title="智能助手"
+        aria-controls="assistant"
+        :aria-expanded="sidebar.open"
+        @click="sidebar.open = !sidebar.open"
+      >
+        <AppIcon name="spark" />
+      </button>
       <button
         id="manage"
         :title="ui.hint || '数据与设置'"

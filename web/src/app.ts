@@ -244,7 +244,7 @@ function updateHint(text: string) {
   notice(text)
 }
 export function panel(open: boolean) {
-  if (open && innerWidth < 1000) {
+  if (open && el('stage').clientWidth < 1000) {
     toggleManage(false)
     if (map.point()) unpin()
   }
@@ -259,7 +259,7 @@ export function unpin() {
 }
 export function toggleManage(open: boolean) {
   if (open) {
-    if (innerWidth < 1000) panel(false)
+    if (el('stage').clientWidth < 1000) panel(false)
     if (map.point()) unpin()
   }
   ui.management = open
@@ -326,7 +326,7 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
       },
       onPick() {
         toggleManage(false)
-        if (innerWidth < 1000) panel(false)
+        if (el('stage').clientWidth < 1000) panel(false)
         save()
         queryPoint()
       },
@@ -346,14 +346,14 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
       else panel(false)
     },
   )
-  const narrow = matchMedia('(max-width:999px)')
-  narrow.addEventListener(
-    'change',
-    (e) => {
-      if (e.matches) panel(false)
-    },
-    { signal },
-  )
+  let wide = el('stage').clientWidth >= 1000
+  const sizes = new ResizeObserver(([entry]) => {
+    const next = entry.contentRect.width >= 1000
+    if (wide && !next) panel(false)
+    wide = next
+  })
+  sizes.observe(el('stage'))
+  signal.addEventListener('abort', () => sizes.disconnect(), { once: true })
   function suspend() {
     metadataRequest?.abort()
     clearTimeout(timer)
@@ -446,7 +446,7 @@ export async function init(signal: AbortSignal, overlay: MapOverlay) {
 
   if (signal.aborted) return
   bind(signal, overlay)
-  if (innerWidth <= 760 || innerHeight < 580) panel(false)
+  if (el('stage').clientWidth <= 760 || innerHeight < 580) panel(false)
   void loadPlaces()
     .then(() => {
       if (!signal.aborted) draw()

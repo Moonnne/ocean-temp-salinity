@@ -55,7 +55,7 @@
     }
   }
 }
-@media (max-width: 420px) {
+@container mapspace (max-width: 420px) {
   .brand {
     min-width: 0;
   }
@@ -71,13 +71,6 @@
 :root[data-theme='light'] .ai b {
   color: white;
 }
-:root[data-theme='light'] .assistant-panel {
-  box-shadow: 0 12px 40px #10263a33;
-}
-:root[data-theme='light'] .assistant-fab {
-  box-shadow: 0 4px 18px #10263a38;
-}
-
 .choice-menu {
   max-height: var(--reka-dropdown-menu-content-available-height);
   overflow: auto;

@@ -9,9 +9,11 @@ import LayerPanel from './components/LayerPanel.vue'
 import ManagementPanel from './components/ManagementPanel.vue'
 import PointPanel from './components/PointPanel.vue'
 import PlaybackDock from './components/PlaybackDock.vue'
-import AssistantLauncher from './components/assistant/AssistantLauncher.vue'
+import AssistantSidebar from './components/assistant/AssistantSidebar.vue'
+import { useSidebar } from './ui/assistant'
 
 import { useMapOverlay } from './ui/workbench'
+const sidebar = useSidebar()
 const overlay = useMapOverlay()
 const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
@@ -22,13 +24,17 @@ onMounted(() => {
 })
 </script>
 <template>
-  <OceanMap :overlay="overlay" />
-  <DashboardHeader />
-  <DashboardStatus />
-  <DepthSelector />
-  <LayerPanel />
-  <ManagementPanel />
-  <PointPanel />
-  <PlaybackDock />
-  <AssistantLauncher />
+  <div class="map-space" :inert="sidebar.drawer && sidebar.open">
+    <div class="workbench">
+      <OceanMap :overlay="overlay" />
+      <DashboardHeader />
+      <DashboardStatus />
+      <DepthSelector />
+      <LayerPanel />
+      <ManagementPanel />
+      <PointPanel />
+      <PlaybackDock />
+    </div>
+  </div>
+  <AssistantSidebar />
 </template>
