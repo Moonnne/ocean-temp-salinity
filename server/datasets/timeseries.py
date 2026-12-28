@@ -116,7 +116,7 @@ def compare_series(entry, depth, x, y, days, now):
     return dict(entry.identity, rows=rows, daily=daily, **daily[days[7].isoformat()])
 
 
-def point_series(dataset_id, base, lon, lat, depth, forecast_id=None):
+def point_series(dataset_id, base, lon, lat, depth, forecast_id=None, *, versions=None):
     selected = resolve(dataset_id, forecast_id) if forecast_id is not None else None
     variable = FIELD_TYPES[dataset_id].variable
     x, y, cell = cell_at(lon, lat)
@@ -129,7 +129,11 @@ def point_series(dataset_id, base, lon, lat, depth, forecast_id=None):
         if not stamp or not grid.units:
             return None
         units = units or grid.units
-        return _sample(grid, stamp, depth, x, y) if grid.units == units else None
+        sample = _sample(grid, stamp, depth, x, y) if grid.units == units else None
+        if versions is not None and sample is not None:
+            key = grid.forecast["forecast_id"] if grid.forecast else "source"
+            versions.setdefault(key, {})[stamp[:10]] = grid.public_version
+        return sample
 
     def source_value(day):
         path = source / service.daily_name(variable, day)

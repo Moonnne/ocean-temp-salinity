@@ -1,10 +1,15 @@
 export const names: Record<string, string> = {
+  region_info: '查找海域',
   list_datasets: '查询数据集',
   dataset_metadata: '读取数据集信息',
   list_forecast_series: '查询预报来源',
   point_timeseries: '读取格点时间序列',
 }
 export const fields: Record<string, string> = {
+  region_id: '海域',
+  show_on_map: '切换视角',
+  start_offset: '起始偏移 (天)',
+  end_offset: '结束偏移 (天)',
   dataset_id: '数据集',
   time: '时次',
   base_date: '基准日',

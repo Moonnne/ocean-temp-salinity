@@ -281,7 +281,10 @@ test('marine names and current names retain both languages without a city index'
 })
 test('atlas retains bilingual marine data and filters minor cities only', async () => {
   const { readFile } = await import('node:fs/promises')
-  const places = JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8'))
+  const places = [
+    ...JSON.parse(await readFile(new URL('../../server/assistant/regions.json', import.meta.url), 'utf8')),
+    ...JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8')),
+  ]
   assert.ok(places.some(([, , , kind, cn, en]) => kind === 0 && cn === '东海' && en === 'East China Sea'))
   assert.ok(places.some(([, , , kind, cn, en]) => kind === 2 && cn === '上海' && en === 'Shanghai'))
   assert.ok(places.filter((row) => row[3] === 2).every((row) => row[2] >= 5))
@@ -290,7 +293,10 @@ test('atlas retains bilingual marine data and filters minor cities only', async 
 test('map builds reject a second hierarchy for a province and retain sea labels', async () => {
   checkAtlas()
   const { readFile } = await import('node:fs/promises')
-  const rows = JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8'))
+  const rows = [
+    ...JSON.parse(await readFile(new URL('../../server/assistant/regions.json', import.meta.url), 'utf8')),
+    ...JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8')),
+  ]
   const { PlaceKind, places } = await vite.ssrLoadModule('/src/map/placeNames.ts')
   assert.ok(places.some(([, , , name, en]) => name === '台湾东部海域' && en === 'East of Taiwan'))
   const province = rows.find((row) => row[4] === '台湾')
@@ -609,4 +615,14 @@ test('incomplete color edits retain the preceding valid theme settings', async (
   assert.equal(next.dark, old.dark)
   assert.equal(next.glass, true)
   assert.equal(normalize({ ...next, dark: '#fefefe' }, next).dark, '#fefefe')
+})
+
+test('daily selection preserves a non-midnight source and rejects ambiguous intraday times', async () => {
+  const { dailyTime } = await vite.ssrLoadModule('/src/data/timeline.ts')
+  const day = '2026-12-05',
+    noon = day + 'T12:00:00Z',
+    midnight = day + 'T00:00:00Z'
+  assert.equal(dailyTime([noon], day), noon)
+  assert.equal(dailyTime([noon, midnight], day), midnight)
+  assert.equal(dailyTime([noon, day + 'T18:00:00Z'], day), undefined)
 })

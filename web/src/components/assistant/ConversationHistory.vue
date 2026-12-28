@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AssistantScroll from './AssistantScroll.vue'
 import AppIcon from '../common/AppIcon.vue'
 import { useAssistant } from '../../stores/assistant'
 import { ref } from 'vue'
@@ -21,30 +22,30 @@ function remove() {
 }
 </script>
 <template>
-  <div v-if="chat.history" class="asst-history">
-    <p v-if="!chat.history.length" class="assistant-hint">暂无历史对话</p>
-    <div v-for="item in chat.history" :key="item.id" class="asst-history-row">
-      <button
-        class="asst-open-thread"
-        :class="{ selected: chat.current.id === item.id }"
-        :title="item.title"
-        @click="chat.select(item.id)"
-      >
-        <span>{{ item.title }}</span
-        ><time>{{ new Date(item.updated).toLocaleString('zh-CN', { hour12: false }) }}</time>
-      </button>
-      <button
-        class="asst-delete"
-        :aria-label="'删除' + item.title"
-        title="删除对话"
-        @click="selected = item.id"
-      >
-        <AppIcon name="trash" />
-      </button>
-    </div>
-  </div>
-
-  <AlertDialogRoot :open="!!selected" @update:open="!$event && (selected = '')">
+  <AssistantScroll v-if="chat.history"
+    ><div class="asst-history">
+      <p v-if="!chat.history.length" class="assistant-hint">暂无历史对话</p>
+      <div v-for="item in chat.history" :key="item.id" class="asst-history-row">
+        <button
+          class="asst-open-thread"
+          :class="{ selected: chat.current.id === item.id }"
+          :title="item.title"
+          @click="chat.select(item.id)"
+        >
+          <span>{{ item.title }}</span
+          ><time>{{ new Date(item.updated).toLocaleString('zh-CN', { hour12: false }) }}</time>
+        </button>
+        <button
+          class="asst-delete"
+          :aria-label="'删除' + item.title"
+          title="删除对话"
+          @click="selected = item.id"
+        >
+          <AppIcon name="trash" />
+        </button>
+      </div>
+    </div> </AssistantScroll
+  ><AlertDialogRoot :open="!!selected" @update:open="!$event && (selected = '')">
     <AlertDialogPortal>
       <AlertDialogOverlay class="history-shade" />
       <AlertDialogContent class="history-confirm" @escape-key-down="$event.stopPropagation()">

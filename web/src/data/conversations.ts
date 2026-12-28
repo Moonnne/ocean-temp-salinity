@@ -1,10 +1,10 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { attachments } from './attachments'
 import type { Entry } from './assistant'
 
 export type Conversation = { id: string; title: string; updated: number; entries: Entry[] }
 export type Preview = Omit<Conversation, 'entries'>
 const activeKey = 'ots-assistant-active'
-const legacyKey = 'ots-assistant-log'
 const validId = /^[a-f0-9]{32}$/
 
 export function newConversation(): Conversation {
@@ -38,39 +38,11 @@ export class Conversations {
       },
     })
     this.db = db
-    await this.migrate()
   }
 
   close() {
     this.db?.close()
     this.db = undefined
-  }
-
-  private async migrate() {
-    let raw: string | null
-    try {
-      raw = localStorage.getItem(legacyKey)
-    } catch {
-      return
-    }
-    if (raw) {
-      const old: unknown = JSON.parse(raw)
-      if (!Array.isArray(old)) return
-      const entries = old
-        .filter((e) => e && typeof e.text === 'string' && ['user', 'assistant'].includes(e.role))
-        .slice(-60)
-      if (entries.length) {
-        const thread = newConversation()
-        const id = document.cookie.match(/(?:^|;\s*)ots_assistant_session=([0-9a-f]{32})(?:;|$)/)?.[1]
-        if (id && validId.test(id)) thread.id = id
-        thread.entries = entries
-        thread.title = entries.find((e) => e.role === 'user')?.text.slice(0, 36) || '历史对话'
-        await this.save(thread)
-        this.select(thread.id)
-      }
-      localStorage.removeItem(legacyKey)
-    }
-    document.cookie = 'ots_assistant_session=; path=/; max-age=0; SameSite=Lax'
   }
 
   select(id: string) {
@@ -97,7 +69,14 @@ export class Conversations {
     return items.sort((a, b) => b.updated - a.updated)
   }
   async get(id: string): Promise<Conversation | undefined> {
-    return this.db ? this.db.get('threads', id) : this.transient.get(id)
+    const thread = this.db ? await this.db.get('threads', id) : this.transient.get(id)
+    for (const entry of thread?.entries ?? []) {
+      if (entry.attachments)
+        entry.attachments = attachments(entry.attachments, entry.tools ?? []).filter(
+          (a) => a.type === 'series_card',
+        )
+    }
+    return thread
   }
   async save(thread: Conversation) {
     thread.updated = Date.now()

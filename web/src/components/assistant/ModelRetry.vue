@@ -26,32 +26,9 @@ watch(
 )
 </script>
 <template>
-  <div class="model-retry" role="status">
+  <div class="model-retry asst-wait" role="status">
     <AppIcon name="refresh" />
     <span>{{ seconds ? '等待重试' : '正在重连' }} {{ state.attempt }}/{{ state.max_retries }}</span>
     <time v-if="seconds" aria-live="off">{{ seconds }} 秒</time>
   </div>
 </template>
-<style scoped>
-.model-retry {
-  display: flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 8px;
-  padding: 8px 12px;
-  color: var(--control-text);
-  font-size: 13px;
-  border: 1px solid var(--bubble-line);
-  border-radius: var(--control);
-  background: var(--bubble-fill);
-}
-.model-retry i,
-time {
-  color: var(--accent);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .model-retry i {
-    animation: asstSpin 1.6s linear infinite;
-  }
-}
-</style>

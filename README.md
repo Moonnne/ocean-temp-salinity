@@ -67,6 +67,6 @@ npm run dev
 
 源场和预报都按 `cmems_mod_glo_phy-<变量>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc` 命名，温盐变量使用 `zlib + shuffle` 一级无损压缩。算法和模型沿用源场的网格、深度、单位和缺测掩膜，更新数值及预测有效日。[预测日文件格式](API.md)
 
-**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，上游按 OpenAI 兼容协议调用，默认指向 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`，改 `assistant.base_url` 与 `assistant.model` 即可换成其它兼容服务；`POST /api/v1/assistant/chat/stream` 提供逐字推送。模型只能调用 `server/assistant/tools.py` 注册的四个只读工具读取已发布源场和预报，不能上传、同步、触发预测或修改配置。词表拦截明显越界的请求。启用助手后，上游服务会收到问题、相关对话历史和只读工具结果。共享部署时请在网关配置鉴权和限流。助手使用 IndexedDB 保存多会话历史和可展开的工具记录。后端按需恢复上下文，进程内问答缓存预算约 8 MiB，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)，分层与实现细节见[智能问答助手](docs/智能问答助手.md)。
+**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，上游按 OpenAI 兼容协议调用，默认指向 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`，改 `assistant.base_url` 与 `assistant.model` 即可换成其它兼容服务；`POST /api/v1/assistant/chat/stream` 提供逐字推送。模型只能调用 `server/assistant/tools.py` 注册的五个只读工具查询海域、已发布源场和预报，不能上传、同步、触发预测或修改配置。词表拦截明显越界的请求。启用助手后，上游服务会收到问题、相关对话历史、只读工具结果和可用的地图上下文（含选点及按需发送的视野）。助手可显示格点图卡，有明确定位意图时自动移动地图，支持撤销。纯数据查询保持视野。共享部署时请在网关配置鉴权和限流。助手使用 IndexedDB 保存多会话历史和可展开的工具记录。后端按需恢复上下文，进程内问答缓存预算约 8 MiB，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)，分层与实现细节见[智能问答助手](docs/智能问答助手.md)。
 
 后端接口在 `server/api/`，数据处理在 `server/datasets/`，对话助手在 `server/assistant/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[协作规范](AGENT.md)。

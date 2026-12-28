@@ -13,7 +13,7 @@ from server.assistant import prompts
 
 log = logging.getLogger(__name__)
 MAX_RESPONSE_BYTES = 1024 * 1024
-INVALID_RESPONSE = "Assistant service returned an unexpected response."
+INVALID_RESPONSE = "回答未能完整接收，请再试一次。"
 
 
 class UpstreamError(Exception):
@@ -128,9 +128,9 @@ def _request(settings, key, messages, use_tools, *, stream):
             if not response.is_success:
                 log.warning("Assistant upstream rejected request (HTTP %s)", response.status_code)
                 if response.status_code in (408, 429, 500, 502, 503, 504):
-                    raise RetryableError("Assistant service is unavailable.",
+                    raise RetryableError("模型服务繁忙，请稍后再试。",
                                          _retry_after(response.headers.get("Retry-After")))
-                raise UpstreamError("Assistant service rejected the request.")
+                raise UpstreamError("模型服务未接受请求，请稍后再试。")
             if stream:
                 for chunk in _events(response):
                     started = True
@@ -143,7 +143,7 @@ def _request(settings, key, messages, use_tools, *, stream):
     except httpx.TransportError as exc:
         failure = UpstreamError if started else RetryableError
         log.warning("Assistant transport failed (%s)", type(exc).__name__)
-        raise failure("Assistant service is unavailable.") from None
+        raise failure("回答中断了，请重新提问。" if started else "暂时无法连接模型，请稍后再试。") from None
     except (ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL):
         raise UpstreamError(INVALID_RESPONSE) from None
 

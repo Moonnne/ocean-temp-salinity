@@ -10,6 +10,7 @@ from typing import Annotated, NotRequired, TypedDict
 
 from pydantic import AfterValidator, Field, FiniteFloat, TypeAdapter, ValidationError
 
+from server.assistant.attachments import ALIASES, REGIONS
 from server.datasets import forecast_catalog, service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.forecast_storage import PROVIDERS
@@ -57,7 +58,22 @@ class ForecastArguments(TypedDict, total=False):
     method: Identifier
 
 
+class RegionArguments(TypedDict):
+    region_id: Annotated[str, Field(min_length=1, max_length=80)]
+    show_on_map: bool
+
+
+def region_info(arguments):
+    key = ALIASES.get(arguments["region_id"].strip().casefold())
+    if not key:
+        raise InvalidArgument("未找到这个海域，请核对地名或询问经纬度。")
+    return dict(region_id=key, samples=REGIONS[key])
+
+
 class PointArguments(TypedDict):
+    show_on_map: NotRequired[bool]
+    start_offset: NotRequired[Annotated[int, Field(ge=-7, le=7)]]
+    end_offset: NotRequired[Annotated[int, Field(ge=-7, le=7)]]
     dataset_id: DatasetId
     base_date: NotRequired[str]
     longitude: FiniteFloat
@@ -116,7 +132,9 @@ def list_forecast_series(arguments):
             for entry in entries[:MAX_SERIES]]
 
 
-def point_series_at(arguments):
+def point_series_at(arguments, *, versions=None):
+    if arguments.get("start_offset", -7) > arguments.get("end_offset", 7):
+        raise InvalidArgument("起始日不能晚于结束日。")
     dataset_id = arguments["dataset_id"]
     longitude, latitude = arguments["longitude"], arguments["latitude"]
     depth = arguments.get("depth_m")
@@ -131,7 +149,13 @@ def point_series_at(arguments):
         if raw is None:
             raw = latest
         if depth is None:
-            if raw != latest:
+            if arguments.get("forecast_id"):
+                entry = forecast_catalog.resolve(dataset_id, arguments["forecast_id"])
+                stamp = daily_stamp([t for t in entry.files if t[:10] == raw])
+                if not stamp:
+                    raise InvalidArgument("No published forecast layer for this date.")
+                grid = entry.grid(stamp)
+            elif raw != latest:
                 stamp = daily_stamp([t for t in grid.available_times if t[:10] == raw])
                 if not stamp:
                     raise InvalidArgument("No published surface layer for this date.")
@@ -144,7 +168,7 @@ def point_series_at(arguments):
     if base.isoformat() != raw:
         raise InvalidArgument("Invalid base_date: use YYYY-MM-DD.")
     result = jsonable(point_series(dataset_id, base, longitude, latitude, depth,
-                                   arguments.get("forecast_id")))
+                                   arguments.get("forecast_id"), versions=versions))
     # Keep the exact scores for the requested day. The other 14 playback windows
     # and repeated version strings can exhaust the model context before MAE/RMSE.
     if "comparison" in result:
@@ -173,6 +197,7 @@ class Tool:
 
 
 REGISTRY = {
+    "region_info": Tool(RegionArguments, region_info),
     "list_datasets": Tool(NoArguments, list_datasets),
     "dataset_metadata": Tool(MetadataArguments, dataset_metadata),
     "list_forecast_series": Tool(ForecastArguments, list_forecast_series),
@@ -192,7 +217,7 @@ def _invalid(exc, arguments):
     return f"Invalid {key}."
 
 
-def call(name, arguments):
+def call(name, arguments, *, versions=None):
     """Validate before accessing data and keep storage errors out of tool output."""
     tool = REGISTRY.get(name)
     if tool is None:
@@ -204,6 +229,8 @@ def call(name, arguments):
     except ValidationError as exc:
         return {"error": _invalid(exc, arguments)}
     try:
+        if versions is not None and name == "point_timeseries":
+            return tool.handler(parsed, versions=versions)
         return tool.handler(parsed)
     except InvalidArgument as exc:
         return {"error": str(exc)}

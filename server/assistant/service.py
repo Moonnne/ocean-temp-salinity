@@ -4,9 +4,10 @@ import json
 from time import perf_counter, sleep
 
 from server.assistant import memory, prompts, scope, tools, upstream
+from server.assistant.attachments import Exchange
 from server.assistant.upstream import INVALID_RESPONSE, UpstreamError
 
-FALLBACK = "抱歉，本次没有生成可读回答。请补充数据集、经纬度、深度和 UTC 日期后重新提问。"
+FALLBACK = "这次没能整理出完整的回答，请再试一次。"
 MARKUP = "DSML"
 MAX_CALLS = 12
 MAX_TOOL_REQUESTS = 64  # Bound rejected calls as well as executed ones.
@@ -107,6 +108,8 @@ def _summary(name, result, ok):
     """Only small, public summaries go to the browser, never the raw tool result."""
     if not ok:
         return "查询未完成，请检查参数或数据可用性"
+    if name == "region_info":
+        return result["region_id"]
     if name == "list_datasets":
         return f"已发布 {sum(bool(row.get('published')) for row in result)} 个源场"
     if name == "list_forecast_series":
@@ -121,7 +124,7 @@ def _summary(name, result, ok):
     return "查询完成"
 
 
-def _execute(reply, messages, trace):
+def _execute(reply, messages, trace, exchange):
     calls = reply["tool_calls"]
     messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls})
     for item in calls:
@@ -130,20 +133,27 @@ def _execute(reply, messages, trace):
         tool = tools.REGISTRY.get(name)
         schema = tool.schema["properties"] if tool else {}
         public = {k: v for k, v in (arguments or {}).items()
-                  if k in schema and (type(v) in (float, int) or isinstance(v, str) and len(v) <= 80)}
+                  if k in schema and (type(v) in (float, int, bool) or isinstance(v, str) and len(v) <= 80)}
         record = dict(call_id=str(len(trace) + 1), name=name if tool else "unknown",
                       arguments=public)
         yield {"type": "tool_start", **record}
         started = perf_counter()
+        versions = {}
         if len(trace) >= MAX_CALLS:
             result = {"error": "Tool call budget for this turn is exhausted."}
         elif arguments is None:
             result = {"error": "Arguments must be a JSON object."}
+        elif exchange and name == "point_timeseries":
+            result = tools.call(name, arguments, versions=versions)
         else:
             result = tools.call(name, arguments)
         content, ok = tools.encode_result(result)
         record.update(ok=ok, duration_ms=round((perf_counter() - started) * 1000, 2),
                       summary=_summary(name, result, ok))
+        if ok and exchange and name == "region_info":
+            exchange.region(record["call_id"], result["region_id"], arguments["show_on_map"])
+        if ok and exchange and name == "point_timeseries":
+            exchange.point(record["call_id"], result, versions, arguments)
         trace.append(record)
         messages.append({"role": "tool", "tool_call_id": item["id"], "content": content})
         yield {"type": "tool_end", **record}
@@ -153,33 +163,38 @@ def clear_session(session_id):
     memory.sessions.clear(session_id)
 
 
-def _turn(settings, message, history, session_id, *, streaming, resume=False):
+def _turn(settings, message, history, session_id, *, streaming, resume=False, map_context=None):
     key = settings.api_key.get_secret_value().strip()
     if not key:
-        raise NotConfigured("Assistant is not configured.")
+        raise NotConfigured("智能助手尚未配置，请联系管理员。")
     if scope.off_topic(message):
-        return _blocked(settings)
+        return _blocked(settings, streaming)
     token = memory.sessions.begin(session_id) if session_id and settings.memory_messages else None
     stored = memory.sessions.history(session_id, settings.memory_messages, settings.session_ttl_seconds)
     if resume and settings.memory_messages and not stored and not history:
         return iter([{"type": "history_required"}])
     context = stored or (list(history)[-settings.memory_messages:] if settings.memory_messages else [])
     try:
+        exchange = Exchange(map_context, message) if map_context else None
         prompt = prompts.load().system_message()
+        if exchange:
+            prompt += "\n" + prompts.load().map_context + "\n" + exchange.prompt()
     except prompts.PromptError as exc:
         raise NotConfigured(str(exc)) from None
     messages = [{"role": "system", "content": prompt}, *context,
                 {"role": "user", "content": message}]
-    return _run(settings, key, messages, session_id, streaming, context if not stored else (), token)
+    return _run(settings, key, messages, session_id, streaming, context if not stored else (), token, exchange)
 
 
-def _blocked(settings):
+def _blocked(settings, streaming):
     yield {"type": "delta", "text": scope.REFUSAL}
-    yield {"type": "done", "reply": scope.REFUSAL, "model": settings.model,
-           "tool_calls": [], "blocked": True}
+    result = dict(type="done", reply=scope.REFUSAL, model=settings.model, blocked=True)
+    if not streaming:
+        result["tool_calls"] = []
+    yield result
 
 
-def _run(settings, key, messages, session_id, streaming, restored, token):
+def _run(settings, key, messages, session_id, streaming, restored, token, exchange):
     """Both endpoints share the same budgets, tool execution and memory commit."""
     user = messages[-1]
     trace, usage = [], None
@@ -210,7 +225,7 @@ def _run(settings, key, messages, session_id, streaming, restored, token):
             break
         if not use_tools:
             raise UpstreamError(INVALID_RESPONSE)
-        yield from _execute(reply, messages, trace)
+        yield from _execute(reply, messages, trace, exchange)
 
     text = (reply.get("content") or "").strip()
     if MARKUP in text and not streaming:
@@ -224,8 +239,11 @@ def _run(settings, key, messages, session_id, streaming, restored, token):
     elif len(text) <= 4000:
         memory.sessions.remember(session_id, [user, {"role": "assistant", "content": text}],
                                  settings.memory_messages, settings.session_ttl_seconds, restored=restored, token=token)
-    result = dict(type="done", reply=text, model=settings.model, tool_calls=trace)
+    result = dict(type="done", reply=text, model=settings.model)
+    if exchange and text != FALLBACK:
+        result.update(exchange.finish())
     if not streaming:
+        result["tool_calls"] = trace
         result["usage"] = usage if isinstance(usage, dict) else None
     yield result
 
@@ -240,9 +258,10 @@ def _stream(events, defer_wait):
         yield {"type": "error", "message": str(exc)}
 
 
-def stream(settings, message, history=(), session_id=None, *, resume=False, defer_wait=False):
+def stream(settings, message, history=(), session_id=None, *, resume=False, defer_wait=False, map_context=None):
     """The HTTP event consumer defers retry waits to the cancellable async response."""
-    return _stream(_turn(settings, message, history, session_id, streaming=True, resume=resume), defer_wait)
+    return _stream(_turn(settings, message, history, session_id, streaming=True, resume=resume,
+                         map_context=map_context), defer_wait)
 
 
 def chat(settings, message, history=(), session_id=None):

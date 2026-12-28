@@ -1,9 +1,11 @@
+import { assistantMap } from '../ui/assistantMap'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { Conversations, newConversation, type Preview } from '../data/conversations'
 import { ask, clearSession, type Entry, type ToolStep, type RetryInfo } from '../data/assistant'
 
 export const useAssistant = defineStore('assistant', () => {
+  const map = assistantMap()
   const archive = new Conversations()
   // Keep saved records cloneable by IndexedDB. Only the current turn changes during streaming.
   const current = shallowRef(newConversation())
@@ -54,6 +56,7 @@ export const useAssistant = defineStore('assistant', () => {
   }
   void restore()
   function cancel() {
+    map.stop()
     retry.value = undefined
     controller?.abort()
     controller = undefined
@@ -73,6 +76,7 @@ export const useAssistant = defineStore('assistant', () => {
     history.value = null
   }
   async function list() {
+    map.stop()
     const n = ++navigation
     try {
       const previews = await archive.list()
@@ -95,6 +99,7 @@ export const useAssistant = defineStore('assistant', () => {
         return
       }
       cancel()
+      map.reset()
       current.value = next
       archive.select(next.id)
       back()
@@ -122,6 +127,8 @@ export const useAssistant = defineStore('assistant', () => {
   async function submit(message: string) {
     if (!ready.value || pending.value || !message.trim()) return
     cancel()
+    const started = performance.now()
+    const action = map.begin(message)
     const request = new AbortController()
     controller = request
     const signal = request.signal
@@ -148,9 +155,15 @@ export const useAssistant = defineStore('assistant', () => {
         (state) => {
           if (!signal.aborted) retry.value = state
         },
+        action.context,
       )
       if (signal.aborted) return
       Object.assign(answer, { text: result.text, blocked: result.blocked, tools: result.tools })
+      answer.duration = Math.round(performance.now() - started)
+      if (result.attachments?.length) {
+        answer.attachments = result.attachments.filter((a) => a.type === 'series_card')
+        action.finish(key(answer), result.attachments, result.tools)
+      }
       const next = { ...thread, entries: [...thread.entries, question, answer] }
       archive.select(thread.id)
       const save = archive.save(next).catch(() => {
@@ -179,6 +192,7 @@ export const useAssistant = defineStore('assistant', () => {
   }
 
   return {
+    map,
     current,
     ready,
     notice,

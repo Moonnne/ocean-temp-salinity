@@ -1,4 +1,7 @@
 import type { MapOverlay } from './ui/workbench'
+import type { MapContext, Target } from './data/attachments'
+import { bounds } from './map/world'
+import { TileLoader } from './map/tiles'
 import { nextTick } from 'vue'
 import { useControls } from './stores/controls'
 import { useLayers } from './ui/layers'
@@ -40,6 +43,7 @@ const timeline = new Timeline(
   },
 )
 export const player = transport(timeline, () => {
+  revision++
   clearTimeout(timer)
   resume = false
 })
@@ -150,7 +154,14 @@ export function chooseDate(value: string) {
   ui.base = value
   restart()
 }
-function restart(wanted?: string, depth = timeline.depth) {
+function availableModes() {
+  const modes: [Mode, string][] = []
+  if (source && ui.forecast) modes.push(['combined', '源场 + 预报'])
+  if (source) modes.push(['source', '仅源场'])
+  if (ui.forecast) modes.push(['forecast', '仅预报'])
+  return modes
+}
+function restart(wanted?: string, depth = timeline.depth, prepared?: Scene['left'], autoplay = false) {
   clearTimeout(timer)
   player.cancel()
   resume = false
@@ -173,7 +184,8 @@ function restart(wanted?: string, depth = timeline.depth) {
   draw()
   ui.depthReady = false
   ui.retry = false
-  timeline.seek(index)
+  if (prepared) timeline.present(index, prepared)
+  else timeline.seek(index, autoplay)
 }
 function layerBusy(busy: boolean) {
   ui.busy = busy
@@ -214,10 +226,7 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
     const result = hasSource ? await api.metadata(catalog.dataset, undefined, controller.signal) : undefined
     if (id !== loading) return
     source = result
-    const modes: [Mode, string][] = []
-    if (source && ui.forecast) modes.push(['combined', '源场 + 预报'])
-    if (source) modes.push(['source', '仅源场'])
-    if (ui.forecast) modes.push(['forecast', '仅预报'])
+    const modes = availableModes()
     ui.modes = modes
     ui.mode = modes.find(([v]) => v === (initial ? prefs.mode : ui.mode))?.[0] ?? modes[0]?.[0] ?? 'source'
     if (!refresh) layers.resetColors(ds, initial ? prefs : undefined)
@@ -247,6 +256,7 @@ export function panel(open: boolean) {
   draw()
 }
 export function unpin() {
+  revision++
   map.clear()
   save()
   point.clear()
@@ -314,12 +324,18 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
       },
       onMove() {
         save()
+        if (placed && placed === camera()) {
+          placed = ''
+          return
+        }
+        placed = ''
         schedule()
       },
       onResize() {
         schedule()
       },
       onPick() {
+        revision++
         toggleManage(false)
         if (el('workspace').clientWidth < 1000) panel(false)
         save()
@@ -479,4 +495,166 @@ export async function init(signal: AbortSignal, overlay: MapOverlay) {
   const task = setInterval(poll, interval)
   signal.addEventListener('abort', () => clearInterval(task), { once: true })
   document.addEventListener('visibilitychange', poll, { signal })
+}
+
+// Prepare one exact frame off-screen. A stale request cannot replace a newer user selection.
+let revision = 0,
+  placed = ''
+const camera = () => JSON.stringify(map.viewport())
+export function mapKey(includeCamera = true) {
+  if (!map || !catalog?.ready || !scene || (includeCamera && map.moving())) return ''
+  return JSON.stringify([
+    includeCamera ? camera() : null,
+    map.point(),
+    catalog.dataset,
+    ui.mode,
+    ui.base,
+    ui.forecast?.forecast_id,
+    timeline.playing ? null : scene.left.metadata.version,
+    timeline.playing ? null : frameTime(),
+    timeline.depth,
+    timeline.playing,
+    timeline.playing ? null : ui.index,
+    loading,
+    ui.options,
+    ui.management,
+    layers.low,
+    layers.high,
+    layers.steps,
+    layers.palette,
+    revision,
+  ])
+}
+export function freezeMap(message: string, request_id: string): MapContext | undefined {
+  const frame = scene?.left
+  if (!frame || !catalog.ready || frame.depthIndex < 0) return
+  const meta = frame.metadata
+  return {
+    version: 1,
+    request_id,
+    revision,
+    dataset_id: meta.dataset_id,
+    day: meta.selected_time.slice(0, 10),
+    base_date: ui.base,
+    depth_m: meta.depths_m[frame.depthIndex],
+    forecast_id: meta.forecast_id,
+    point: map.point(),
+    bounds: /视野|当前范围|屏幕/.test(message) ? bounds(map.viewport().extent) : undefined,
+  }
+}
+
+async function travel(
+  destination: ReturnType<typeof map.viewport>,
+  cancel: AbortSignal,
+  active: () => boolean,
+) {
+  player.cancel()
+  clearTimeout(timer)
+  resume = false
+  timeline.stop()
+  const state = mapKey(false)
+  const completed = await map.fly(destination, cancel)
+  if (!completed || cancel.aborted || !active() || !state || state !== mapKey(false)) {
+    if (!map.moving()) schedule()
+    return false
+  }
+  clearTimeout(timer)
+  return true
+}
+
+export async function locate(target: Target, box: number[], signal: AbortSignal, active: () => boolean) {
+  if (!mapKey() || !scene) throw Error('请等待地图就绪')
+  const old = {
+    view: map.viewport(),
+    pin: map.point(),
+    dataset: catalog.find()!,
+    source,
+    mode: ui.mode,
+    forecast: ui.forecast,
+    base: ui.base,
+    stamp: frameTime(),
+    depth: timeline.depth,
+    playing: timeline.playing,
+    colors: layers.preferences(),
+    tab: point.tab,
+    options: ui.options,
+    management: ui.management,
+  }
+  if (old.playing) timeline.stop()
+  const before = mapKey()
+  function checkCurrent() {
+    signal.throwIfAborted()
+    if (before !== mapKey() || !active()) throw Error('视图已变化，请手动定位')
+  }
+  try {
+    return await prepare()
+  } catch (err) {
+    if (old.playing && before === mapKey()) timeline.seek(timeline.index, true)
+    throw err
+  }
+
+  async function prepare() {
+    if (!scene) throw Error('请等待地图就绪')
+    const inspect = target.type === 'inspect_point'
+    const view = map.target(box, inspect)
+    let data
+    if (inspect) {
+      if (map.isLand(target.center)) throw Error('格点位于陆地')
+      const { resolvePoint } = await import('./data/assistantFrame')
+      checkCurrent()
+      data = await resolvePoint(target, catalog.directory, old.source, old.forecast, signal)
+      checkCurrent()
+    }
+    const meta = data?.meta ?? scene.left.metadata
+    const depth = data?.depth ?? timeline.depth
+    const field = await new TileLoader().load(meta, depth, view, signal, false, scene.left)
+    checkCurrent()
+    if (field.depthIndex < 0 || !field.tiles.size) throw Error('当前层没有可用数据')
+    function restore() {
+      revision++
+      catalog.dataset = old.dataset.dataset_id
+      source = old.source
+      ui.mode = old.mode
+      ui.forecast = old.forecast
+      ui.modes = availableModes()
+      ui.base = old.base
+      point.tab = old.tab
+      ui.management = old.management
+      ui.options = old.options
+      layers.resetColors(old.dataset, { ...old.colors, colorDataset: old.dataset.dataset_id })
+      map.place(old.view, old.pin)
+      placed = camera()
+      restart(old.stamp, old.depth, undefined, old.playing)
+    }
+    if (!(await travel(view, signal, active))) throw Error('定位已取消')
+    try {
+      revision++
+      if (inspect && data) {
+        const { dataset, selected } = data
+        catalog.dataset = dataset.dataset_id
+        source = data.source
+        ui.base = target.day
+        ui.forecast = selected
+        ui.modes = availableModes()
+        ui.mode = target.forecast_id ? 'forecast' : selected ? 'combined' : 'source'
+        if (old.dataset.dataset_id !== dataset.dataset_id) layers.resetColors(dataset)
+        point.tab = 'time'
+        ui.management = false
+        ui.options = false
+      }
+      map.place(view, inspect ? target.center : undefined)
+      placed = camera()
+      if (inspect) restart(meta.selected_time, depth, field)
+      else timeline.present(timeline.index, field)
+    } catch (e) {
+      restore()
+      throw e
+    }
+    const applied = mapKey()
+    return async (cancel: AbortSignal) => {
+      if (!applied || applied !== mapKey() || !(await travel(old.view, cancel, active))) return false
+      restore()
+      return true
+    }
+  }
 }

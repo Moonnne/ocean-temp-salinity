@@ -60,13 +60,16 @@ export enum PlaceKind {
   Region = 5,
 }
 export const regions = new Set(['格陵兰岛', '南极洲', '非洲', '撒哈拉沙漠'])
-type Place = [number, number, number, PlaceKind, string, string]
+export type Place = [number, number, number, PlaceKind, string, string, number[]?]
 export let gazetteer: Place[] = []
 export const placeCount = () => gazetteer.length
 export async function loadPlaces() {
-  const response = await fetch(namesUrl, { signal: AbortSignal.timeout(12000) })
+  const [{ default: marine }, response] = await Promise.all([
+    import('../../../server/assistant/regions.json'),
+    fetch(namesUrl, { signal: AbortSignal.timeout(12000) }),
+  ])
   if (!response.ok) throw Error('地名数据不可用')
-  gazetteer = await response.json()
+  gazetteer = (marine as Place[]).concat(await response.json())
 }
 
 export const translations: Record<string, string> = {

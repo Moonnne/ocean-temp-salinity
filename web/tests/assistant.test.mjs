@@ -110,7 +110,7 @@ test('restore missing context once without re-sending tool traces', async (t) =>
       : stream(
           { type: 'tool_start', ...tool },
           { type: 'tool_end', ...completed },
-          { type: 'done', reply: '温度和盐度', session_id: session, tool_calls: [completed] },
+          { type: 'done', reply: '温度和盐度', session_id: session },
         )
     return new Response(events, { headers: { 'Content-Type': 'text/event-stream' } })
   })
@@ -138,7 +138,7 @@ test('restore missing context once without re-sending tool traces', async (t) =>
     { type: 'tool_start', ...tool },
     { type: 'tool_end', ...completed },
   ])
-  assert.deepEqual(result.tools, [completed])
+  assert.deepEqual(result.tools, [{ type: 'tool_end', ...completed }])
 })
 
 test('transient history remains bounded and supports deletion without IndexedDB', async () => {
@@ -196,4 +196,214 @@ test('only the final state of each streamed tool is retained without a redundant
     () => {},
   )
   assert.deepEqual(result.tools, [end])
+})
+
+test('Markdown, safe links, task lists, footnotes and LaTeX share one renderer', async () => {
+  const { renderMarkdown } = await vite.ssrLoadModule('/src/data/markdown.ts')
+  const text = '## 水温\n\n> **南海** ~~盐度~~\n\n- [x] 完成\n\n[来源](https://example.com)[^1]\n\n[^1]: 说明'
+  assert.match(renderMarkdown('华南的**盐度（PSU）**值'), /<strong>盐度（PSU）<\/strong>/)
+  const html = renderMarkdown(text)
+  for (const tag of [
+    '<h2',
+    '<blockquote',
+    '<strong',
+    '<s>',
+    'task-list-item',
+    'footnote',
+    'rel="noopener noreferrer nofollow"',
+  ])
+    assert.ok(html.includes(tag), tag)
+  for (const math of ['$T^2$', '\\(S_0\\)', '$$\\frac{1}{2}$$', '\\[x^2\\]']) {
+    assert.match(renderMarkdown(math), /class="katex"/)
+  }
+  assert.doesNotMatch(
+    renderMarkdown('$\\href{javascript:alert(1)}{点}$\n\n$\\includegraphics{https://example.com/x}$'),
+    /<a |<img /,
+  )
+})
+test('map effects require matching session, request, revision and successful tool', async () => {
+  const { automatic } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const context = { request_id: 'r', revision: 5 }
+  const tool = {
+    type: 'tool_end',
+    call_id: '1',
+    name: 'region_info',
+    ok: true,
+    arguments: { region_id: '加勒比海', show_on_map: true },
+  }
+  const region = {
+    call_id: '1',
+    type: 'focus_region',
+    id: '1-focus_region',
+    version: 1,
+    region_id: '加勒比海',
+  }
+  const done = {
+    type: 'done',
+    reply: '定位加勒比海',
+    session_id: 's',
+    ...context,
+    attachments: [region, region],
+  }
+  const read = async (e = {}, step = tool) =>
+    (
+      await readAnswer(stream(step, { ...done, ...e }), () => {}, undefined, undefined, {
+        session: 's',
+        context,
+      })
+    ).attachments ?? []
+  assert.deepEqual(await read(), [region])
+  for (const bad of [
+    { session_id: 'x' },
+    { request_id: 'x' },
+    { revision: 6 },
+    { blocked: true },
+    { attachments: [{ ...region, url: 'x' }] },
+    { attachments: [{ ...region, type: 'script' }] },
+  ])
+    assert.deepEqual(await read(bad), [])
+  assert.deepEqual(await read({}, { ...tool, ok: false }), [])
+  assert.equal(automatic([region], [tool]), region)
+  for (const show_on_map of [undefined, false, 'true']) {
+    assert.equal(automatic([region], [{ ...tool, arguments: { ...tool.arguments, show_on_map } }]), undefined)
+  }
+  assert.equal(automatic([region], [{ ...tool, ok: false }]), undefined)
+  assert.equal(automatic([region], [{ ...tool, call_id: '2' }]), undefined)
+  assert.equal(automatic([region, { ...region, call_id: '2' }], [tool, { ...tool, call_id: '2' }]), undefined)
+})
+
+test('complete Markdown envelopes and LaTeX fences render, normal code remains literal', async () => {
+  const { renderMarkdown } = await vite.ssrLoadModule('/src/data/markdown.ts')
+  const fence = String.fromCharCode(96).repeat(3)
+  const block = (lang, body) => fence + lang + '\n' + body + '\n' + fence
+  assert.match(renderMarkdown(block('markdown', '**温度**')), /<strong>温度/)
+  for (const lang of ['math', 'latex', 'tex'])
+    assert.match(renderMarkdown(block(lang, 'x^2')), /katex-display/)
+  assert.doesNotMatch(renderMarkdown(block('txt', '$x^2$')), /katex/)
+})
+test('only versioned valid grid data can target a cell, including zero and missing values', async () => {
+  const { attachments } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const day = '2026-12-28',
+    dataset_id = 'global-temperature',
+    center = [115, 15],
+    depth_m = 0.494
+  const dates = Array.from({ length: 15 }, (_, i) =>
+    new Date(Date.parse(day) + (i - 7) * 86400000).toISOString().slice(0, 10),
+  )
+  const steps = [
+    {
+      call_id: '1',
+      name: 'point_timeseries',
+      ok: true,
+      arguments: { dataset_id, longitude: 115, latitude: 15, start_offset: -6, end_offset: 0 },
+    },
+  ]
+  const series = {
+    dataset_id,
+    depth_m,
+    variable: 'thetao',
+    units: 'degrees_C',
+    cell: { center, bbox: [114, 14, 116, 16], factor: 1 },
+    baseline: { date: day, value: 0 },
+    history: { dates: dates.slice(0, 7), values: Array(7).fill(null) },
+    source_after: { dates: dates.slice(8), values: Array(7).fill(null) },
+    forecast_history: { dates: dates.slice(0, 8), series: [] },
+    forecast: { dates: dates.slice(8), series: [] },
+  }
+  const card = {
+    type: 'series_card',
+    version: 1,
+    id: '1-series_card',
+    call_id: '1',
+    saved_at: '2026-12-28T06:00:00Z',
+    series,
+    versions: { source: { [day]: 'v2' } },
+    start: 1,
+    span: 7,
+  }
+  const point = {
+    type: 'inspect_point',
+    version: 1,
+    id: '1-inspect_point',
+    call_id: '1',
+    dataset_id,
+    depth_m,
+    day,
+    center,
+    data_version: 'v2',
+    forecast_id: null,
+  }
+  assert.deepEqual(attachments([card, point], steps), [card, point])
+  for (const change of [
+    { data_version: 'v1' },
+    { center: [110, 15] },
+    { depth_m: 200 },
+    { forecast_id: 'fc_' + 'a'.repeat(24) },
+  ])
+    assert.deepEqual(attachments([card, { ...point, ...change }], steps), [card])
+  assert.deepEqual(attachments([point], steps), [])
+  series.units = 'degC'
+  assert.equal(attachments([card, point], steps).length, 2)
+  series.units = 'PSS-78'
+  assert.deepEqual(attachments([card, point], steps), [])
+  series.units = 'degree_C'
+  series.baseline.value = null
+  assert.equal(attachments([card, point], steps).length, 1)
+  series.history.values.pop()
+  assert.deepEqual(attachments([card, point], steps), [])
+})
+
+test('marine lookup binds aliases to the shared map index and wraps the dateline', async () => {
+  const { attachments, regionBounds } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const tool = {
+    call_id: '1',
+    name: 'region_info',
+    ok: true,
+    arguments: { region_id: 'Bering Sea', show_on_map: true },
+  }
+  const action = { version: 1, call_id: '1', type: 'focus_region', id: '1-focus_region', region_id: '白令海' }
+  assert.deepEqual(attachments([action], [tool]), [action])
+  assert.deepEqual(attachments([{ ...action, region_id: '渤海' }], [tool]), [])
+  const [west, , east] = regionBounds(action.region_id)
+  assert(west > east)
+  assert(regionBounds('阿拉伯海').every(Number.isFinite))
+})
+test('a fresh cross-layer response can serve as target metadata without a second fetch', async (t) => {
+  const { resolvePoint } = await vite.ssrLoadModule('/src/data/assistantFrame.ts')
+  const id = 'global-salinity',
+    day = '2026-12-13',
+    time = day + 'T12:00:00Z'
+  const meta = { dataset_id: id, selected_time: time, times: [time], depths_m: [1], version: 'v3' }
+  const target = { dataset_id: id, depth_m: 1, day, data_version: 'v3', forecast_id: null }
+  const directory = { entries: [meta], sources: [meta], forecasts: [] }
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 0, data: meta }))
+  const load = (target) => resolvePoint(target, directory, undefined, undefined, new AbortController().signal)
+  assert.deepEqual((await load(target)).meta, meta)
+  assert.equal(request.mock.callCount(), 1)
+  await assert.rejects(load({ ...target, data_version: 'v2' }), /更新/)
+})
+
+test('an area and its own reference point share one destination, unrelated locations never do', async () => {
+  const { automatic } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const { readFile } = await import('node:fs/promises')
+  const rows = JSON.parse(
+    await readFile(new URL('../../server/assistant/regions.json', import.meta.url), 'utf8'),
+  )
+  const sample = rows.find((row) => row[4] === '阿拉伯海')
+  const focus = { type: 'focus_region', region_id: sample[4], call_id: '1' }
+  const region = {
+    name: 'region_info',
+    ok: true,
+    call_id: '1',
+    arguments: { show_on_map: true, region_id: sample[4] },
+  }
+  const point = {
+    name: 'point_timeseries',
+    ok: true,
+    call_id: '2',
+    arguments: { show_on_map: true, longitude: sample[0], latitude: sample[1] },
+  }
+  assert.equal(automatic([focus], [region, point]), focus)
+  point.arguments.latitude += 5
+  assert.equal(automatic([focus], [region, point]), undefined)
 })

@@ -13,6 +13,18 @@ export default defineConfig(({ mode, command, isPreview }) => {
     publicDir: 'maps',
     server: { proxy },
     preview: { proxy },
-    build: { outDir: 'dist', emptyOutDir: false, assetsInlineLimit: 0 },
+    build: {
+      outDir: 'dist',
+      emptyOutDir: false,
+      assetsInlineLimit: 0,
+      // Keep the map engine cacheable across UI-only releases.
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('/node_modules/ol/')) return 'openlayers'
+          },
+        },
+      },
+    },
   }
 })

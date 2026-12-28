@@ -50,7 +50,10 @@ export function checkLabels(rows) {
 }
 
 export function checkAtlas() {
-  checkLabels(JSON.parse(asset('src/map/places.json')))
+  checkLabels([
+    ...JSON.parse(asset('../server/assistant/regions.json')),
+    ...JSON.parse(asset('src/map/places.json')),
+  ])
   const land = asset('node_modules/world-atlas/land-10m.json')
   if (!gunzipSync(asset('maps/land-10m.json.gz')).equals(land)) throw Error('请核对海岸线底图')
 }

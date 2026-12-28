@@ -30,6 +30,17 @@ def upstream(*responses):
 
 
 class ToolTests(unittest.TestCase):
+    def test_place_lookup_uses_the_map_index_and_validates_intent(self):
+        lookup = {"region_id": "Caribbean Sea", "show_on_map": False}
+        info = tools.call("region_info", lookup)
+        self.assertEqual(info["region_id"], "加勒比海")
+        self.assertTrue(info["samples"])
+        self.assertIn("error", tools.call("region_info", {**lookup, "show_on_map": "false"}))
+        self.assertIn("error", tools.call("region_info", {**lookup, "region_id": "未知海域"}))
+        self.assertIn("error", tools.call("point_timeseries", {
+            "dataset_id": "global-temperature", "longitude": 0, "latitude": 0,
+            "start_offset": 3, "end_offset": -1}))
+
     def test_failures_are_reported_to_the_model(self):
         self.assertEqual(tools.call("missing", {}), {"error": "Unknown tool: missing"})
         self.assertEqual(tools.call("list_datasets", "x"), {"error": "Arguments must be a JSON object."})
@@ -53,7 +64,7 @@ class ToolTests(unittest.TestCase):
 
 class IsolationTests(unittest.TestCase):
     def test_registry_is_a_read_only_allowlist(self):
-        self.assertEqual(set(tools.REGISTRY), {"list_datasets", "dataset_metadata",
+        self.assertEqual(set(tools.REGISTRY), {"region_info", "list_datasets", "dataset_metadata",
                                                "list_forecast_series", "point_timeseries"})
         for name in ("upload", "sync", "preprocess", "publish", "run_once", "expire_forecasts",
                      "database", "config", "__import__", "eval"):
@@ -385,7 +396,7 @@ class StreamTests(unittest.TestCase):
         self.assertEqual([event["type"] for event in events[:2]], ["tool_start", "tool_end"])
         self.assertEqual(events[0]["call_id"], events[1]["call_id"])
         self.assertTrue(events[1]["ok"])
-        self.assertEqual(events[1], dict(type="tool_end", **events[-1]["tool_calls"][0]))
+        self.assertNotIn("tool_calls", events[-1])
         self.assertEqual("".join(event["text"] for event in events if event["type"] == "delta"), "答案")
         self.assertEqual((events[-1]["type"], events[-1]["reply"]), ("done", "答案"))
 
@@ -579,7 +590,7 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_unconfigured_endpoint_is_unavailable(self):
         status, result = await self.call({"message": "你好"})
         self.assertEqual((status, result["code"], result["data"]), (503, 2001, None))
-        self.assertEqual(result["message"], "Assistant is not configured.")
+        self.assertEqual(result["message"], "智能助手尚未配置，请联系管理员。")
 
     async def test_reply_and_tool_trace_are_returned(self):
         reply = dict(reply="两个数据集。", model="deepseek-ai/DeepSeek-V4.1-Flash",
@@ -673,6 +684,98 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         query.assert_called_once()
         wait.assert_awaited_once_with(2)
         blocking_wait.assert_not_called()
+
+    async def test_map_protocol_binds_region_and_snapshot_to_request(self):
+        self.app.state.settings = self.app.state.settings.model_copy(update={"assistant": assistant_settings()})
+        context = dict(version=1, request_id="f"*32, revision=3, dataset_id="global-temperature",
+                       day="2026-12-28", base_date="2026-12-28", depth_m=0.494)
+        args = dict(dataset_id="global-temperature", longitude=115, latitude=15,
+                    base_date="2026-12-28", depth_m=0.494, start_offset=-6, end_offset=0)
+        fn = dict(name="point_timeseries", arguments=json.dumps(args))
+        first = RetryTests.frame({"tool_calls": [{"index": 0, "id": "q", "function": fn}]})
+
+        def sample(*args, versions):
+            from datetime import timedelta
+            days = [(args[1] + timedelta(days=i)).isoformat() for i in range(-7, 8)]
+            versions["source"] = {days[7]: "daily2-v"}
+            return dict(dataset_id=args[0], variable="thetao", units="degrees_C", depth_m=args[4],
+                        cell=dict(center=[115, 15], bbox=[114, 14, 116, 16], factor=1),
+                        baseline=dict(date=days[7], value=0),
+                        history=dict(dates=days[:7], values=[None]*7),
+                        source_after=dict(dates=days[8:], values=[None]*7),
+                        forecast_history=dict(dates=days[:8], series=[]),
+                        forecast=dict(dates=days[8:], series=[]))
+
+        lookup = dict(name="region_info", arguments=json.dumps(dict(region_id="南海", show_on_map=True)))
+        area = RetryTests.frame({"tool_calls": [{"index": 0, "id": "r", "function": lookup}]})
+        with upstream(area, first, RetryTests.frame({"content": "已查询"})), patch.object(tools, "point_series", sample):
+            status, _, text = await self.call_stream(dict(map_context=context, message="在地图定位南海近一周水温"))
+        frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+        self.assertEqual(status, 200)
+        self.assertTrue(all("attachments" not in f for f in frames[:-1]))
+        self.assertEqual(frames[-1]["request_id"], context["request_id"])
+        card, region = frames[-1]["attachments"]
+        self.assertEqual(region["region_id"], "南海")
+        self.assertIs(frames[1]["arguments"]["show_on_map"], True)
+        self.assertNotIn("tool_calls", frames[-1])
+        self.assertEqual(card["series"]["baseline"]["value"], 0)
+        self.assertEqual(card["span"], 7)
+        with upstream(first, RetryTests.frame({"content": "查询结果"})), patch.object(tools, "point_series", sample):
+            _, _, text = await self.call_stream(dict(map_context=context, message="查一下这个点"))
+        frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+        card, point = frames[-1]["attachments"]
+        self.assertEqual(point["data_version"], "daily2-v")
+        self.assertEqual(point["call_id"], card["call_id"])
+        with upstream(RetryTests.frame({"content": "请确认海域"})):
+            _, _, text = await self.call_stream(dict(map_context=context, message="定位东海或南海"))
+        self.assertIn('"attachments":[]', text.replace(" ", ""))
+        for bad in ({"point": [999, 1]}, {"script": "test"}, {"version": 2}, {"depth_m": -1}):
+            status, _, _ = await self.call_stream(dict(map_context=context | bad, message="定位南海"))
+            self.assertEqual(status, 422)
+
+    async def test_region_lookup_metadata_and_multiple_point_calls(self):
+        self.app.state.settings = self.app.state.settings.model_copy(update={"assistant": assistant_settings()})
+        context = dict(version=1, request_id="c"*32, revision=7, dataset_id="global-temperature",
+                       day="2026-12-28", base_date="2026-12-28", depth_m=0.494)
+
+        def request(name, key, **args):
+            fn = dict(name=name, arguments=json.dumps(args))
+            return RetryTests.frame({"tool_calls": [{"index": 0, "id": key, "function": fn}]})
+
+        def sample(dataset, base, x, y, depth, forecast, *, versions):
+            from datetime import timedelta
+            dates = [(base + timedelta(days=i)).isoformat() for i in range(-7, 8)]
+            versions["source"] = {dates[7]: "release"}
+            return dict(dataset_id=dataset, variable="so", units="PSS-78", depth_m=depth,
+                        cell=dict(center=[x,y], bbox=[x-1,y-1,x+1,y+1], factor=1),
+                        baseline=dict(date=dates[7], value=35),
+                        history=dict(dates=dates[:7], values=[35]*7),
+                        source_after=dict(dates=dates[8:], values=[None]*7),
+                        forecast_history=dict(dates=dates[:8], series=[]),
+                        forecast=dict(dates=dates[8:], series=[]))
+
+        args = dict(dataset_id="global-salinity", base_date=context["day"], depth_m=0.494)
+        calls = [
+            request("region_info", "a", region_id="加勒比海", show_on_map=False),
+            request("dataset_metadata", "b", dataset_id=args["dataset_id"]),
+            request("point_timeseries", "c", **args, longitude=-74, latitude=15,
+                    show_on_map=False, start_offset=-2, end_offset=0),
+            request("point_timeseries", "d", **args, longitude=-73, latitude=15,
+                    show_on_map=True, start_offset=1, end_offset=5),
+            RetryTests.frame({"content": "这两个位置的表层盐度接近。"}),
+        ]
+        with upstream(*calls) as model, patch.object(tools, "point_series", sample), \
+                patch.object(tools.forecast_catalog, "select_grid") as grid:
+            grid.return_value.metadata.return_value = dict(times=[context["day"]], depths_m=[0.494])
+            _, _, text = await self.call_stream(dict(map_context=context, message="比较加勒比海两处的盐度，选中第二处"))
+        frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+        first, second, target = frames[-1]["attachments"]
+        self.assertEqual((first["span"], second["span"], target["center"]), (3, 5, [-73, 15]))
+        self.assertEqual(target["call_id"], second["call_id"])
+        self.assertEqual(model.call_count, 5)
+        final = json.loads(model.call_args.args[0].content)
+        self.assertEqual(sum(m["role"] == "tool" for m in final["messages"]), 4)
+        self.assertNotIn("tools", final)
 
     async def test_stream_endpoint_emits_sse_frames(self):
         events = [{"type": "delta", "text": "答"},

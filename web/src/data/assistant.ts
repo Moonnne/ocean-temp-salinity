@@ -1,16 +1,30 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream'
+import { attachments, type Attachment, type MapContext } from './attachments'
 import { send } from './api'
 
 export type ToolStep = {
   call_id: string
   name: string
-  arguments: Record<string, string | number>
+  arguments: Record<string, string | number | boolean>
   ok?: boolean
   duration_ms?: number
   summary?: string
 }
-export type Entry = { role: 'user' | 'assistant'; text: string; blocked?: boolean; tools?: ToolStep[] }
-type Answer = { text: string; blocked: boolean; session: string; tools: ToolStep[] }
+export type Entry = {
+  role: 'user' | 'assistant'
+  text: string
+  blocked?: boolean
+  tools?: ToolStep[]
+  attachments?: Attachment[]
+  duration?: number
+}
+type Answer = {
+  text: string
+  blocked: boolean
+  session: string
+  tools: ToolStep[]
+  attachments?: Attachment[]
+}
 export type RetryInfo = { attempt: number; max_retries: number; delay_seconds: number }
 type RetryUpdate = (retry?: RetryInfo) => void
 type Progress = (step: ToolStep) => void
@@ -34,6 +48,7 @@ export async function readAnswer(
   update: (text: string) => void,
   progress: Progress = () => {},
   retry?: RetryUpdate,
+  expected?: { session: string; context: MapContext },
 ): Promise<Answer> {
   const reader = stream
     .pipeThrough(new TextDecoderStream())
@@ -72,11 +87,19 @@ export async function readAnswer(
         continue
       }
       if (event.type === 'done' && typeof event.reply === 'string' && event.reply.trim()) {
+        const tools = Array.from(steps.values())
+        const valid =
+          expected &&
+          !event.blocked &&
+          expected.session === event.session_id &&
+          expected.context.request_id === event.request_id &&
+          expected.context.revision === event.revision
         return {
+          ...(valid ? { attachments: attachments(event.attachments, tools) } : {}),
           text: event.reply,
           session: event.session_id,
           blocked: Boolean(event.blocked),
-          tools: event.tool_calls ?? Array.from(steps.values()),
+          tools,
         }
       }
       if ((event.type !== 'delta' && event.type !== 'replace') || typeof event.text !== 'string')
@@ -98,6 +121,7 @@ export async function ask(
   update: (text: string) => void,
   progress: Progress,
   retry?: RetryUpdate,
+  context?: MapContext,
 ) {
   async function request(restore: boolean) {
     const response = await send('/assistant/chat/stream', {
@@ -106,6 +130,7 @@ export async function ask(
       body: JSON.stringify({
         message,
         session_id: session,
+        map_context: context,
         resume: !restore && entries.length > 0,
         history: restore ? historyFor(entries) : undefined,
       }),
@@ -113,7 +138,7 @@ export async function ask(
     })
     if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream'))
       throw Error('助手响应格式错误')
-    return readAnswer(response.body, update, progress, retry)
+    return readAnswer(response.body, update, progress, retry, context ? { session, context } : undefined)
   }
   try {
     return await request(false)

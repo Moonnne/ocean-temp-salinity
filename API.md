@@ -428,7 +428,7 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
 | `tool_start` | 工具开始，包含本轮内唯一的 `call_id`、工具名 `name` 和筛选后的 `arguments` |
 | `tool_end` | 按 `call_id` 更新对应步骤，附带 `ok`、执行耗时 `duration_ms` 和简要结果 `summary` |
 | `replace` | 用 `text` 整体替换已显示的内容，用于空回答或模型输出异常标记时的兜底 |
-| `done` | 结束帧，含 `reply`、`model`、`tool_calls` 与 `session_id`；越界拦截时 `blocked` 为 true |
+| `done` | 结束帧，含 `reply`、`model` 与 `session_id`，工具记录只从 `tool_end` 收集；越界拦截时 `blocked` 为 true |
 | `error` | 上游故障，`message` 可直接展示。该帧终止对话，不再发送 `done`，已收到的片段不构成完整回答 |
 
 收到 `retry` 后保持当前 SSE 连接，显示倒计时并等待下一帧，无须重新提交问题。服务端按每次提问共享的 `assistant.max_retries` 限额重试失败的模型请求，默认为 5 次。已执行的工具结果会保留。倒计时期间断开连接会取消等待。
@@ -462,6 +462,59 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/sessions/clear \
 ```json
 {"code":0,"message":"Success","data":null}
 ```
+
+### 地图联动与图卡 v1
+
+`POST /api/v1/assistant/chat/stream` 允许客户端增加 `map_context`。不传该字段时沿用纯文本和工具帧。同步接口不接收地图上下文。
+
+```json
+{
+  "message": "把视角移到中国南海",
+  "session_id": "04dd3fa918d8467386ed549ff6e74526",
+  "map_context": {
+    "version": 1,
+    "request_id": "e626182743144e5bb0c0861b2b3afde9",
+    "revision": 4,
+    "dataset_id": "global-temperature",
+    "day": "2026-12-28",
+    "base_date": "2026-12-23",
+    "depth_m": 0.49402499198913574,
+    "point": [115, 15]
+  }
+}
+```
+
+| 字段 | 约束 |
+| --- | --- |
+| `version`、`request_id`、`revision` | 版本固定为 1，每轮使用新生成的 32 位小写十六进制请求标识，视图修订号为非负安全整数 |
+| `dataset_id`、`day`、`base_date`、`depth_m` | 温度或盐度数据集、当前有效帧 UTC 日期、播放窗口中心 UTC 日期、原生米数。日期格式为 YYYY-MM-DD |
+| `forecast_id` | 可选。当前预报帧的序列标识，源场省略 |
+| `point`、`bounds` | 可选。经纬度及西南东北边界，单位为度。问题涉及视野时才发送边界 |
+
+海域查询 `region_info` 接受中英文海域名称 `region_id` 和布尔值 `show_on_map`。点查 `point_timeseries` 也可携带此布尔值，并支持 `start_offset`、`end_offset`，图卡区间按基准日偏移 −7 到 +7 天计算，含首尾，默认展示整个窗口。
+
+海域定位的 SSE 帧示例如下。客户端保留连接并沿用原有重试和取消流程。
+
+```text
+data: {"type":"tool_start","call_id":"1","name":"region_info","arguments":{"region_id":"南海","show_on_map":true}}
+
+data: {"type":"tool_end","call_id":"1","name":"region_info","arguments":{"region_id":"南海","show_on_map":true},"ok":true,"summary":"南海"}
+
+data: {"type":"delta","text":"好，带你去南海。"}
+
+data: {"type":"done","session_id":"04dd3fa918d8467386ed549ff6e74526","request_id":"e626182743144e5bb0c0861b2b3afde9","revision":4,"model":"example","reply":"好，带你去南海。","attachments":[{"version":1,"id":"1-focus_region","call_id":"1","type":"focus_region","region_id":"南海"}]}
+
+```
+
+仅在成功的 `done` 上识别附件。每个附件包含 `version=1`、`call_id`、`type` 和 `id`（调用 ID 拼接连字符与类型）。按会话、本轮请求、修订号和成功工具记录校验，忽略重复及未知附件。失败、拦截或未协商时可无附件。
+
+| 类型 | 附加字段 |
+| --- | --- |
+| `focus_region` | `region_id` 指向 [海域词典](server/assistant/regions.json)。这是服务端地名匹配记录，模型无法传入任意视图边界 |
+| `series_card` | `series` 沿用格点时序响应中的变量、单位、深度、格点、源场和预报，不包含 `comparison`。日期按 7+1+7 排列，`start` 是从零开始的首日下标，`span` 是天数。空值为缺测。`versions` 以 source 或预报 ID 和日期两级索引有效样本版本，`saved_at` 是 UTC 快照时间 |
+| `inspect_point` | `dataset_id`、`center`、`depth_m`、`day`、可空的 `forecast_id` 和 `data_version`，对应同一调用返回的图卡。仅在目标日有有效数值时提供 |
+
+每轮至多两张图卡，一次最多执行一个地图目标。仅当本轮成功调用指向唯一的地图目标并明确指定 `show_on_map=true`，且视图未被用户改动时自动平滑定位。同一海域与其标注点合并为一个目的地，优先展示海域。纯查询保留手动入口。历史记录保留快照，不持久化可执行目标。模型文字、链接和中间事件都不触发地图操作。
 
 ## 完整用例：同一位置的概览与原生盐度
 

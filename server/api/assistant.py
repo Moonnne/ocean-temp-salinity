@@ -13,6 +13,7 @@ from server.api.dependencies import AppSettings
 from server.api.responses import ApiResponse, errors, success
 from server.api.schemas import AssistantReply
 from server.assistant import service as assistant
+from server.assistant.attachments import MapContext
 
 router = APIRouter(prefix="/assistant", tags=["Assistant"])
 
@@ -56,6 +57,7 @@ def chat(body: ChatRequest, settings: AppSettings) -> ApiResponse[AssistantReply
 
 
 class StreamRequest(ChatRequest):
+    map_context: MapContext | None = None
     resume: bool = Field(default=False, strict=True)
 
 
@@ -65,7 +67,7 @@ def _prepare_stream(body: StreamRequest, settings: AppSettings):
     history = [item.model_dump() for item in body.history]
     try:
         return session_id, assistant.stream(settings.assistant, body.message, history, session_id,
-                                            resume=body.resume, defer_wait=True)
+                                            resume=body.resume, defer_wait=True, map_context=body.map_context)
     except assistant.NotConfigured as exc:
         raise HTTPException(503, str(exc)) from None
 

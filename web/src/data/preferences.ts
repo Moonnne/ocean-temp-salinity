@@ -18,7 +18,7 @@ export interface Preferences {
   steps?: string
   lines?: boolean
 }
-const key = 'ots_salinity_map'
+const key = 'ots-map-view'
 export function readPrefs(): Preferences {
   try {
     const part = document.cookie.split('; ').find((x) => x.startsWith(key + '='))

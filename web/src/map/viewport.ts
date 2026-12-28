@@ -246,8 +246,74 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
     draw()
     events.save()
   }
+  function target(box: number[], inspect: boolean) {
+    const [w, s, e, n] = box
+    const [width, height] = map.getSize()!
+    const rect = workspace.getBoundingClientRect()
+    const left = rect.left + (!inspect && rect.width >= 1000 ? layerWidth() : 0)
+    const right = rect.right - (inspect && rect.width >= 760 ? Math.min(400, rect.width * 0.44) : 0)
+    const bottom = height - dockHeight() - (inspect && rect.width < 760 ? height * 0.43 : 0)
+    const span = e < w ? e + 360 - w : e - w
+    const resolution = view.getConstrainedResolution(
+      inspect
+        ? Math.min(view.getResolution()!, 0.032)
+        : Math.max(span / Math.max(100, right - left - 70), (n - s) / Math.max(100, bottom - 124)),
+    )!
+    const x = near(w + span / 2, view.getCenter()![0]) + ((width - right - left) * resolution) / 2
+    const y = (s + n) / 2 + ((bottom + 70 - height) * resolution) / 2
+    const center = view.getConstrainedCenter([near(x, view.getCenter()![0]), y], resolution)!
+    const dx = (width * resolution) / 2,
+      dy = (height * resolution) / 2
+    return { center, resolution, extent: [center[0] - dx, center[1] - dy, center[0] + dx, center[1] + dy] }
+  }
+  function fly(next: { center: number[]; resolution: number }, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted || view.getAnimating() || view.getInteracting()) return Promise.resolve(false)
+    const from = view.getCenter()!
+    const center = [near(next.center[0], from[0]), next.center[1]]
+    const distance = Math.hypot(center[0] - from[0], center[1] - from[1])
+    const scale = Math.max(view.getResolution()!, next.resolution)
+    const overview = Math.min(globalResolution, distance / Math.max(1, map.getSize()![0]))
+    return new Promise((resolve) => {
+      const cancel = () => view.cancelAnimations()
+      signal.addEventListener('abort', cancel, { once: true })
+      const done = (complete: boolean) => {
+        signal.removeEventListener('abort', cancel)
+        resolve(complete && !signal.aborted)
+      }
+      // Pull back on long trips so a close-up never sweeps across an entire ocean.
+      const finish = { center, resolution: next.resolution, easing: inAndOut, duration: duration(660) }
+      if (overview > scale * 2) {
+        view.animate(
+          {
+            center: [(center[0] + from[0]) / 2, (center[1] + from[1]) / 2],
+            resolution: overview,
+            duration: duration(440),
+            easing: inAndOut,
+          },
+          { ...finish, duration: duration(440) },
+          done,
+        )
+      } else view.animate(finish, done)
+    })
+  }
+  function place(next: { center: number[]; resolution: number }, pin?: number[]) {
+    view.cancelAnimations()
+    view.setResolution(next.resolution)
+    view.setCenter([near(next.center[0], view.getCenter()![0]), next.center[1]])
+    pinned = pin
+    hover = undefined
+    overlay.hover.value = undefined
+    map.renderSync()
+    marker()
+    draw()
+  }
   return {
     draw,
+    target,
+    fly,
+    place,
+    isLand: onLand,
+    moving: () => view.getAnimating() || view.getInteracting(),
     navigate(step: -1 | 0 | 1) {
       if (!step) returnToWorld()
       else view.animate({ zoom: view.getZoom()! + step, duration: duration(240) })

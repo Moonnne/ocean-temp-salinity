@@ -5,7 +5,17 @@ export const styles: Record<string, { label: string; icon: string; palette: stri
   so: { icon: 'drop', label: '实用盐度', palette: 'haline', range: [30, 38] },
 }
 export const utcDay = (date = new Date()) => date.toISOString().slice(0, 10)
-export const unitLabel = (u: string) => (u === 'degrees_C' ? '°C' : u === '1e-3' ? 'PSU' : u)
+const temperatureUnits = new Set([
+  'degrees_C',
+  'degree_C',
+  'degC',
+  'degree_Celsius',
+  'degrees_Celsius',
+  'Celsius',
+  '°C',
+])
+const salinityUnits = new Set(['1e-3', '1e-03', '0.001', 'PSU', 'psu', '1', 'PSS-78'])
+export const unitLabel = (u: string) => (temperatureUnits.has(u) ? '°C' : salinityUnits.has(u) ? 'PSU' : u)
 const methods = new Map([
   ['operational', '业务预报'],
   ['damped_trend', '阻尼趋势'],

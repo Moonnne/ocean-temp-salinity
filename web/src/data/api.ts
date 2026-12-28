@@ -21,7 +21,7 @@ export async function send(path: string, init: RequestInit = {}) {
     if (response.status === 409) throw Error('数据版本已更新，请刷新目录')
     const body = await response.json().catch(() => ({}))
     if (response.status === 503 && path === '/assistant/chat/stream')
-      throw Error('助手未配置或上游不可用，请检查 config.yaml 的 assistant.api_key')
+      throw Error('智能助手暂时不可用，请稍后再试或联系管理员。')
     if (response.status === 503) throw Error('数据服务暂不可用，请稍后重试')
     throw Error(body.message || 'HTTP ' + response.status)
   }
