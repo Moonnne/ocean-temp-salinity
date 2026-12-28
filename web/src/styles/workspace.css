@@ -1,0 +1,381 @@
+.workbench {
+  --gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --edge-top: max(14px, env(safe-area-inset-top));
+  --edge-bottom: max(21px, env(safe-area-inset-bottom));
+  --bar: calc(var(--edge-top) + 46px);
+  --dock-height: 86px;
+  --dock: calc(var(--dock-height) + var(--edge-bottom));
+  --panel: 22px;
+  --control: 12px;
+  --shadow: 0 4px 20px #06142629, 0 1px 3px #08192a20;
+}
+.dockClosed .workbench {
+  --dock: var(--edge-bottom);
+}
+.workbench .glass {
+  box-shadow: var(--shadow);
+}
+#toolbar {
+  inset: var(--edge-top) var(--gutter) auto;
+  pointer-events: none;
+  background: none;
+  padding: 0;
+  height: 44px;
+  box-shadow: none;
+  border: none;
+  backdrop-filter: none;
+  z-index: 4;
+}
+#toolbar .brand,
+#toolbar .actions button,
+#layerToggle,
+.zoom,
+#dockToggle {
+  pointer-events: auto;
+  background: var(--chrome);
+  border: var(--stroke);
+  border-radius: var(--pill);
+  box-shadow: var(--shadow);
+}
+#toolbar .brand {
+  padding: 0 16px 0 9px;
+  height: 44px;
+  gap: 9px;
+  min-width: 0;
+  pointer-events: none;
+}
+#toolbar .brand img {
+  width: 29px;
+  height: 29px;
+}
+#toolbar h1 {
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#toolbar .actions,
+#tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: none;
+}
+#tools {
+  transition:
+    transform var(--motion),
+    opacity 150ms,
+    visibility 200ms;
+}
+#tools[inert] {
+  transform: translateX(16px);
+  opacity: 0;
+  visibility: hidden;
+}
+#toolbar .actions button,
+#layerToggle {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  flex: none;
+  color: var(--text-1);
+}
+#toolbar
+  .actions
+  button:is(:hover, [aria-expanded='true'], [aria-pressed='true'], [data-state='open']):not(#toolsToggle),
+#layerToggle:hover {
+  color: var(--accent);
+  background: var(--popover);
+}
+#toolbar .actions button[aria-expanded='true']:not(#toolsToggle) {
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    var(--shadow);
+}
+#toolbar .actions #assistantToggle {
+  color: var(--accent);
+}
+#toolbar .actions :is(#manage span, #presentLabel) {
+  display: none;
+}
+#toolbar .actions svg,
+#layerToggle svg {
+  width: 20px;
+  height: 20px;
+}
+#layers,
+#management,
+#point {
+  top: calc(var(--bar) + 12px);
+}
+#options,
+#management,
+#point {
+  max-height: calc(100dvh - var(--bar) - var(--dock) - 40px);
+  max-width: calc(100cqw - var(--gutter) * 2);
+}
+#layers #options {
+  max-height: calc(100dvh - var(--bar) - var(--dock) - 40px);
+}
+#dock {
+  inset: auto var(--gutter) var(--edge-bottom);
+  border: var(--stroke);
+  border-radius: calc(var(--panel) + 8px);
+  margin: auto;
+  max-width: 1550px;
+  padding: 0 22px;
+  gap: 30px;
+}
+#dockToggle,
+#dockToggle:hover {
+  width: 48px;
+  height: 28px;
+  bottom: calc(var(--dock) + 6px);
+  color: var(--text-1);
+}
+#dockToggle:hover {
+  color: var(--accent);
+}
+.dockClosed #dock {
+  transform: translateY(calc(100% + var(--edge-bottom)));
+}
+#dock #sources > span {
+  display: none;
+}
+#dock #timeInfo {
+  min-width: 150px;
+}
+#dock #dateText {
+  font-size: 19px;
+}
+#dock #provider button {
+  padding-inline: 11px;
+}
+#dock #sources {
+  padding-left: 12px;
+}
+#dock #transport {
+  gap: 6px;
+}
+#dock #baseMark {
+  top: -33px;
+}
+#dock #marks span {
+  top: 9px;
+}
+#dock #play {
+  width: 40px;
+  height: 40px;
+}
+.workbench #attribution,
+body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
+  bottom: max(2px, env(safe-area-inset-bottom) - 20px);
+  right: var(--gutter);
+  font-size: 10px;
+  border-radius: 6px;
+}
+.zoom {
+  padding: 4px;
+}
+.zoom button {
+  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+}
+.zoom button:last-child {
+  border-radius: 50%;
+  border: 0;
+}
+#rail {
+  width: 74px;
+}
+#rail .depthShell {
+  box-shadow: none;
+}
+#scaleBar {
+  bottom: calc(var(--dock) + 18px);
+}
+@container mapspace (min-width:1000px) and (min-height:740px) {
+  #layers #options {
+    max-height: calc(100dvh - var(--bar) - var(--dock) - 194px);
+  }
+}
+@container mapspace (max-height:739px) {
+  body:has(#options:not([hidden])) :is(.zoom, #scaleBar) {
+    display: none;
+  }
+}
+@container mapspace (max-width:1150px) {
+  #dock {
+    gap: 24px;
+    padding-inline: 16px;
+  }
+  #dock #sources {
+    padding: 0;
+    border: none;
+  }
+  #dock #provider button {
+    padding-inline: 8px;
+  }
+}
+@container mapspace (max-width:980px) {
+  .workbench {
+    --gutter: max(10px, env(safe-area-inset-left), env(safe-area-inset-right));
+    --dock-height: 128px;
+  }
+  #dock {
+    gap: 0 12px;
+    grid-template-rows: 58px 64px;
+    padding-inline: 14px;
+  }
+  #dock .timeline {
+    height: 62px;
+    margin-inline: 17px;
+  }
+  #dock #timeInfo {
+    min-width: 0;
+    padding-left: 10px;
+    margin-left: 0;
+  }
+  #dock #sources {
+    justify-self: end;
+  }
+  #dock #marks span,
+  #dock #baseMark {
+    font-size: 12px;
+  }
+  #dock #baseMark {
+    top: -29px;
+  }
+}
+@container mapspace (max-width:760px) {
+  .workbench {
+    --dock-height: 156px;
+    --edge-top: max(10px, env(safe-area-inset-top));
+  }
+  #dock {
+    grid-template-rows: 52px 56px 42px;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 2px 8px;
+    gap: 0;
+    border-radius: var(--panel);
+  }
+  #dock:has(#sources[hidden]) {
+    grid-template-rows: 52px 56px;
+  }
+  .workbench:has(#sources[hidden]) {
+    --dock-height: 116px;
+  }
+  #dock #sources {
+    justify-self: center;
+  }
+  #dock #provider button {
+    height: 30px;
+    padding-inline: 14px;
+  }
+  #dock #transport {
+    width: 100%;
+    max-width: 420px;
+    justify-content: space-between;
+    gap: 2px;
+  }
+  #dock #timeInfo {
+    border: 0;
+    padding: 0;
+  }
+  #dock #dateText {
+    font-size: 16px;
+  }
+  #dock #play {
+    height: 36px;
+    width: 36px;
+  }
+  #dock .timeCaption {
+    font-size: 11px;
+    gap: 4px;
+  }
+  #dock .timeline {
+    height: 56px;
+  }
+  #dock #baseMark {
+    top: -26px;
+  }
+  #dock #marks span {
+    top: 7px;
+  }
+  #toolbar .actions,
+  #tools {
+    gap: 4px;
+  }
+  #toolbar h1 {
+    display: none;
+  }
+  #toolbar .brand {
+    padding: 0;
+    justify-content: center;
+    min-width: 44px;
+  }
+  #toolbar {
+    gap: 4px;
+  }
+  #rail {
+    width: 68px;
+  }
+  #layers #options {
+    width: min(320px, calc(100cqw - var(--gutter) * 2));
+  }
+}
+@container mapspace (max-width:370px) {
+  #dock #speed {
+    width: 36px;
+    font-size: 11px;
+  }
+  #dock #transport button:not(#play, #speed) {
+    padding: 0;
+    width: 22px;
+  }
+  #dock #dateText {
+    font-size: 14px;
+  }
+  #dock .current {
+    gap: 3px;
+  }
+  #dock #clock {
+    font-size: 10px;
+  }
+  #dock .timeCaption {
+    gap: 2px;
+  }
+  #dock #kind:before {
+    display: none;
+  }
+}
+@container mapspace (max-height:520px) {
+  #rail #depthTrack {
+    height: 54px;
+  }
+  #rail {
+    bottom: calc(var(--dock) + 8px);
+  }
+  #dockToggle {
+    left: 56%;
+  }
+  #layers #options,
+  #point,
+  #management {
+    max-height: calc(100dvh - var(--bar) - 28px);
+  }
+  body:has(#options:not([hidden]), #point:not([hidden]), #management:not([hidden])) #dockToggle {
+    visibility: hidden;
+  }
+  #layers {
+    z-index: 3;
+  }
+  .zoom {
+    bottom: calc(var(--dock) + 10px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #tools {
+    transition: none;
+  }
+}

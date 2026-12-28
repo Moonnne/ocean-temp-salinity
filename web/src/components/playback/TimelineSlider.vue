@@ -38,9 +38,11 @@ async function preview(e: PointerEvent) {
   hover.value = Math.max(0, Math.min(n, Math.round(((e.clientX - rect.left) * n) / rect.width)))
   await nextTick()
   if (!tip.value || !props.toggle || hover.value < 0) return
+  const area = track.value.closest('.map-space')!.getBoundingClientRect()
   const inset = tip.value.offsetWidth / 2 + 6
   tip.value.style.left =
-    Math.max(inset, Math.min(innerWidth - inset, rect.left + (hover.value / n) * rect.width)) + 'px'
+    Math.max(area.left + inset, Math.min(area.right - inset, rect.left + (hover.value / n) * rect.width)) +
+    'px'
   tip.value.style.top =
     Math.min(rect.top - 46, props.toggle.getBoundingClientRect().top - 6) - tip.value.offsetHeight + 'px'
 }

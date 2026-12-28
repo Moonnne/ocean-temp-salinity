@@ -12,11 +12,8 @@
 }
 .workbench {
   height: 100%;
-  --dock: var(--dock-height);
 }
-body.dockClosed .workbench {
-  --dock: 0px;
-}
+
 #assistant {
   flex: 0 0 var(--sidebar-size);
   width: var(--sidebar-size);

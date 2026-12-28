@@ -23,11 +23,11 @@ const ui = useControls(),
       :hidden="ui.options"
       @click="panel(true)"
     >
-      <AppIcon name="layers" />图层<AppIcon name="right" />
+      <AppIcon name="layers" />
     </button>
     <aside id="options" :hidden="!ui.options" class="glass" aria-label="图层设置">
       <div class="panelTitle">
-        <AppIcon name="layers" />图层工作台
+        <AppIcon name="layers" />图层
         <button
           id="info"
           aria-label="图层详情"

@@ -55,14 +55,14 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
   let globalResolution = 0
   const world = () => view.getResolution()! >= globalResolution - 1e-8
   // Use the target layout during transitions so the map never follows intermediate panel positions.
-  const dockHeight = () => (document.body.classList.contains('dockClosed') ? 0 : el('dock').offsetHeight)
+  const dockHeight = () =>
+    document.body.classList.contains('dockClosed') ? 18 : el('stage').clientHeight - el('dock').offsetTop
   const layerWidth = () => (el('options').hidden ? 0 : el('options').offsetWidth)
   function resizeWorld(reset: boolean) {
     const size = map.getSize()
     if (!size?.every((v) => v > 0)) return
-    const top = document.querySelector<HTMLElement>('header.glass')!.getBoundingClientRect().bottom
-    const end = size[1] - dockHeight()
-    globalResolution = Math.max(360 / size[0], 180 / Math.max(1, end - top))
+    // EPSG:4326 wraps only horizontally. Keep both poles at the viewport edges.
+    globalResolution = 180 / size[1]
     view.setMinZoom(Math.log2(360 / 256 / globalResolution))
     if (reset) {
       view.setResolution(globalResolution)
@@ -99,7 +99,7 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
           {
             smooth,
             scale: Number(getComputedStyle(document.documentElement).getPropertyValue('--scale')) || 1,
-            top: document.querySelector<HTMLElement>('header.glass')!.offsetHeight,
+            top: el('toolbar').offsetTop + el('toolbar').offsetHeight,
             moving: inMotion || view.getAnimating() || view.getInteracting(),
             lines,
             names,
@@ -202,7 +202,9 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
     events.onMove()
   })
   map.on('change:size', () => {
+    const center = view.getCenter()
     resizeWorld(world())
+    if (center) view.setCenter(center)
     events.onResize()
   })
   map.on('pointermove', (e) => {
@@ -237,12 +239,7 @@ export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSi
     draw()
   })
   function setDockClosed(closed: boolean) {
-    const fit = world(),
-      center = view.getCenter()
     document.body.classList.toggle('dockClosed', closed)
-    resizeWorld(fit)
-    if (fit && center) view.setCenter(center)
-    events.onResize()
     draw()
     events.save()
   }

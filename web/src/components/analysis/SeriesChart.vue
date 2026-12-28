@@ -24,10 +24,11 @@ async function inspect(i: number, fraction: number) {
   if (selected.value !== i || !tip.value || !plot.value) return
   const el = tip.value,
     box = plot.value.getBoundingClientRect()
+  const area = plot.value.closest('.map-space')!.getBoundingClientRect()
   const side = (plot.value.closest('aside')?.getBoundingClientRect().left ?? 0) - el.offsetWidth - 12
   const anchor = box.left + fraction * box.width
-  const start = side > 8 ? side : anchor + (fraction > 0.5 ? -el.offsetWidth - 12 : 12)
-  el.style.left = Math.max(4, Math.min(innerWidth - el.offsetWidth - 4, start)) + 'px'
+  const start = side > area.left + 8 ? side : anchor + (fraction > 0.5 ? -el.offsetWidth - 12 : 12)
+  el.style.left = Math.max(area.left + 4, Math.min(area.right - el.offsetWidth - 4, start)) + 'px'
   el.style.top =
     Math.max(4, Math.min(innerHeight - el.offsetHeight - 4, box.top + (box.height - el.offsetHeight) / 2)) +
     'px'
