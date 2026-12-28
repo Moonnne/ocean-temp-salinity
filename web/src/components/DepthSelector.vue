@@ -4,6 +4,8 @@ import { useElementSize } from '@vueuse/core'
 import { useControls } from '../stores/controls'
 import { chooseDepth, toggleDepth } from '../app'
 import AppIcon from './common/AppIcon.vue'
+import ChoiceMenu from './common/ChoiceMenu.vue'
+
 const ui = useControls()
 const track = ref<HTMLElement>()
 const { height } = useElementSize(track)
@@ -68,6 +70,9 @@ function key(e: KeyboardEvent) {
   e.preventDefault()
   chooseDepth(Math.max(0, Math.min(end, keys[e.key])))
 }
+const depthOptions = computed(() =>
+  Object.fromEntries(ui.depths.map((z, i) => [String(i), z.toFixed(3) + ' m'])),
+)
 </script>
 <template>
   <section
@@ -90,18 +95,15 @@ function key(e: KeyboardEvent) {
       </button>
       <div id="depthPanel" :inert="ui.depthClosed">
         <label
-          >深度 (m)<select
+          >深度 (m)<ChoiceMenu
             id="depth"
-            title="选择深度"
-            aria-label="深度（米）"
-            :value="ui.depthIndex"
+            label="选择深度（米）"
+            :choices="depthOptions"
+            :model-value="String(ui.depthIndex)"
+            :placeholder="ui.wanted.toFixed(3) + ' m · 缺层'"
             :disabled="!ui.depthReady"
-            @change="chooseDepth(Number(($event.target as HTMLSelectElement).value))"
-          >
-            <option v-for="(z, i) in ui.depths" :key="z" :value="i">{{ z.toFixed(3) }} m</option>
-            <option v-if="ui.depthIndex < 0" disabled value="-1">{{ ui.wanted.toFixed(3) }} m · 缺层</option>
-          </select></label
-        >
+            @update:model-value="chooseDepth(Number($event))"
+        /></label>
         <div
           id="depthTrack"
           ref="track"

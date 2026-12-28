@@ -44,8 +44,12 @@ export const useLayers = defineStore('layers', () => {
     const alpha = Number(prefs.opacity ?? 0)
     opacity.value = Number.isFinite(alpha) ? Math.min(100, Math.max(0, 100 - alpha)) : 100
     update()
-    watch([palette, low, high, steps, opacity], update)
-    watch([scale, smooth, lines, names, contours], changed)
+    const stopColors = watch([palette, low, high, steps, opacity], update)
+    const stopDraw = watch([scale, smooth, lines, names, contours], changed)
+    return () => {
+      stopColors()
+      stopDraw()
+    }
   }
   function resetColors(ds: Dataset, prefs?: Preferences) {
     const style = styles[ds.variable] ?? { palette: 'gray', range: [0, 1] }

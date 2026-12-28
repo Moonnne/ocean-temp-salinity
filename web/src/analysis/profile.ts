@@ -1,21 +1,13 @@
-import { element as el } from '../ui/dom'
 import { unitLabel, fmt } from '../ui/format'
 import type { Profile } from './profileData'
 import { matchDepth } from '../map/grid'
-export function plotProfile({ values, meta: m }: Profile, depth: number) {
-  const svg = el('profilePlot'),
-    z = m.depths_m,
+export function plotProfile(svg: SVGSVGElement, { values, meta: m }: Profile, depth: number) {
+  const z = m.depths_m,
     unit = unitLabel(m.units)
   const valid = values.filter((v): v is number => v !== null)
   const i = matchDepth(z, depth)
-  el('profileTitle').textContent = (m.variable === 'so' ? '盐度' : '位温') + ' · ' + unit
-  el('profileDate').textContent = m.selected_time.slice(0, 16).replace('T', ' ') + ' UTC'
   svg.replaceChildren()
-  const note = el('profileNote')
-  note.textContent = z.length === 1 ? '当前数据集仅含单层深度' : !valid.length ? '该格点各层均缺测' : '当前层'
-  note.textContent += '  ·  ' + depth.toFixed(2) + ' m  /  ' + fmt(values[i]) + ' ' + unit
-  svg.hidden = z.length < 2 || !valid.length
-  if (svg.hidden) return
+  if (z.length < 2 || !valid.length) return
   const w = svg.clientWidth,
     h = svg.clientHeight,
     l = 57,

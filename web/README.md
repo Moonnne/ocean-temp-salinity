@@ -15,7 +15,7 @@
 ## Vue 与主题
 Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件组件组成，`vue-tsc` 校验组件和 TypeScript。Pinia 管理目录快照、ETag、数据集、图层、播放、深度和助手会话。目录和会话按完整快照更新。地图实例、帧缓存、网格数组和 Worker 保留在渲染模块，避免逐像素的响应式开销。
 
-主题与倍速菜单复用 Reka UI 单选组件，通用图标来自 Lucide。主题使用 CSS 变量，VueUse 将深色（默认）、浅色或跟随系统的选择保存在 `localStorage` 的 `ots-theme`。切换时更新根节点的 `data-theme` 并刷新覆盖层。科学色表、数值范围和网格缓存保持不变。新增配色优先修改 `styles/tokens.css` 与 `styles/themes.css`。助手面板首次打开时异步加载。POST 流由 eventsource-parser 解析，回复完成后立即写入 IndexedDB。打字动画由单条消息组件控制，完成后才用 markdown-it 渲染，工具详情保留展开状态。
+主题、倍速、深度、色表、分级、上传分类及时间与预报选项统一使用 Reka UI 单选组件 `common/ChoiceMenu.vue`，通用图标来自 Lucide。主题使用 CSS 变量，VueUse 将深色（默认）、浅色或跟随系统的选择保存在 `localStorage` 的 `ots-theme`。切换时更新根节点的 `data-theme` 并刷新覆盖层。科学色表、数值范围和网格缓存保持不变。新增配色优先修改 `styles/tokens.css` 与 `styles/themes.css`。助手面板首次打开时异步加载。POST 流由 eventsource-parser 解析，回复完成后立即写入 IndexedDB。打字动画由单条消息组件控制，完成后才用 markdown-it 渲染，工具详情保留展开状态。
 
 ## 自动刷新
 
@@ -23,15 +23,17 @@ Vue 3 在 `#app` 挂载，首屏等待提示独立于 Vue。页面由单文件�
 
 ## 维护
 
+[前端构建评审与改进计划](../docs/前端构建评审与改进计划.md) 包含组件索引、验证范围和布局改版建议。
+
 | 位置 | 负责内容 |
 | --- | --- |
 | `src/main.ts`、`src/App.vue` | 注册 Pinia、挂载页面和启动地图 |
-| `src/components/` | Vue 页面分区、主题选择器、数据集选择和助手 |
+| `src/components/` | 页面容器与独立选择器，按 map、layers、playback、analysis、management、assistant、common 分组 |
 | `src/stores/` | 目录缓存、播放与深度控制、多会话状态 |
-| `src/app.ts` | 协调地图、上传、图层、时间轴与选点，绑定已有控件 |
+| `src/app.ts` | 协调地图、图层、时间轴与选点，根组件卸载时释放监听与轮询 |
 | `src/data/` | 接口契约、请求、目录刷新、日期窗口、播放和偏好 |
 | `src/map/` | OpenLayers 视野、坐标、分块、WebGL 和 Canvas 绘制、海岸、地名和等值线 |
-| `src/analysis/` | 选点、对齐各来源的序列、图表、剖面和 CSV |
+| `src/analysis/` | 选点 Pinia 状态、时间序列对齐、SVG 绘制和 CSV |
 | `src/ui/`、`src/styles/` | 控件、显示名称、单位、样式 |
 | `src/palettes/` | cmocean 的六套 256 级 RGB 色表和许可 |
 

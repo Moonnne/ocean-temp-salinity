@@ -28,7 +28,6 @@ h1 {
   letter-spacing: 0.045em;
 }
 button,
-select,
 input {
   font: inherit;
   color: inherit;
@@ -158,39 +157,13 @@ header.glass {
   border-radius: 50%;
   background: currentColor;
 }
-.select {
-  position: relative;
-  display: block;
-}
-.select:after {
-  content: '';
-  position: absolute;
-  right: 12px;
-  top: calc(50% - 5px);
-  width: 6px;
-  height: 6px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(45deg);
-  pointer-events: none;
-}
-select,
-input[type='number'],
-#paletteButton {
+input[type='number'] {
   border: var(--stroke);
   border-radius: var(--control);
   height: 32px;
-  padding: 0 10px;
   background: var(--input-bg);
   color: var(--text-1);
   width: 100%;
-}
-select {
-  appearance: none;
-  padding-right: 28px;
-}
-select option {
-  background: var(--land-fill);
 }
 .tools {
   display: grid;
@@ -385,46 +358,8 @@ select option {
   grid-template-columns: 1.6fr 1fr;
   position: relative;
 }
-.paletteRow .select,
-#paletteButton {
+.paletteRow .choice-field {
   margin-top: 6px;
-}
-#paletteButton svg {
-  margin-left: auto;
-  width: 14px;
-}
-#paletteButton,
-#palettes button {
-  justify-content: start;
-}
-#paletteButton span,
-#palettes span {
-  width: 43px;
-  height: 10px;
-  border-radius: 2px;
-}
-#palettes {
-  position: absolute;
-  z-index: 1;
-  background: var(--popover);
-  bottom: 36px;
-  left: 0;
-  padding: 6px;
-  box-shadow: 0 8px 26px #0006;
-  border-radius: 9px;
-  border: var(--stroke);
-}
-#palettes button {
-  width: 178px;
-  height: 30px;
-  color: var(--text-1);
-  padding: 0 9px;
-}
-#palettes span {
-  width: 72px;
-}
-#palettes button[aria-pressed='true'] {
-  background: var(--accent-soft);
 }
 .opacity {
   display: block;

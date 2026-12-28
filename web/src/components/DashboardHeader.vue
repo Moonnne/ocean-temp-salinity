@@ -24,7 +24,7 @@ const ui = useControls()
       >
         <AppIcon name="gear" /><span>管理</span>
       </button>
-      <button id="present" title="全屏 (F)" aria-label="全屏" aria-pressed="false" disabled>
+      <button id="present" title="全屏 (F)" aria-label="全屏" aria-pressed="false" :disabled="ui.busy">
         <AppIcon name="screen" /><span id="presentLabel">全屏 (F)</span>
       </button>
     </div>

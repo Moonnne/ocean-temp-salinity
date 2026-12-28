@@ -71,7 +71,7 @@
 #management fieldset:disabled {
   cursor: default;
 }
-#management fieldset:disabled :is(input, select, button) {
+#management fieldset:disabled :is(input, button) {
   cursor: default;
 }
 #management :is(form, section, .secondary) {
@@ -87,7 +87,7 @@
   color: var(--text-2);
   margin-top: 10px;
 }
-.row select {
+.row .choice-field {
   font-size: var(--md);
   height: 38px;
 }

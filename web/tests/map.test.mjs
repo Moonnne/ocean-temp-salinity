@@ -1,5 +1,6 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { createPinia } from 'pinia'
 import { createServer } from 'vite'
 import { prepareMaps } from '../tools/prepare-maps.mjs'
 
@@ -431,4 +432,66 @@ test('coast tiles join each ring to its own start without repeatedly closing the
   assert.deepEqual(calls[3], ['L', 0, 0])
   assert.deepEqual(calls[4], ['M', 2, 2])
   assert.deepEqual(calls[7], ['L', 2, 2])
+})
+
+test('chart lines keep different methods separate without inventing values on missing days', async () => {
+  const { chartLines } = await vite.ssrLoadModule('/src/analysis/chart.ts')
+  const lines = chartLines({
+    observations: [0, 2, null],
+    predictions: ['v2', 'custom'].map((method) => ({
+      provider: 'model',
+      method,
+      forecast_id: 'model/' + method,
+      values: [null, 3, 5],
+    })),
+  })
+  assert.deepEqual(
+    lines.map((l) => l.key),
+    ['source', 'model/v2', 'model/custom'],
+  )
+  assert.deepEqual(lines[0].values, [0, 2, null])
+  assert.deepEqual(lines[1].values, [null, 3, 5])
+  assert.equal(lines[2].name, 'AI 模型 · custom')
+})
+test('point store follows interpolation without changing the daily score or chart samples', async () => {
+  const { usePoint } = await vite.ssrLoadModule('/src/analysis/points.ts')
+  const point = usePoint(createPinia())
+  const [a, b] = times.map((t) => t.slice(0, 10))
+  point.series = {
+    history: { dates: [], values: [] },
+    baseline: { date: a, value: 10 },
+    forecast: { dates: [b], series: [{ forecast_id: 'f', values: [14] }] },
+    source_after: { dates: [], values: [] },
+    comparison: { daily: { [a]: { mae: 0.2 } } },
+  }
+  const left = { metadata: { selected_time: times[0] } },
+    right = { metadata: { selected_time: times[1], forecast_id: 'f' } }
+  const samples = point.aligned
+  point.follow({ left, right, weight: 0.25 })
+  assert.equal(point.day, a)
+  assert.equal(point.sample.value, 11)
+  assert.equal(point.sample.estimated, true)
+  assert.equal(point.series.comparison.daily[point.day].mae, 0.2)
+  assert.equal(point.aligned, samples)
+  assert.deepEqual(samples.observations, [10, null])
+  point.follow({ left: right, weight: 0 })
+  assert.equal(point.day, b)
+  assert.equal(point.sample.value, 14)
+  assert.equal(point.sample.estimated, false)
+  point.clear()
+  assert.equal(point.sample, undefined)
+  point.$dispose()
+})
+test('map scale and hover updates are local to a mounted map', async () => {
+  const { useMapOverlay } = await vite.ssrLoadModule('/src/ui/workbench.ts')
+  const overlay = useMapOverlay(),
+    other = useMapOverlay()
+  overlay.scaleBar(0.001, 0, 0.001)
+  assert.equal(overlay.text.value, '10 km')
+  assert.equal(other.text.value, '')
+  overlay.hover.value = { data: { value: 1, box: [0, 0, 1, 1] }, weight: 0 }
+  overlay.updateValue(0, 0.25)
+  assert.equal(overlay.hover.value.data.value, 0)
+  assert.equal(overlay.hover.value.weight, 0.25)
+  assert.equal(other.hover.value, undefined)
 })

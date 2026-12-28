@@ -1,217 +1,152 @@
+import { computed, ref, shallowRef, onScopeDispose } from 'vue'
+import { defineStore } from 'pinia'
 import * as api from '../data/api'
 import type { Forecast, Meta, Series, Scene } from '../data/types'
-import { button, element as el } from '../ui/dom'
-import { unitLabel, styles, runLabel, fmt, locationLabel } from '../ui/format'
+import { styles, locationLabel } from '../ui/format'
 import { alignSeries, frameSample } from './series'
-import { drawChart, stopChart, moveCursor } from './chart'
-import { mountIcon } from '../ui/icons'
-import { profileAt } from './profileData'
-import { plotProfile } from './profile'
+import { profileAt, type Profile } from './profileData'
 import { downloadSeries, downloadProfile } from './csv'
 import { toast } from '../ui/display'
 
-let active: AbortController | undefined
-let activeKey = ''
-let lastSeries: { key: string; value: Series } | undefined
-let current: Parameters<typeof loadPoint> | undefined
-let tab: 'time' | 'profile' = 'time'
-let csv: HTMLButtonElement
-let frame: Scene | undefined
-let renderCurrent: ((scene: Scene) => void) | undefined
-export function followFrame(scene: Scene | undefined) {
-  frame = scene
-  if (scene) renderCurrent?.(scene)
-}
-function switchTab(next: typeof tab) {
-  if (tab === next || !current) return
-  tab = next
-  el('point').scrollTop = 0
-  void loadPoint(...current)
-}
-export function bindPoints() {
-  csv = button('csv')
-  button('timeTab').onclick = () => switchTab('time')
-  button('profileTab').onclick = () => switchTab('profile')
-}
-let resize: ResizeObserver | undefined
-export function clearPoint() {
-  active?.abort()
-  activeKey = ''
-  lastSeries = undefined
-  current = undefined
-  resize?.disconnect()
-  stopChart()
-  renderCurrent = undefined
-  el('tooltip').hidden = true
-  el('point').hidden = true
-  el<HTMLDetailsElement>('errors').open = false
-  el<HTMLDetailsElement>('daily').open = false
-  el('point').scrollTop = 0
-}
-export async function loadPoint(
-  meta: Meta,
-  depth: number,
-  location: number[],
-  baseDate: string,
-  forecast?: Forecast,
-) {
-  const key = [
-    tab,
-    meta.dataset_id,
-    baseDate,
-    tab === 'profile' ? meta.version + meta.selected_time : '',
-    forecast?.forecast_id,
-    depth,
-    ...location,
-  ].join('/')
-  current = [meta, depth, location, baseDate, forecast]
-  if (key === activeKey) return
-  activeKey = key
-  active?.abort()
-  resize?.disconnect()
-  stopChart()
-  renderCurrent = undefined
-  csv.disabled = true
-  csv.onclick = null
-  button('timeTab').ariaPressed = String(tab === 'time')
-  button('profileTab').ariaPressed = String(tab === 'profile')
-  el('profile').hidden = true
-  const controller = (active = new AbortController())
-  const params = new URLSearchParams({
-    dataset_id: meta.dataset_id,
-    base_date: baseDate,
-    longitude: String(location[0]),
-    latitude: String(location[1]),
-    depth_m: String(depth),
+export const usePoint = defineStore('point', () => {
+  const tab = ref<'time' | 'profile'>('time')
+  const variable = ref(''),
+    depthM = ref(0),
+    info = ref('')
+  const series = shallowRef<Series>(),
+    profile = shallowRef<Profile>()
+  const aligned = computed(() => series.value && alignSeries(series.value))
+  const label = computed(() => styles[variable.value]?.label ?? variable.value)
+  const icon = computed(() => styles[variable.value]?.icon ?? 'layers')
+  const hidden = ref(new Set<string>())
+  // Playback owns the grid buffers. Only reference timestamps enter the analysis view.
+  type Stamp = Pick<Meta, 'selected_time' | 'forecast_id'>
+  const frame = shallowRef<{ left: Stamp; right?: Stamp; weight: number }>()
+  const day = computed(() => frame.value?.left.selected_time.slice(0, 10) ?? '')
+  const sample = computed(() => {
+    const f = frame.value
+    if (!f || !aligned.value) return
+    const value = frameSample(aligned.value, f.left, f.right, f.weight)
+    const source =
+      f.right && f.weight && f.left.forecast_id !== f.right.forecast_id
+        ? '源场 → 预报'
+        : f.left.forecast_id
+          ? '预报'
+          : '源场'
+    return { ...value, source, estimated: f.weight > 0 && value.value !== null, weight: f.weight }
   })
-  if (forecast) params.set('forecast_id', forecast.forecast_id)
-  el('point').hidden = false
-  el('tooltip').hidden = true
-  mountIcon(el('pointIcon'), styles[meta.variable]?.icon ?? 'layers')
-  el('pointTitle').textContent = styles[meta.variable]?.label ?? meta.variable
-  el('pointBody').hidden = true
-  el('pointInfo').textContent = '正在查询选中格点…'
-  try {
-    if (tab === 'profile') {
-      const result = await profileAt(meta, location, controller.signal)
+  function follow(scene?: Scene) {
+    const stamp = ({ selected_time, forecast_id }: Meta) => ({ selected_time, forecast_id })
+    frame.value = scene
+      ? {
+          left: stamp(scene.left.metadata),
+          right: scene.right && stamp(scene.right.metadata),
+          weight: scene.weight,
+        }
+      : undefined
+  }
+  let active: AbortController | undefined,
+    activeKey = ''
+  let lastSeries: { key: string; value: Series } | undefined
+  let current: Parameters<typeof load> | undefined
+  function clear() {
+    active?.abort()
+    activeKey = ''
+    lastSeries = undefined
+    current = undefined
+    series.value = profile.value = undefined
+    variable.value = ''
+  }
+  onScopeDispose(clear)
+  function switchTab(next: typeof tab.value) {
+    if (tab.value === next || !current) return
+    tab.value = next
+    void load(...current)
+  }
+  function download() {
+    if (profile.value) downloadProfile(profile.value)
+    else if (series.value) downloadSeries(series.value)
+  }
+  async function load(meta: Meta, depth: number, location: number[], baseDate: string, forecast?: Forecast) {
+    const key = [
+      tab.value,
+      meta.dataset_id,
+      baseDate,
+      tab.value === 'profile' ? meta.version + meta.selected_time : '',
+      forecast?.forecast_id,
+      depth,
+      ...location,
+    ].join('/')
+    current = [meta, depth, location, baseDate, forecast]
+    if (key === activeKey) return
+    activeKey = key
+    active?.abort()
+    const controller = (active = new AbortController())
+    const params = new URLSearchParams({
+      dataset_id: meta.dataset_id,
+      base_date: baseDate,
+      longitude: String(location[0]),
+      latitude: String(location[1]),
+      depth_m: String(depth),
+    })
+    if (forecast) params.set('forecast_id', forecast.forecast_id)
+
+    series.value = profile.value = undefined
+    variable.value = meta.variable
+    depthM.value = depth
+    info.value = '正在查询选中格点…'
+    try {
+      if (tab.value === 'profile') {
+        const result = await profileAt(meta, location, controller.signal)
+        if (controller.signal.aborted) return
+        profile.value = result
+        info.value = locationLabel(result.center) + ' · ' + result.values.length + ' 层'
+        return
+      }
+      const seriesKey = params.toString()
+      const data =
+        lastSeries?.key === seriesKey ? lastSeries.value : await api.point(params, controller.signal)
       if (controller.signal.aborted) return
-      el('pointInfo').textContent = locationLabel(result.center) + ' · ' + result.values.length + ' 层'
-      el('profile').hidden = false
-      plotProfile(result, depth)
-      let width = el('profilePlot').clientWidth,
-        height = el('profilePlot').clientHeight
-      resize = new ResizeObserver(() => {
-        const plot = el('profilePlot')
-        if (plot.clientWidth === width && plot.clientHeight === height) return
-        width = plot.clientWidth
-        height = plot.clientHeight
-        plotProfile(result, depth)
-      })
-      resize.observe(el('profilePlot'))
-      csv.disabled = false
-      csv.onclick = () => downloadProfile(result)
-      return
-    }
-    const seriesKey = params.toString()
-    const data = lastSeries?.key === seriesKey ? lastSeries.value : await api.point(params, controller.signal)
-    if (controller.signal.aborted) return
-    const start = data.comparison?.daily[data.history.dates[0]].start ?? data.history.dates[0],
-      end = data.forecast.dates.at(-1)!
-    const expected = forecast?.times.filter(
-      (stamp) => stamp.slice(0, 10) >= start && stamp.slice(0, 10) <= end,
-    )
-    if (
-      forecast &&
-      data.comparison &&
-      (data.comparison.rows.length !== expected?.length ||
-        data.comparison.rows.some((row) => row.version !== forecast.versions[row.time]))
-    )
-      throw Error('预报已更新，请刷新目录后重新比较')
-    lastSeries = { key: seriesKey, value: data }
-    showPoint(data)
-    csv.disabled = false
-    csv.onclick = () => downloadSeries(data)
-  } catch (e) {
-    if (!controller.signal.aborted) {
+      const start = data.comparison?.daily[data.history.dates[0]].start ?? data.history.dates[0],
+        end = data.forecast.dates.at(-1)!
+      const expected = forecast?.times.filter(
+        (stamp) => stamp.slice(0, 10) >= start && stamp.slice(0, 10) <= end,
+      )
+      if (
+        forecast &&
+        data.comparison &&
+        (data.comparison.rows.length !== expected?.length ||
+          data.comparison.rows.some((row) => row.version !== forecast.versions[row.time]))
+      )
+        throw Error('预报已更新，请刷新目录后重新比较')
+      lastSeries = { key: seriesKey, value: data }
+
+      series.value = data
+      info.value = locationLabel(data.cell.center) + ' · ' + data.depth_m.toFixed(3) + ' m'
+    } catch (e) {
+      if (controller.signal.aborted) return
       activeKey = ''
       controller.abort()
-      el('pointInfo').textContent = '格点数据暂不可用'
+      info.value = '格点数据暂不可用'
       toast((e as Error).message)
     }
   }
-}
-function showPoint(data: Series) {
-  el('pointInfo').textContent = locationLabel(data.cell.center) + ' · ' + data.depth_m.toFixed(3) + ' m'
-  el('pointBody').hidden = false
-  const aligned = alignSeries(data)
-  const value = el('pointValue'),
-    date = el('pointDate'),
-    label = el('pointSource'),
-    badge = el('pointEstimate')
-  el('pointUnit').textContent = unitLabel(data.units ?? '')
-  let scoredDay = ''
-  renderCurrent = ({ left, right, weight }) => {
-    const sample = frameSample(aligned, left.metadata, right?.metadata, weight)
-    const day = sample.time.slice(0, 10),
-      text = fmt(sample.value)
-    const stamp = day + ' ' + sample.time.slice(11, 16)
-    const name =
-      right && weight && left.metadata.forecast_id !== right.metadata.forecast_id
-        ? '源场 → 预报'
-        : left.metadata.forecast_id
-          ? '预报'
-          : '源场'
-    if (value.textContent !== text) value.textContent = text
-    if (date.textContent !== stamp) date.textContent = stamp
-    if (label.textContent !== name) label.textContent = name
-    const estimated = weight > 0 && sample.value !== null
-    if (badge.hidden === estimated) badge.hidden = !estimated
-    moveCursor(sample.position, weight ? null : sample.value)
-    const realDay = left.metadata.selected_time.slice(0, 10)
-    if (scoredDay !== realDay) {
-      scoredDay = realDay
-      showComparison(data, realDay)
-    }
+  return {
+    tab,
+    depthM,
+    info,
+    series,
+    profile,
+    aligned,
+    icon,
+    label,
+    sample,
+    day,
+    hidden,
+    follow,
+    clear,
+    load,
+    switchTab,
+    download,
   }
-  drawChart(data, aligned, () => {
-    if (frame) renderCurrent?.(frame)
-  })
-}
-function showComparison(data: Series, day: string) {
-  const c = data.comparison
-  el('comparison').hidden = !c
-  if (!c) return
-  const scores = c.daily[day]
-  el('run').textContent = runLabel(c) + ' · ' + scores.start.slice(5) + ' 至 ' + day.slice(5)
-  el('run').title = '当前日期及此前七天的预报与同日源场对比'
-  el('pairCount').textContent = scores.count ? '有效配对 ' + scores.count + ' 组' : '暂无有效配对 · 0 组'
-  for (const id of ['mae', 'rmse'] as const) {
-    const value = el(id)
-    value.textContent = scores[id] !== null ? scores[id].toFixed(3) : '—'
-    value.nextElementSibling!.textContent = unitLabel(scores.units ?? data.units ?? '')
-  }
-  const rows = el<HTMLTableSectionElement>('rows')
-  rows.replaceChildren()
-  for (const row of c.rows) {
-    const valid = row.time.slice(0, 10)
-    if (valid < scores.start || valid > day) continue
-    const tr = rows.insertRow()
-    const t = tr.insertCell()
-    t.textContent = row.time.slice(5, 16).replace('T', ' ')
-    t.title = row.time + ' · ' + unitLabel(row.units)
-    for (const value of [row.prediction, row.reference]) {
-      const cell = tr.insertCell()
-      cell.textContent = value === null ? '—' : value.toFixed(3)
-    }
-    const error = tr.insertCell()
-    if (!row.available_at || !row.on_time) {
-      const badge = document.createElement('span')
-      badge.textContent = row.available_at ? '迟发' : '缺层'
-      error.append(badge)
-    } else
-      error.textContent =
-        row.error === null || row.units !== scores.units
-          ? '—'
-          : row.error.toFixed(3).replace(/^-0\.000$/, '0.000')
-  }
-}
+})

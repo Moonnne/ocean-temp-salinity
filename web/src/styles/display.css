@@ -338,8 +338,7 @@ progress:indeterminate {
 #management {
   --offset: 22px;
 }
-#options,
-#palettes {
+#options {
   --offset: -16px;
 }
 #profile {
@@ -371,18 +370,7 @@ progress:indeterminate {
   transition: transform 180ms;
 }
 @supports (transition-behavior: allow-discrete) {
-  :is(
-    #management,
-    #point,
-    #options,
-    #layerToggle,
-    #palettes,
-    #layerInfo,
-    #profile,
-    #pointBody,
-    #notice,
-    #retryFrame
-  ) {
+  :is(#management, #point, #options, #layerToggle, #layerInfo, #profile, #pointBody, #notice, #retryFrame) {
     transition:
       opacity 165ms ease,
       translate var(--motion),
@@ -394,7 +382,6 @@ progress:indeterminate {
     #point,
     #options,
     #layerToggle,
-    #palettes,
     #layerInfo,
     #profile,
     #pointBody,
@@ -411,7 +398,6 @@ progress:indeterminate {
       #point,
       #options,
       #layerToggle,
-      #palettes,
       #layerInfo,
       #profile,
       #pointBody,

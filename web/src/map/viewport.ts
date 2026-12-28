@@ -6,15 +6,15 @@ import { geographic, near } from './world'
 import { onLand } from './atlas'
 import { renderer } from './raster'
 import { probe } from './grid'
-import { button, element as el } from '../ui/dom'
-import { locationLabel, unitLabel } from '../ui/format'
+import { element as el } from '../ui/dom'
 import type { Scene } from '../data/types'
 import type { Scale } from '../palette'
 import type { Preferences } from '../data/preferences'
-import { scaleBar } from '../ui/workbench'
+import type { MapOverlay } from '../ui/workbench'
 import { toast } from '../ui/display'
 
 interface MapEvents {
+  overlay: MapOverlay
   scene: () => Scene | undefined
   colors: () => { scale: Scale; smooth: boolean; lines: boolean; names: boolean; contours: boolean }
   onMoveStart: () => void
@@ -24,7 +24,8 @@ interface MapEvents {
   save: () => void
 }
 
-export function createMap(prefs: Preferences, events: MapEvents) {
+export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSignal) {
+  const overlay = events.overlay
   let pinned = prefs.point,
     hover: number[] | undefined
   let hoverLand = false,
@@ -85,7 +86,7 @@ export function createMap(prefs: Preferences, events: MapEvents) {
 
   let inMotion = false
   function draw() {
-    if (!drawId)
+    if (!signal.aborted && !drawId)
       drawId = requestAnimationFrame(() => {
         drawId = 0
         const scene = events.scene(),
@@ -110,9 +111,9 @@ export function createMap(prefs: Preferences, events: MapEvents) {
           map.getSize()!,
           extent(),
         )
-        scaleBar(view.getResolution()!, view.getCenter()![1], view.getMinResolution())
-        button('minus').disabled = world()
-        button('plus').disabled = view.getResolution()! <= view.getMinResolution() + 1e-9
+        overlay.scaleBar(view.getResolution()!, view.getCenter()![1], view.getMinResolution())
+        overlay.atWorld.value = world()
+        overlay.atLimit.value = view.getResolution()! <= view.getMinResolution() + 1e-9
         marker()
         const land = hover && !hoverFrame ? onLand(geographic(hover)) : hoverLand
         if (!hoverFrame && (lastProbe !== scene?.left || land !== hoverLand)) {
@@ -123,16 +124,11 @@ export function createMap(prefs: Preferences, events: MapEvents) {
           hover &&
           scene &&
           scene.left.depthIndex >= 0 &&
-          !el('probe').hidden &&
+          overlay.hover.value &&
           !hoverLand
         ) {
           const value = probe(scene, hover)?.value
-          const text = value !== undefined && Number.isFinite(value) ? value.toFixed(2) : '缺测'
-          if (el('reading').textContent !== text) el('reading').textContent = text
-          const badge = el('readingEstimate'),
-            estimated = scene.weight > 0 && text !== '缺测'
-          if (badge.hidden === estimated) badge.hidden = !estimated
-          el('readingUnit').textContent = text === '缺测' ? '' : unitLabel(scene.left.metadata.units)
+          overlay.updateValue(value, scene.weight)
         }
       })
   }
@@ -152,49 +148,24 @@ export function createMap(prefs: Preferences, events: MapEvents) {
   function readout() {
     const scene = events.scene()
     lastProbe = scene?.left
-    const card = el('probe')
-    if (!scene || !hover || Math.abs(hover[1]) > 90) {
-      card.hidden = true
+    const pixel = hover && map.getPixelFromCoordinate(hover)
+    if (!scene || !hover || Math.abs(hover[1]) > 90 || !pixel) {
+      overlay.hover.value = undefined
       return
     }
-    const m = scene.left
-    const pixel = map.getPixelFromCoordinate(hover)
-    if (!pixel) {
-      card.hidden = true
-      return
-    }
-    const data = probe(scene, hover),
-      land = hoverLand
-    el('coords').textContent = locationLabel(geographic(hover))
-    el('readingUnit').textContent = el('bounds').textContent = ''
-    if (land || !data || m.depthIndex < 0) {
-      el('reading').textContent = land
-        ? '陆地'
-        : m.depthIndex < 0
-          ? '缺层'
-          : hover[1] < m.metadata.latitude_edges.at(-1)!
-            ? '缺测'
-            : '加载中'
-    } else {
-      const { value, box } = data
-      el('reading').textContent = Number.isFinite(value) ? value.toFixed(2) : '缺测'
-      el('readingUnit').textContent = Number.isFinite(value) ? unitLabel(m.metadata.units) : ''
-      const [w, s, e, n] = box
-      el('bounds').textContent =
-        w.toFixed(2) + '° – ' + e.toFixed(2) + '° / ' + s.toFixed(2) + '° – ' + n.toFixed(2) + '°'
-    }
-    el('readingEstimate').hidden = !scene.weight || land || !Number.isFinite(data?.value)
-    card.hidden = false
-    const [x, y] = pixel
     const drawer = el('point').hidden ? el('management') : el('point')
-    const edge = drawer.hidden ? innerWidth - 98 : drawer.offsetLeft - 8
-    card.style.left =
-      Math.max(6, x + card.offsetWidth + 30 > edge ? x - card.offsetWidth - 18 : x + 18) + 'px'
-    card.style.top =
-      Math.max(
-        54,
-        y + card.offsetHeight + 24 > innerHeight - dockHeight() ? y - card.offsetHeight - 16 : y + 16,
-      ) + 'px'
+    overlay.hover.value = {
+      pixel,
+      coord: geographic(hover),
+      land: hoverLand,
+      data: probe(scene, hover),
+      weight: scene.weight,
+      units: scene.left.metadata.units,
+      missingLayer: scene.left.depthIndex < 0,
+      outside: hover[1] < scene.left.metadata.latitude_edges.at(-1)!,
+      right: drawer.hidden ? innerWidth - 98 : drawer.offsetLeft - 8,
+      bottom: innerHeight - dockHeight(),
+    }
   }
 
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -215,14 +186,14 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     inMotion = true
     events.onMoveStart()
     hover = undefined
-    el('probe').hidden = true
+    overlay.hover.value = undefined
   })
   el('map').addEventListener(
     'wheel',
     () => {
       hover = undefined
     },
-    { passive: true },
+    { passive: true, signal },
   )
   map.on('postrender', draw)
   map.on('moveend', () => {
@@ -244,10 +215,14 @@ export function createMap(prefs: Preferences, events: MapEvents) {
         readout()
       })
   })
-  el('map').onpointerleave = () => {
-    hover = undefined
-    el('probe').hidden = true
-  }
+  el('map').addEventListener(
+    'pointerleave',
+    () => {
+      hover = undefined
+      overlay.hover.value = undefined
+    },
+    { signal },
+  )
   map.on('singleclick', (e) => {
     if (!events.scene() || Math.abs(e.coordinate[1]) > 90) return
     if (onLand(geographic(e.coordinate))) {
@@ -271,16 +246,17 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     draw()
     events.save()
   }
-  button('plus').onclick = () => {
-    view.animate({ zoom: view.getZoom()! + 1, duration: duration(240) })
-  }
-  button('minus').onclick = () => {
-    view.animate({ zoom: view.getZoom()! - 1, duration: duration(240) })
-  }
-  button('home').onclick = returnToWorld
-
   return {
     draw,
+    navigate(step: -1 | 0 | 1) {
+      if (!step) returnToWorld()
+      else view.animate({ zoom: view.getZoom()! + step, duration: duration(240) })
+    },
+    dispose() {
+      cancelAnimationFrame(drawId)
+      cancelAnimationFrame(hoverFrame)
+      map.dispose()
+    },
     setDockClosed,
     viewport,
     point: () => pinned && geographic(pinned),

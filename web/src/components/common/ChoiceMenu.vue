@@ -11,7 +11,10 @@ import {
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{
   label: string
-  choices: Record<T, string>
+  swatches?: Record<string, string>
+  field?: boolean
+  placeholder?: string
+  choices: Partial<Record<T, string>>
   modelValue: T
   order?: T[]
   compact?: boolean
@@ -24,8 +27,16 @@ function change(value: unknown) {
 </script>
 <template>
   <DropdownMenuRoot :modal="false">
-    <DropdownMenuTrigger v-bind="$attrs" :aria-label="label" :title="label + ' · ' + choices[modelValue]"
-      ><slot>{{ choices[modelValue] }}</slot></DropdownMenuTrigger
+    <DropdownMenuTrigger
+      type="button"
+      v-bind="$attrs"
+      :class="{ 'choice-field': field }"
+      :aria-label="label"
+      :title="label + ' · ' + (choices[modelValue] ?? placeholder ?? '—')"
+      ><slot
+        ><span v-if="swatches" class="choice-swatch" :style="{ background: swatches[modelValue] }"></span
+        ><span class="choice-label">{{ choices[modelValue] ?? placeholder ?? '—' }}</span></slot
+      ></DropdownMenuTrigger
     >
     <DropdownMenuPortal>
       <DropdownMenuContent
@@ -44,6 +55,7 @@ function change(value: unknown) {
             :key="id"
             :value="String(id)"
             class="choice-option"
+            ><span v-if="swatches" class="choice-swatch" :style="{ background: swatches[id] }"></span
             >{{ choices[id] }}<DropdownMenuItemIndicator>✓</DropdownMenuItemIndicator></DropdownMenuRadioItem
           >
         </DropdownMenuRadioGroup>

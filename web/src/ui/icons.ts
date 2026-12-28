@@ -1,4 +1,3 @@
-import { h, render } from 'vue'
 import {
   CalendarDays,
   ChevronDown,
@@ -57,6 +56,3 @@ const symbols = {
   close: X,
 }
 export const icon = (key: string) => symbols[key as keyof typeof symbols] ?? CircleHelp
-export function mountIcon(target: HTMLElement, key: string) {
-  render(h(icon(key), { 'aria-hidden': true }), target)
-}

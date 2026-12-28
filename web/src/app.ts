@@ -1,3 +1,4 @@
+import type { MapOverlay } from './ui/workbench'
 import { nextTick } from 'vue'
 import { useControls } from './stores/controls'
 import { useLayers } from './ui/layers'
@@ -7,17 +8,18 @@ import { createMap } from './map/viewport'
 import * as api from './data/api'
 import { discover, forecastsChanged } from './data/catalog'
 import { styles, unitLabel } from './ui/format'
-import { element as el, button, select } from './ui/dom'
+import { element as el, button } from './ui/dom'
 import { presentation, status, toast } from './ui/display'
 import type { Dataset, Meta, Forecast, Mode, Scene, Provider } from './data/types'
 import { readPrefs, savePrefs } from './data/preferences'
 import { loadPalettes } from './palette'
 import { playbackWindow, Timeline } from './data/timeline'
 import { setTime, transport } from './ui/dock'
-import { bindPoints, clearPoint, loadPoint, followFrame } from './analysis/points'
+import { usePoint } from './analysis/points'
 import { useCatalog } from './stores/catalog'
 
 const prefs = readPrefs()
+let point: ReturnType<typeof usePoint>
 let ui: ReturnType<typeof useControls>
 let catalog: ReturnType<typeof useCatalog>
 let metadataRequest: AbortController | undefined
@@ -44,15 +46,11 @@ export const player = transport(timeline, () => {
 export function bootError(message: string) {
   if (!document.body.classList.contains('boot')) {
     notice(message)
-    button('retryFrame').hidden = false
+    ui.retry = true
     return
   }
-  const retry = button('startUpload')
-  el('empty').querySelector('h2')!.textContent = '地图加载失败'
-  el('empty').querySelector('p')!.textContent = message + '，请检查数据服务连接。'
-  retry.textContent = '重新加载'
-  retry.onclick = () => location.reload()
-  el('empty').hidden = false
+  ui.bootMessage = message
+  ui.empty = true
   document.body.classList.add('noData')
   status('')
 }
@@ -77,25 +75,25 @@ function save() {
 function queryPoint() {
   const pinned = map.point()
   if (pinned && scene && scene.left.depthIndex >= 0 && !ui.management)
-    loadPoint(
+    void point.load(
       scene.left.metadata,
       timeline.depth,
       pinned,
       ui.base,
       ui.mode === 'source' ? undefined : ui.forecast,
     )
-  else clearPoint()
+  else point.clear()
 }
 function show(next: Scene | undefined, i: number, note = '') {
   const changed = scene?.left !== next?.left
   scene = next
-  followFrame(scene)
-  button('retryFrame').hidden = true
+  point.follow(scene)
+  ui.retry = false
   if (!scene) {
     ui.depths = []
     if (timeline.seq.times[i]) setTime(timeline.seq, i, 0)
     if (note) bootError(note)
-    clearPoint()
+    point.clear()
     ui.depthReady = false
     draw()
     return
@@ -104,10 +102,9 @@ function show(next: Scene | undefined, i: number, note = '') {
     m = left.metadata
   if (!weight && changed) {
     const { factor } = left
-    button('raw').title = factor === 1 ? '显示原生 1×1 网格' : '当前为 3×3 面积加权均值，放大后可查看原生格点'
+    ui.rawTitle = factor === 1 ? '显示原生 1×1 网格' : '当前为 3×3 面积加权均值，放大后可查看原生格点'
     const grid = m.width === 4320 ? '1/12°' : m.width + ' × ' + m.height
-    el('layerInfo').textContent =
-      grid + ' · EPSG:4326 · ' + factor + '×' + factor + (factor === 1 ? '' : ' 面积加权均值')
+    ui.gridInfo = grid + ' · EPSG:4326 · ' + factor + '×' + factor + (factor === 1 ? '' : ' 面积加权均值')
   }
   setTime(timeline.seq, i, weight)
   if (changed) {
@@ -115,8 +112,8 @@ function show(next: Scene | undefined, i: number, note = '') {
     ui.depths = m.depths_m
     ui.depthIndex = left.depthIndex
     ui.wanted = timeline.depth
-    el('unit').textContent = unitLabel(m.units || '单位未提供')
-    el('variable').textContent = styles[m.variable]?.label ?? m.variable
+    ui.unit = unitLabel(m.units || '单位未提供')
+    ui.variable = styles[m.variable]?.label ?? m.variable
     save()
     queryPoint()
   }
@@ -177,15 +174,14 @@ function restart(wanted?: string, depth = timeline.depth) {
   timeline.configure(catalog.dataset, seq, source, depth)
 
   scene = undefined
-  clearPoint()
+  point.clear()
   draw()
   ui.depthReady = false
-  button('retryFrame').hidden = true
+  ui.retry = false
   timeline.seek(index)
 }
 function layerBusy(busy: boolean) {
   ui.busy = busy
-  button('present').disabled = busy
   ui.depthReady = false
 }
 async function choose(ds: Dataset, initial = false, refresh = false) {
@@ -200,9 +196,9 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
   clearTimeout(timer)
   player.cancel()
   layerBusy(true)
-  button('retryFrame').hidden = true
+  ui.retry = false
   scene = undefined
-  clearPoint()
+  point.clear()
   draw()
   notice()
   status('正在读取图层…')
@@ -255,10 +251,10 @@ export function panel(open: boolean) {
   ui.options = open
   draw()
 }
-function unpin() {
+export function unpin() {
   map.clear()
   save()
-  clearPoint()
+  point.clear()
   draw()
 }
 export function toggleManage(open: boolean) {
@@ -289,48 +285,56 @@ function schedule() {
     timeline.reload()
   }, 90)
 }
-function bind() {
-  button('retryFrame').onclick = () => {
-    const active = catalog.find()
-    if (active) void choose(active, false, catalog.ready)
-  }
+export function retryFrame() {
+  const active = catalog.find()
+  if (active) void choose(active, false, catalog.ready)
+}
+export function startUpload() {
+  toggleManage(true)
+  void nextTick(() => button('uploadDataset').focus())
+}
+export function navigate(step: -1 | 0 | 1) {
+  map?.navigate(step)
+}
+function bind(signal: AbortSignal, overlay: MapOverlay) {
   layers = useLayers()
-  layers.initialize(prefs, () => {
+  const stopLayers = layers.initialize(prefs, () => {
     draw()
     save()
   })
-  map = createMap(prefs, {
-    scene: () => scene,
-    colors: layers.current,
-    save,
-    onMoveStart() {
-      // Stop pending viewport reloads and pause an active blend until moveend.
-      clearTimeout(timer)
-      if (timeline.playing) {
-        resume = true
-        timeline.stop()
-      }
+  map = createMap(
+    prefs,
+    {
+      overlay,
+      scene: () => scene,
+      colors: layers.current,
+      save,
+      onMoveStart() {
+        // Stop pending viewport reloads and pause an active blend until moveend.
+        clearTimeout(timer)
+        if (timeline.playing) {
+          resume = true
+          timeline.stop()
+        }
+      },
+      onMove() {
+        save()
+        schedule()
+      },
+      onResize() {
+        schedule()
+      },
+      onPick() {
+        toggleManage(false)
+        if (innerWidth < 1000) panel(false)
+        save()
+        queryPoint()
+      },
     },
-    onMove() {
-      save()
-      schedule()
-    },
-    onResize() {
-      schedule()
-    },
-    onPick() {
-      toggleManage(false)
-      if (innerWidth < 1000) panel(false)
-      save()
-      queryPoint()
-    },
-  })
-  button('clear').onclick = unpin
-  button('startUpload').onclick = () => {
-    toggleManage(true)
-    void nextTick(() => select('uploadDataset').focus())
-  }
+    signal,
+  )
   presentation(
+    signal,
     () => {
       toggleManage(false)
 
@@ -343,25 +347,45 @@ function bind() {
     },
   )
   const narrow = matchMedia('(max-width:999px)')
-  narrow.addEventListener('change', (e) => {
-    if (e.matches) panel(false)
-  })
-  window.addEventListener('pagehide', () => {
+  narrow.addEventListener(
+    'change',
+    (e) => {
+      if (e.matches) panel(false)
+    },
+    { signal },
+  )
+  function suspend() {
     metadataRequest?.abort()
     clearTimeout(timer)
     player.cancel()
     timeline.stop()
-    clearPoint()
-  })
-  window.addEventListener('pageshow', (e) => {
-    if (!e.persisted) return
-    if (!catalog.ready) {
-      location.reload()
-      return
-    }
-    timeline.reload()
-    queryPoint()
-  })
+    point.clear()
+  }
+  signal.addEventListener(
+    'abort',
+    () => {
+      ++loading
+      suspend()
+      stopLayers()
+      map.dispose()
+      scene = undefined
+    },
+    { once: true },
+  )
+  window.addEventListener('pagehide', suspend, { signal })
+  window.addEventListener(
+    'pageshow',
+    (e) => {
+      if (!e.persisted) return
+      if (!catalog.ready) {
+        location.reload()
+        return
+      }
+      timeline.reload()
+      queryPoint()
+    },
+    { signal },
+  )
 }
 export function selectDataset(ds: Dataset) {
   if (catalog.dataset !== ds.dataset_id || !catalog.ready) void choose(ds)
@@ -412,28 +436,36 @@ async function refreshDirectory() {
   }
 }
 
-export async function init() {
+export async function init(signal: AbortSignal, overlay: MapOverlay) {
   catalog = useCatalog()
   ui = useControls()
+  point = usePoint()
   ui.dockClosed = prefs.dockClosed === true
   ui.depthClosed = prefs.depthClosed === true
   await Promise.all([loadAtlas(), loadPalettes()])
 
-  bindPoints()
-  bind()
+  if (signal.aborted) return
+  bind(signal, overlay)
   if (innerWidth <= 760 || innerHeight < 580) panel(false)
   void loadPlaces()
-    .then(draw)
-    .catch(() => notice('地名加载失败'))
+    .then(() => {
+      if (!signal.aborted) draw()
+    })
+    .catch(() => {
+      if (!signal.aborted) notice('地名加载失败')
+    })
   status('正在读取数据目录…')
-  catalog.directory = await discover()
+  const directory = await discover()
+  if (signal.aborted) return
+  catalog.directory = directory
   if (!catalog.directory.entries.length) {
     status('')
-    el('empty').hidden = false
+    ui.empty = true
     document.body.classList.add('noData')
     return
   }
   await choose(catalog.find(prefs.dataset) ?? catalog.directory.entries[0], true)
+  if (signal.aborted) return
   if (catalog.directory.warning) notice(catalog.directory.warning)
   const interval = 5 * 60_000
   let lastCheck = Date.now()
@@ -449,6 +481,7 @@ export async function init() {
     lastCheck = Date.now()
     void refreshDirectory()
   }
-  setInterval(poll, interval)
-  document.addEventListener('visibilitychange', poll)
+  const task = setInterval(poll, interval)
+  signal.addEventListener('abort', () => clearInterval(task), { once: true })
+  document.addEventListener('visibilitychange', poll, { signal })
 }
