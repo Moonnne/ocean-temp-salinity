@@ -5,9 +5,6 @@
   --bar: calc(var(--edge-top) + 46px);
   --dock-height: 86px;
   --dock: calc(var(--dock-height) + var(--edge-bottom));
-  --panel: 22px;
-  --control: 12px;
-  --shadow: 0 4px 20px #06142629, 0 1px 3px #08192a20;
 }
 .dockClosed .workbench {
   --dock: var(--edge-bottom);

@@ -1,0 +1,134 @@
+:root {
+  --blur: none;
+  --surface: var(--popover);
+  --wall-cover: 100%;
+  --panel-image: none;
+  --line: color-mix(in srgb, var(--text-2) var(--border-amount, 18%), transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+  --shadow: 0 5px 20px color-mix(in srgb, #031427 var(--elevation, 24%), transparent);
+}
+:root[data-theme] {
+  --panel-bg: var(--surface);
+  --chrome: var(--surface);
+  --panel-elevated: color-mix(in srgb, var(--surface), var(--text-1) 9%);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-glow: 0 3px 13px color-mix(in srgb, var(--accent) 22%, transparent);
+  --selected: var(--accent);
+}
+:root[data-theme] :is(#point, #options, #management, #assistant) {
+  --veil: color-mix(in srgb, var(--surface) var(--wall-cover), transparent);
+  background:
+    linear-gradient(var(--veil), var(--veil)),
+    var(--panel-image) center / cover no-repeat,
+    var(--surface);
+}
+#options .tools,
+#options .segments,
+.assistant-log {
+  gap: calc(6px + var(--spacing, 0px));
+}
+#options .tools {
+  gap: calc(4px + var(--spacing, 0px) / 2);
+}
+#options #dataset {
+  margin-block: calc(10px + var(--spacing, 0px));
+}
+#management .row {
+  margin-block-start: calc(10px + var(--spacing, 0px));
+}
+@container mapspace (min-width: 761px) {
+  #dock #transport {
+    gap: calc(6px + var(--spacing, 0px));
+  }
+}
+#assistant .assistant-log {
+  padding: calc(16px + var(--spacing, 0px));
+}
+#assistant .assistant-panel {
+  background: transparent;
+}
+#assistant .assistant-panel header {
+  min-height: 60px;
+  padding-inline: 14px;
+  gap: 4px;
+}
+.appearance-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  min-height: min(180px, 55dvh);
+  width: min(338px, calc(100vw - 20px));
+  max-height: var(--reka-popover-content-available-height);
+  background: var(--surface);
+  color: var(--text-1);
+  box-shadow: var(--shadow);
+  border: var(--stroke);
+  border-radius: var(--panel);
+  z-index: 25;
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root[data-glass='true']
+    :is(
+      #dock,
+      #toolbar .brand,
+      #toolbar .actions button,
+      #layerToggle,
+      .zoom,
+      #dockToggle,
+      #rail .depthShell,
+      #management,
+      #options,
+      #point
+    ) {
+    --glass-tint: color-mix(in srgb, var(--surface) 78%, transparent);
+    background:
+      linear-gradient(145deg, #ffffff12, transparent 48%, #ffffff05),
+      linear-gradient(var(--glass-tint), var(--glass-tint));
+    backdrop-filter: blur(14px) saturate(1.35);
+    -webkit-backdrop-filter: blur(14px) saturate(1.35);
+    box-shadow:
+      inset 0 1px 0 #ffffff40,
+      inset 0 -1px 0 #ffffff10,
+      var(--shadow);
+  }
+  :root[data-glass='true'] :is(#management, #options, #point) {
+    --veil: color-mix(in srgb, var(--surface) var(--wall-cover), transparent);
+    background: var(--glass-tint);
+    isolation: isolate;
+  }
+  :root[data-glass='true'] :is(#management, #options, #point)::before {
+    content: '';
+    inset: 0;
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--panel-image) center/cover;
+    border-radius: inherit;
+    opacity: var(--picture-opacity, 0);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root[data-glass='true']
+    :is(
+      #dock,
+      #toolbar .brand,
+      #toolbar .actions button,
+      #layerToggle,
+      .zoom,
+      #dockToggle,
+      #rail .depthShell,
+      #management,
+      #options,
+      #point
+    ) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--surface);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .appearance-menu {
+    animation: choice-in 140ms ease-out;
+  }
+}

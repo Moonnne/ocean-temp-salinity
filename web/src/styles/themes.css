@@ -68,10 +68,6 @@
   color: white;
   background: var(--selected);
 }
-:root[data-theme='light'] #present {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
 :root[data-theme='light'] :is(#notice, #retryFrame, #timeTip, .assistant-form input, .asst-activity dl) {
   background: var(--input-bg);
   color: var(--text-1);

@@ -495,3 +495,42 @@ test('map scale and hover updates are local to a mounted map', async () => {
   assert.equal(overlay.hover.value.weight, 0.25)
   assert.equal(other.hover.value, undefined)
 })
+
+test('appearance only accepts known tokens, bounded dimensions and full hex colors', async () => {
+  const { normalize, defaults } = await vite.ssrLoadModule('/src/ui/appearance.ts')
+  assert.deepEqual(normalize(null), defaults)
+  const input = normalize({
+    skin: '__proto__',
+    dark: 'url(https://test.invalid)',
+    radius: 150,
+    glass: 'true',
+    image: 1,
+    shadow: -5,
+    spacing: NaN,
+    border: 999,
+    intensity: 30,
+  })
+  assert.equal(input.dark, defaults.dark)
+  assert.equal(input.skin, 'ocean')
+  assert.equal(input.glass, false)
+  assert.equal(input.image, false)
+  assert.deepEqual(
+    [input.radius, input.shadow, input.spacing, input.border, input.intensity],
+    [30, 0, 0, 45, 20],
+  )
+})
+test('light and dark custom colors stay separate, with independent contrast fallback', async () => {
+  const { colors, normalize } = await vite.ssrLoadModule('/src/ui/appearance.ts')
+  const p = normalize({
+    skin: 'custom',
+    dark: '#111111',
+    light: '#195489',
+    panelLight: '#ffffff',
+    panelDark: '#eeeeee',
+  })
+  assert.equal(colors(p, true).accent, '#195489')
+  assert.equal(colors(p, true).adjusted, false)
+  assert.equal(colors(p, false).adjusted, true)
+  assert.equal(colors(p, false).panel, '#111b2e')
+  assert.deepEqual(colors({ ...p, glass: true }, false), colors(p, false))
+})
