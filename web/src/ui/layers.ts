@@ -1,93 +1,89 @@
-import { button, input, select, element as el } from './dom'
+import { defineStore } from 'pinia'
+import { ref, shallowRef, watch } from 'vue'
 import type { Dataset } from '../data/types'
 import { styles } from './format'
-import { colorScale } from '../palette'
+import { colorScale, tables, type Scale } from '../palette'
 import type { Preferences } from '../data/preferences'
-import { palettePicker } from './workbench'
 
-export function layerControls(prefs: Preferences, changed: () => void) {
-  let scale = colorScale('thermal', -2, 35, 256, 0)
-  const updatePalette = palettePicker()
-  let smooth = prefs.smooth ?? true
-  input('contours').checked = prefs.contours ?? true
-  input('names').checked = prefs.names ?? true
-
-  function colors() {
-    updatePalette()
-    button('smooth').ariaPressed = String(smooth)
-    button('raw').ariaPressed = String(!smooth)
-    const lo = input('low'),
-      hi = input('high')
-    hi.setCustomValidity('')
-    try {
-      scale = colorScale(
-        select('palette').value,
-        lo.valueAsNumber,
-        hi.valueAsNumber,
-        +select('steps').value,
-        100 - Number(input('opacity').value),
-      )
-    } catch (e) {
-      hi.setCustomValidity((e as Error).message)
-      hi.reportValidity()
+export const useLayers = defineStore('layers', () => {
+  const smooth = ref(true),
+    lines = ref(true),
+    names = ref(true),
+    contours = ref(true)
+  const palette = ref('thermal'),
+    steps = ref('256')
+  const low = ref<number | string>(-2),
+    high = ref<number | string>(35)
+  const scale = shallowRef<Scale>()
+  const gradients = shallowRef<Record<string, string>>({})
+  const error = ref('')
+  function update() {
+    if (low.value === '' || high.value === '' || Number(low.value) >= Number(high.value)) {
+      error.value = '最大值必须大于最小值'
       return
     }
-    el('percent').textContent = input('opacity').value + '%'
-    el('ramp').style.background = scale.gradient
-    el('ticks').replaceChildren(
-      ...Array.from({ length: 5 }, (_, i) => {
-        const tick = document.createElement('span')
-        tick.textContent = (scale.minimum + ((scale.maximum - scale.minimum) * i) / 4).toFixed(2)
-        return tick
-      }),
-    )
-    changed()
+    error.value = ''
+    scale.value = colorScale(palette.value, Number(low.value), Number(high.value), Number(steps.value))
   }
-  function resetColors(ds: Dataset, initial: boolean) {
+  function initialize(prefs: Preferences, changed: () => void) {
+    gradients.value = Object.fromEntries([...tables.keys()].map((k) => [k, colorScale(k, 0, 1, 32).gradient]))
+    smooth.value = prefs.smooth ?? true
+    lines.value = prefs.lines ?? true
+    names.value = prefs.names ?? true
+    contours.value = prefs.contours ?? true
+    if (['256', '6', '12', '24'].includes(prefs.steps!)) steps.value = prefs.steps!
+    update()
+    const stopColors = watch([palette, low, high, steps], update)
+    const stopDraw = watch([scale, smooth, lines, names, contours], changed)
+    return () => {
+      stopColors()
+      stopDraw()
+    }
+  }
+  function resetColors(ds: Dataset, prefs?: Preferences) {
     const style = styles[ds.variable] ?? { palette: 'gray', range: [0, 1] }
-    const keep = initial && (prefs.colorDataset ?? 'global-salinity') === ds.dataset_id
-    const valid = keep && Number.isFinite(prefs.minimum) && prefs.maximum! > prefs.minimum!
-    select('palette').value =
-      keep && Array.from(select('palette').options).some((o) => o.value === prefs.cmoceanPalette)
-        ? prefs.cmoceanPalette!
-        : style.palette
-    input('low').value = String(valid ? prefs.minimum : style.range[0])
-    input('high').value = String(valid ? prefs.maximum : style.range[1])
-    if (initial) {
-      if (['256', '6', '12', '24'].includes(prefs.steps!)) select('steps').value = prefs.steps!
-      input('opacity').value = String(100 - Number(prefs.opacity ?? 0))
-      input('lines').checked = prefs.lines ?? true
-    }
-    colors()
+    const keep = prefs && (prefs.colorDataset ?? 'global-salinity') === ds.dataset_id
+    const valid =
+      keep &&
+      Number.isFinite(prefs.minimum) &&
+      Number.isFinite(prefs.maximum) &&
+      prefs.maximum! > prefs.minimum!
+    palette.value = keep && tables.has(prefs.cmoceanPalette!) ? prefs.cmoceanPalette! : style.palette
+    low.value = valid ? prefs.minimum! : style.range[0]
+    high.value = valid ? prefs.maximum! : style.range[1]
   }
-
-  for (const id of ['palette', 'steps', 'opacity', 'low', 'high']) el(id).oninput = colors
-  for (const id of ['lines', 'contours', 'names'])
-    input(id).onchange = () => {
-      changed()
-    }
-  button('smooth').onclick = () => {
-    smooth = true
-    colors()
-  }
-  button('raw').onclick = () => {
-    smooth = false
-    colors()
-  }
-
+  const current = () => ({
+    scale: scale.value!,
+    smooth: smooth.value,
+    lines: lines.value,
+    names: names.value,
+    contours: contours.value,
+  })
+  const preferences = () => ({
+    cmoceanPalette: palette.value,
+    smooth: smooth.value,
+    names: names.value,
+    contours: contours.value,
+    lines: lines.value,
+    minimum: scale.value?.minimum,
+    maximum: scale.value?.maximum,
+    steps: steps.value,
+  })
   return {
+    initialize,
     resetColors,
-    current: () => ({ scale, smooth }),
-    preferences: () => ({
-      cmoceanPalette: select('palette').value,
-      smooth,
-      names: input('names').checked,
-      contours: input('contours').checked,
-      minimum: scale.minimum,
-      maximum: scale.maximum,
-      steps: select('steps').value,
-      opacity: String(100 - Number(input('opacity').value)),
-      lines: input('lines').checked,
-    }),
+    current,
+    preferences,
+    scale,
+    gradients,
+    lines,
+    names,
+    contours,
+    smooth,
+    palette,
+    steps,
+    low,
+    high,
+    error,
   }
-}
+})

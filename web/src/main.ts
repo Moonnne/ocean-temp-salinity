@@ -3,8 +3,12 @@ import './styles/view.css'
 import './styles/analysis.css'
 import './styles/display.css'
 import './styles/management.css'
-import { icons } from './ui/icons'
-import { init, bootError } from './app'
+import './styles/themes.css'
+import './styles/controls.css'
+import './styles/workspace.css'
+import './styles/appearance.css'
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import App from './App.vue'
 
-icons()
-init().catch((error) => bootError(error.message))
+createApp(App).use(createPinia()).mount('#app')

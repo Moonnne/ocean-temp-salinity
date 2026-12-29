@@ -15,7 +15,6 @@
   --ocean-nodata: #0c1424;
   --land-fill: #182030;
   --land-inner: #1e273a;
-  --land-border: rgba(148, 163, 184, 0.22);
   --coast-stroke: rgba(186, 230, 253, 0.45);
   --panel-bg: rgba(13, 20, 35, 0.84);
   --panel-elevated: rgba(30, 41, 59, 0.78);
@@ -24,7 +23,7 @@
   --abyss-900: #0d1423;
   --abyss-800: var(--land-fill);
   --glass: var(--panel-bg);
-  --blur: blur(18px);
+  --blur: none;
   --line: var(--panel-border);
   --text-1: #f1f5f9;
   --text-2: #94a3b8;
@@ -47,10 +46,13 @@
   --xl: calc(28px * var(--scale));
   --xxl: calc(44px * var(--scale));
   --display: calc(72px * var(--scale));
-  --panel: 12px;
-  --control: 7px;
+  --panel: 22px;
+  --control: 12px;
   --pill: 999px;
   --stroke: 1px solid var(--line);
+  --success: #6ad5af;
+  --muted-surface: color-mix(in srgb, var(--text-2) 12%, transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 35%, transparent);
   --motion: 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 :root.presentation {

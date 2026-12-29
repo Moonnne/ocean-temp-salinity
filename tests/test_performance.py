@@ -145,6 +145,9 @@ class PublishedDataTests(unittest.TestCase):
         response = field_block(request, field, 0, 0, 1)
         self.assertEqual(response.headers["content-encoding"], "gzip")
         self.assertEqual(response.headers["vary"], "Accept-Encoding")
+        self.assertEqual(service.BLOCKS.size, len(response.body))
+        with patch.object(service, "read_cells", side_effect=AssertionError("gzip cache miss")):
+            self.assertEqual(field_block(request, field, 0, 0, 1).body, response.body)
         self.assertEqual(gzip.decompress(response.body), service.block_bytes(self.grid, 0, 0, 1, 0, 0))
         with self.assertRaises(HTTPException):
             field_block(request, field, 0, 0, 9)

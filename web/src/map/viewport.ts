@@ -6,17 +6,17 @@ import { geographic, near } from './world'
 import { onLand } from './atlas'
 import { renderer } from './raster'
 import { probe } from './grid'
-import { button, input, element as el } from '../ui/dom'
-import { locationLabel, unitLabel } from '../ui/format'
+import { element as el } from '../ui/dom'
 import type { Scene } from '../data/types'
 import type { Scale } from '../palette'
 import type { Preferences } from '../data/preferences'
-import { scaleBar } from '../ui/workbench'
+import type { MapOverlay } from '../ui/workbench'
 import { toast } from '../ui/display'
 
 interface MapEvents {
+  overlay: MapOverlay
   scene: () => Scene | undefined
-  colors: () => { scale: Scale; smooth: boolean }
+  colors: () => { scale: Scale; smooth: boolean; lines: boolean; names: boolean; contours: boolean }
   onMoveStart: () => void
   onMove: () => void
   onResize: () => void
@@ -24,26 +24,14 @@ interface MapEvents {
   save: () => void
 }
 
-export function createMap(prefs: Preferences, events: MapEvents) {
+export function createMap(prefs: Preferences, events: MapEvents, signal: AbortSignal) {
+  const overlay = events.overlay
   let pinned = prefs.point,
     hover: number[] | undefined
   let hoverLand = false,
     hoverFrame = 0,
     drawId = 0
-  function fold(id: 'dock' | 'depthPanel', closed: boolean) {
-    const isDock = id === 'dock',
-      toggle = button(isDock ? 'dockToggle' : 'depthToggle')
-    toggle.ariaExpanded = String(!closed)
-    toggle.ariaLabel = toggle.title = (closed ? '展开' : '收起') + (isDock ? '时间轴' : '深度条')
-    if (isDock) {
-      el('timeTip').hidden = true
-      document.body.classList.toggle('dockClosed', closed)
-      el(id).inert = closed || el(id).ariaBusy === 'true'
-    } else el(id).inert = closed
-  }
-  fold('dock', prefs.dockClosed === true)
-  fold('depthPanel', prefs.depthClosed === true)
-
+  document.body.classList.toggle('dockClosed', prefs.dockClosed === true)
   const view = new View({
     projection: 'EPSG:4326',
     extent: [-Infinity, -90, Infinity, 90],
@@ -67,14 +55,15 @@ export function createMap(prefs: Preferences, events: MapEvents) {
   let globalResolution = 0
   const world = () => view.getResolution()! >= globalResolution - 1e-8
   // Use the target layout during transitions so the map never follows intermediate panel positions.
-  const dockHeight = () => (document.body.classList.contains('dockClosed') ? 0 : el('dock').offsetHeight)
+  const dockHeight = () =>
+    document.body.classList.contains('dockClosed') ? 18 : el('stage').clientHeight - el('dock').offsetTop
+  const workspace = el('workspace')
   const layerWidth = () => (el('options').hidden ? 0 : el('options').offsetWidth)
   function resizeWorld(reset: boolean) {
     const size = map.getSize()
     if (!size?.every((v) => v > 0)) return
-    const top = document.querySelector('header')!.getBoundingClientRect().bottom
-    const end = size[1] - dockHeight()
-    globalResolution = Math.max(360 / size[0], 180 / Math.max(1, end - top))
+    // EPSG:4326 wraps only horizontally. Keep both poles at the viewport edges.
+    globalResolution = 180 / size[1]
     view.setMinZoom(Math.log2(360 / 256 / globalResolution))
     if (reset) {
       view.setResolution(globalResolution)
@@ -98,34 +87,36 @@ export function createMap(prefs: Preferences, events: MapEvents) {
 
   let inMotion = false
   function draw() {
-    if (!drawId)
+    if (!signal.aborted && !drawId)
       drawId = requestAnimationFrame(() => {
         drawId = 0
         const scene = events.scene(),
-          { scale, smooth } = events.colors()
+          { scale, smooth, lines, names, contours } = events.colors()
         const drawer = document.querySelector<HTMLElement>('#point:not([hidden]),#management:not([hidden])')
-        const right = drawer ? innerWidth - drawer.offsetLeft + 12 : 100
+        const right =
+          map.getSize()![0] - workspace.offsetLeft - (drawer ? drawer.offsetLeft : workspace.clientWidth) + 12
         paint(
           scene,
           scale,
           {
             smooth,
             scale: Number(getComputedStyle(document.documentElement).getPropertyValue('--scale')) || 1,
-            top: document.querySelector('header')!.offsetHeight,
+            top: el('toolbar').offsetTop + el('toolbar').offsetHeight,
             moving: inMotion || view.getAnimating() || view.getInteracting(),
-            lines: input('lines').checked,
-            names: input('names').checked,
-            contours: input('contours').checked,
-            left: layerWidth(),
+            lines,
+            names,
+            contours,
+            left: workspace.offsetLeft + layerWidth(),
+            sidebarInset: workspace.offsetLeft,
             right,
-            bottom: innerHeight - dockHeight(),
+            bottom: map.getSize()![1] - dockHeight(),
           },
           map.getSize()!,
           extent(),
         )
-        scaleBar(view.getResolution()!, view.getCenter()![1], view.getMinResolution())
-        button('minus').disabled = world()
-        button('plus').disabled = view.getResolution()! <= view.getMinResolution() + 1e-9
+        overlay.scaleBar(view.getResolution()!, view.getCenter()![1], view.getMinResolution())
+        overlay.atWorld.value = world()
+        overlay.atLimit.value = view.getResolution()! <= view.getMinResolution() + 1e-9
         marker()
         const land = hover && !hoverFrame ? onLand(geographic(hover)) : hoverLand
         if (!hoverFrame && (lastProbe !== scene?.left || land !== hoverLand)) {
@@ -136,16 +127,11 @@ export function createMap(prefs: Preferences, events: MapEvents) {
           hover &&
           scene &&
           scene.left.depthIndex >= 0 &&
-          !el('probe').hidden &&
+          overlay.hover.value &&
           !hoverLand
         ) {
           const value = probe(scene, hover)?.value
-          const text = value !== undefined && Number.isFinite(value) ? value.toFixed(2) : '缺测'
-          if (el('reading').textContent !== text) el('reading').textContent = text
-          const badge = el('readingEstimate'),
-            estimated = scene.weight > 0 && text !== '缺测'
-          if (badge.hidden === estimated) badge.hidden = !estimated
-          el('readingUnit').textContent = text === '缺测' ? '' : unitLabel(scene.left.metadata.units)
+          overlay.updateValue(value, scene.weight)
         }
       })
   }
@@ -165,49 +151,24 @@ export function createMap(prefs: Preferences, events: MapEvents) {
   function readout() {
     const scene = events.scene()
     lastProbe = scene?.left
-    const card = el('probe')
-    if (!scene || !hover || Math.abs(hover[1]) > 90) {
-      card.hidden = true
+    const pixel = hover && map.getPixelFromCoordinate(hover)
+    if (!scene || !hover || Math.abs(hover[1]) > 90 || !pixel) {
+      overlay.hover.value = undefined
       return
     }
-    const m = scene.left
-    const pixel = map.getPixelFromCoordinate(hover)
-    if (!pixel) {
-      card.hidden = true
-      return
-    }
-    const data = probe(scene, hover),
-      land = hoverLand
-    el('coords').textContent = locationLabel(geographic(hover))
-    el('readingUnit').textContent = el('bounds').textContent = ''
-    if (land || !data || m.depthIndex < 0) {
-      el('reading').textContent = land
-        ? '陆地'
-        : m.depthIndex < 0
-          ? '缺层'
-          : hover[1] < m.metadata.latitude_edges.at(-1)!
-            ? '缺测'
-            : '加载中'
-    } else {
-      const { value, box } = data
-      el('reading').textContent = Number.isFinite(value) ? value.toFixed(2) : '缺测'
-      el('readingUnit').textContent = Number.isFinite(value) ? unitLabel(m.metadata.units) : ''
-      const [w, s, e, n] = box
-      el('bounds').textContent =
-        w.toFixed(2) + '° – ' + e.toFixed(2) + '° / ' + s.toFixed(2) + '° – ' + n.toFixed(2) + '°'
-    }
-    el('readingEstimate').hidden = !scene.weight || land || !Number.isFinite(data?.value)
-    card.hidden = false
-    const [x, y] = pixel
     const drawer = el('point').hidden ? el('management') : el('point')
-    const edge = drawer.hidden ? innerWidth - 98 : drawer.offsetLeft - 8
-    card.style.left =
-      Math.max(6, x + card.offsetWidth + 30 > edge ? x - card.offsetWidth - 18 : x + 18) + 'px'
-    card.style.top =
-      Math.max(
-        54,
-        y + card.offsetHeight + 24 > innerHeight - dockHeight() ? y - card.offsetHeight - 16 : y + 16,
-      ) + 'px'
+    overlay.hover.value = {
+      pixel: [pixel[0] - workspace.offsetLeft, pixel[1]],
+      coord: geographic(hover),
+      land: hoverLand,
+      data: probe(scene, hover),
+      weight: scene.weight,
+      units: scene.left.metadata.units,
+      missingLayer: scene.left.depthIndex < 0,
+      outside: hover[1] < scene.left.metadata.latitude_edges.at(-1)!,
+      right: drawer.hidden ? workspace.clientWidth - 12 : drawer.offsetLeft - 8,
+      bottom: map.getSize()![1] - dockHeight(),
+    }
   }
 
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -228,14 +189,14 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     inMotion = true
     events.onMoveStart()
     hover = undefined
-    el('probe').hidden = true
+    overlay.hover.value = undefined
   })
   el('map').addEventListener(
     'wheel',
     () => {
       hover = undefined
     },
-    { passive: true },
+    { passive: true, signal },
   )
   map.on('postrender', draw)
   map.on('moveend', () => {
@@ -244,7 +205,9 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     events.onMove()
   })
   map.on('change:size', () => {
+    const center = view.getCenter()
     resizeWorld(world())
+    if (center) view.setCenter(center)
     events.onResize()
   })
   map.on('pointermove', (e) => {
@@ -257,10 +220,14 @@ export function createMap(prefs: Preferences, events: MapEvents) {
         readout()
       })
   })
-  el('map').onpointerleave = () => {
-    hover = undefined
-    el('probe').hidden = true
-  }
+  el('map').addEventListener(
+    'pointerleave',
+    () => {
+      hover = undefined
+      overlay.hover.value = undefined
+    },
+    { signal },
+  )
   map.on('singleclick', (e) => {
     if (!events.scene() || Math.abs(e.coordinate[1]) > 90) return
     if (onLand(geographic(e.coordinate))) {
@@ -274,31 +241,89 @@ export function createMap(prefs: Preferences, events: MapEvents) {
     events.onPick()
     draw()
   })
-  button('dockToggle').onclick = () => {
-    const fit = world(),
-      center = view.getCenter()
-    fold('dock', !el('dock').inert)
-    resizeWorld(fit)
-    if (fit && center) view.setCenter(center)
-    events.onResize()
+  function setDockClosed(closed: boolean) {
+    document.body.classList.toggle('dockClosed', closed)
     draw()
     events.save()
   }
-  button('depthToggle').onclick = () => {
-    fold('depthPanel', !el('depthPanel').inert)
-    events.save()
+  function target(box: number[], inspect: boolean) {
+    const [w, s, e, n] = box
+    const [width, height] = map.getSize()!
+    const rect = workspace.getBoundingClientRect()
+    const left = rect.left + (!inspect && rect.width >= 1000 ? layerWidth() : 0)
+    const right = rect.right - (inspect && rect.width >= 760 ? Math.min(400, rect.width * 0.44) : 0)
+    const bottom = height - dockHeight() - (inspect && rect.width < 760 ? height * 0.43 : 0)
+    const span = e < w ? e + 360 - w : e - w
+    const resolution = view.getConstrainedResolution(
+      inspect
+        ? Math.min(view.getResolution()!, 0.032)
+        : Math.max(span / Math.max(100, right - left - 70), (n - s) / Math.max(100, bottom - 124)),
+    )!
+    const x = near(w + span / 2, view.getCenter()![0]) + ((width - right - left) * resolution) / 2
+    const y = (s + n) / 2 + ((bottom + 70 - height) * resolution) / 2
+    const center = view.getConstrainedCenter([near(x, view.getCenter()![0]), y], resolution)!
+    const dx = (width * resolution) / 2,
+      dy = (height * resolution) / 2
+    return { center, resolution, extent: [center[0] - dx, center[1] - dy, center[0] + dx, center[1] + dy] }
   }
-
-  button('plus').onclick = () => {
-    view.animate({ zoom: view.getZoom()! + 1, duration: duration(240) })
+  function fly(next: { center: number[]; resolution: number }, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted || view.getAnimating() || view.getInteracting()) return Promise.resolve(false)
+    const from = view.getCenter()!
+    const center = [near(next.center[0], from[0]), next.center[1]]
+    const distance = Math.hypot(center[0] - from[0], center[1] - from[1])
+    const scale = Math.max(view.getResolution()!, next.resolution)
+    const overview = Math.min(globalResolution, distance / Math.max(1, map.getSize()![0]))
+    return new Promise((resolve) => {
+      const cancel = () => view.cancelAnimations()
+      signal.addEventListener('abort', cancel, { once: true })
+      const done = (complete: boolean) => {
+        signal.removeEventListener('abort', cancel)
+        resolve(complete && !signal.aborted)
+      }
+      // Pull back on long trips so a close-up never sweeps across an entire ocean.
+      const finish = { center, resolution: next.resolution, easing: inAndOut, duration: duration(660) }
+      if (overview > scale * 2) {
+        view.animate(
+          {
+            center: [(center[0] + from[0]) / 2, (center[1] + from[1]) / 2],
+            resolution: overview,
+            duration: duration(440),
+            easing: inAndOut,
+          },
+          { ...finish, duration: duration(440) },
+          done,
+        )
+      } else view.animate(finish, done)
+    })
   }
-  button('minus').onclick = () => {
-    view.animate({ zoom: view.getZoom()! - 1, duration: duration(240) })
+  function place(next: { center: number[]; resolution: number }, pin?: number[]) {
+    view.cancelAnimations()
+    view.setResolution(next.resolution)
+    view.setCenter([near(next.center[0], view.getCenter()![0]), next.center[1]])
+    pinned = pin
+    hover = undefined
+    overlay.hover.value = undefined
+    map.renderSync()
+    marker()
+    draw()
   }
-  button('home').onclick = returnToWorld
-
   return {
     draw,
+    target,
+    fly,
+    place,
+    isLand: onLand,
+    moving: () => view.getAnimating() || view.getInteracting(),
+    navigate(step: -1 | 0 | 1) {
+      if (!step) returnToWorld()
+      else view.animate({ zoom: view.getZoom()! + step, duration: duration(240) })
+    },
+    dispose() {
+      cancelAnimationFrame(drawId)
+      cancelAnimationFrame(hoverFrame)
+      map.dispose()
+    },
+    setDockClosed,
     viewport,
     point: () => pinned && geographic(pinned),
     clear() {
@@ -311,8 +336,6 @@ export function createMap(prefs: Preferences, events: MapEvents) {
       zoom: view.getZoom(),
       world: world(),
       point: pinned && geographic(pinned),
-      dockClosed: document.body.classList.contains('dockClosed'),
-      depthClosed: el('depthPanel').inert,
     }),
   }
 }

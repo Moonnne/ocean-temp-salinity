@@ -425,7 +425,8 @@ def block_bytes(grid, t, z, factor, row, col, *, compressed=False):
         return np.ascontiguousarray(values, dtype="<f4").tobytes()
 
     def encode():
-        return gzip.compress(BLOCKS.get(key, read), compresslevel=1, mtime=0)
+        # Share any raw hit or in-flight read, but only retain the requested HTTP variant.
+        return gzip.compress(BLOCKS.get(key, read, retain=False), compresslevel=1, mtime=0)
 
     if source_version(grid.path) != grid.version:
         raise SourceChanged

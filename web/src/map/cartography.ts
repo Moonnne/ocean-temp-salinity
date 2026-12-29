@@ -1,4 +1,4 @@
-import { places, gazetteer, translations } from './placeNames'
+import { PlaceKind, regions, places, gazetteer, translations } from './placeNames'
 import { longitude } from './world'
 
 export interface MapSettings {
@@ -9,6 +9,7 @@ export interface MapSettings {
   names: boolean
   contours: boolean
   smooth: boolean
+  sidebarInset: number
   left: number
   right: number
   bottom: number
@@ -31,14 +32,16 @@ export function geography(
   settings: MapSettings,
   w: number,
   h: number,
+  theme: Pick<CSSStyleDeclaration, 'getPropertyValue'>,
 ) {
   const edge = w - settings.right - 10
-  const { top, bottom, offsetX: px = 0, offsetY: py = 0 } = settings
+  const { top, bottom, offsetY: py = 0 } = settings
+  const px = (settings.offsetX ?? 0) + settings.sidebarInset
   // Layout in CSS pixels. Reserve space for zoom, scale, layer controls and credits.
   const occupied: Occupied = [
     [px + 59, bottom - 87, 59, 87],
     [px + 80, top + 47, 80, 27],
-    [w - px - 140, bottom - 10, 140, 11],
+    [edge - 140, bottom - 10, 140, 11],
   ]
   if (settings.left > px)
     occupied.push([(settings.left + px + 28) / 2, top + 260, (settings.left - px + 28) / 2, 255])
@@ -79,8 +82,8 @@ export function geography(
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.lineWidth = 3.2
-    ctx.strokeStyle = '#06142ad9'
-    ctx.fillStyle = '#fff'
+    ctx.strokeStyle = theme.getPropertyValue('--map-outline')
+    ctx.fillStyle = theme.getPropertyValue('--map-label')
     for (const [label, x, y] of labels) {
       if (!reserve(occupied, x, y, ctx.measureText(label).width / 2 + 4, 10)) continue
       ctx.strokeText(label, x, y)
@@ -88,6 +91,10 @@ export function geography(
     }
   }
   if (settings.names) {
+    const outline = theme.getPropertyValue('--map-outline')
+    const seaColor = theme.getPropertyValue('--map-label')
+    const cityColor = theme.getPropertyValue('--map-city')
+    const countryColor = theme.getPropertyValue('--map-country')
     const zoom = Math.log2(360 / (256 * r)),
       seen = new Set<string>()
     const available = (x: number, y: number, rx: number, ry: number) =>
@@ -96,17 +103,19 @@ export function geography(
       y > top + ry + 6 &&
       y < bottom - ry - 5 &&
       (settings.left === px || x - rx > settings.left + 24 || y > py + 565)
-    function place(lng: number, lat: number, name: string, en: string, kind: number, large = false) {
+    function place(lng: number, lat: number, name: string, en: string, kind: PlaceKind, large = false) {
       const y = (north - lat) / r
       if (y < top || y > bottom) return
-      const sea = kind === 0,
-        city = kind === 2
+      const sea = kind === PlaceKind.Sea,
+        country = kind === PlaceKind.Country,
+        centerCity = kind === PlaceKind.ProvincialCenter,
+        city = kind === PlaceKind.City || centerCity
       for (let lon = lng + 360 * Math.ceil((west - lng) / 360); lon <= west + w * r; lon += 360) {
         const x = (lon - west) / r,
           world = Math.floor((lon + 180) / 360)
         const id = (s: string) => world + '/' + s.toLowerCase().replaceAll(' ', '')
         if (!city && (seen.has(id(name)) || (en && seen.has(id(en))))) continue
-        const font = (large ? 18 : sea ? 15 : city ? 12 : 14) * size
+        const font = (large ? 18 : sea ? 15 : country ? 14 : city && !centerCity ? 12 : 13) * size
         const primary = '600 ' + font + 'px "Microsoft YaHei",sans-serif'
         const secondary = '500 ' + 11.5 * size + 'px Barlow,sans-serif'
         ctx.font = primary
@@ -126,11 +135,11 @@ export function geography(
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.lineWidth = 3
-        ctx.strokeStyle = '#091631db'
-        ctx.fillStyle = sea ? '#f5fbff' : city ? '#d3e1f2' : '#b9cee9'
+        ctx.strokeStyle = outline
+        ctx.fillStyle = sea ? seaColor : country ? countryColor : cityColor
         if (city) {
           ctx.beginPath()
-          ctx.arc(x, y, 2, 0, 2 * Math.PI)
+          ctx.arc(x, y, centerCity ? 3.5 : 2, 0, 2 * Math.PI)
           ctx.stroke()
           ctx.fill()
         }
@@ -149,11 +158,18 @@ export function geography(
     // Keep curated current names, then fill free space in descending importance.
     for (const [x, y, max, name, en] of places) {
       if ((name === '中国' && max === 1 && r < 0.055) || r > max || (max === 1 && en && r < 0.095)) continue
-      place(x, y, name, en ?? translations[name] ?? '', en ? 0 : 1, max === 1)
+      place(
+        x,
+        y,
+        name,
+        en ?? translations[name] ?? '',
+        en ? PlaceKind.Sea : regions.has(name) ? PlaceKind.Region : PlaceKind.Country,
+        max === 1,
+      )
     }
     for (const [x, y, min, kind, name, en] of gazetteer) {
       if (min > zoom + 0.5) continue
-      if (kind === 0 && min <= 1 && zoom > 4) continue
+      if (kind === PlaceKind.Sea && min <= 1 && zoom > 4) continue
       place(x, y, name, en, kind)
     }
   }

@@ -154,3 +154,21 @@ class TimeSeries(Dataset):
     forecast_history: Forecast
     forecast: Forecast
     comparison: NotRequired[Comparison]
+
+
+class ToolCall(TypedDict):
+    call_id: str
+    duration_ms: float
+    summary: str
+    name: str
+    arguments: dict
+    ok: bool
+
+
+class AssistantReply(TypedDict):
+    reply: str
+    model: str
+    session_id: str
+    tool_calls: list[ToolCall]
+    usage: NotRequired[dict | None]
+    blocked: NotRequired[bool]

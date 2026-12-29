@@ -11,6 +11,7 @@ from fastapi.responses import RedirectResponse
 
 from server.api.errors import register_error_handlers
 from server.api.router import API_PREFIX, router
+from server.assistant import upstream
 from server.config import ConfigError, startup_settings
 from server.dashboard import DashboardServer, router as dashboard_router
 from server.datasets import service
@@ -29,6 +30,7 @@ async def lifespan(app):
         async with background_tasks(app.state, settings):
             yield
     finally:
+        upstream.close()
         service.BLOCKS.clear()
 
 

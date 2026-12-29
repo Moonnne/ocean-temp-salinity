@@ -21,8 +21,15 @@ database:
   user: ""
   password: ""
 
-assistant:
-  api_key: ""
+assistant:              # POST /api/v1/assistant/chat and /chat/stream, read-only dataset tools
+  api_key: ""           # any OpenAI-compatible key, empty disables both endpoints with 503
+  base_url: "https://api.siliconflow.cn/v1"  # any OpenAI-compatible base URL
+  model: "deepseek-ai/DeepSeek-V4.1-Flash"  # must support function calling
+  timeout_seconds: 90   # deadline for one upstream call, 5 to 300
+  max_retries: 5        # extra attempts shared by one user turn, 0 disables retries
+  max_rounds: 4         # tool-calling rounds before the forced final answer, 1 to 8
+  memory_messages: 20   # messages kept per session in memory, 0 disables memory
+  session_ttl_seconds: 1800 # idle seconds before a session is forgotten
 
 forecasting:
   enabled: true         # local CPU only, independent of Copernicus downloads

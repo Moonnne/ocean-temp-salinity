@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from server.api import datasets, health, uploads
+from server.api import assistant, datasets, health, uploads
 from server.api.responses import errors
 
 API_PREFIX = "/api/v1"
@@ -12,3 +12,4 @@ router = APIRouter(
 router.include_router(health.router)
 router.include_router(datasets.router)
 router.include_router(uploads.router)
+router.include_router(assistant.router)

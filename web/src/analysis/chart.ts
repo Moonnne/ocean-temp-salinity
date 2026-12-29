@@ -1,30 +1,17 @@
-import { element as el } from '../ui/dom'
-import { runLabel, unitLabel, utcDay, fmt } from '../ui/format'
-import { alignSeries } from './series'
-import type { Series } from '../data/types'
+import { runLabel, utcDay, fmt } from '../ui/format'
+import type { alignSeries } from './series'
 
 type Value = number | null
-type Line = { name: string; title: string; color: string; values: Value[]; key: string; model?: boolean }
-const hidden = new Set<string>()
-let observer: ResizeObserver | undefined
-let cursor: ((position: number, value: Value) => void) | undefined
-export function moveCursor(position: number, value: Value) {
-  cursor?.(position, value)
+export type Line = {
+  name: string
+  title: string
+  color: string
+  values: Value[]
+  key: string
+  model?: boolean
 }
-export function stopChart() {
-  observer?.disconnect()
-  cursor = undefined
-}
-
-export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>, refresh: () => void) {
-  const svg = document.querySelector<SVGSVGElement>('#plot')!
-  const keys = el('keys'),
-    tip = el('tooltip')
-  const { history } = data
-  const { dates, observations, predictions } = aligned,
-    base = history.dates.length
-  const unit = unitLabel(data.units ?? '')
-  el('chartUnits').textContent = unit
+type Aligned = ReturnType<typeof alignSeries>
+export function chartLines({ observations, predictions }: Aligned) {
   const lines: Line[] = [
     {
       name: '源场',
@@ -45,36 +32,26 @@ export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>,
       values: run.values,
     })
   }
+
+  return lines
+}
+
+export function drawChart(
+  svg: SVGSVGElement,
+  aligned: Aligned,
+  base: number,
+  lines: Line[],
+  hidden: Set<string>,
+  hover: (i: number, x: number) => void,
+) {
+  const { dates, predictions } = aligned
   svg.replaceChildren()
-  keys.replaceChildren()
-  tip.hidden = true
-  const table = el<HTMLTableElement>('dayTable')
-  table.replaceChildren()
-  const head = table.createTHead().insertRow()
-  for (const name of ['日期 UTC', ...lines.map((line) => line.name)]) {
-    const th = document.createElement('th')
-    th.textContent = name
-    head.append(th)
-  }
-  const body = table.createTBody()
-  dates.forEach((date, i) => {
-    const row = body.insertRow()
-    if (i === base) row.className = 'baseDay'
-    row.insertCell().textContent = date
-    for (const line of lines) row.insertCell().textContent = fmt(line.values[i])
-  })
   const w = svg.clientWidth,
     h = svg.clientHeight,
     left = 49,
     right = w - 22,
     top = 30,
     bottom = h - 32
-  stopChart()
-  observer = new ResizeObserver(() => {
-    if (svg.clientWidth && (svg.clientWidth !== w || svg.clientHeight !== h))
-      drawChart(data, aligned, refresh)
-  })
-  observer.observe(svg)
   svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h)
   const x = (i: number) => left + ((right - left) * i) / (dates.length - 1)
   const numbers = lines.flatMap((l) => l.values).filter((v): v is number => v !== null && Number.isFinite(v))
@@ -140,7 +117,7 @@ export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>,
   const guide = shape('g', {})
   const dismiss = () => {
     guide.replaceChildren()
-    tip.hidden = true
+    hover(-1, 0)
   }
   for (const line of lines) {
     const group = shape('g', { stroke: line.color, 'stroke-width': line.model ? 2.5 : 2, fill: 'none' })
@@ -181,48 +158,36 @@ export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>,
         group,
       )
     })
-    const key = document.createElement('button')
-    key.textContent = line.name
-    key.title = line.title + (source ? '' : ' · 虚线为历史预报')
-    key.style.setProperty('--curve', line.color)
-    const sync = () => {
-      const on = !hidden.has(line.key)
-      group.style.display = on ? '' : 'none'
-      key.ariaPressed = String(on)
-    }
-    key.onclick = () => {
-      if (hidden.has(line.key)) hidden.delete(line.key)
-      else hidden.add(line.key)
-      sync()
-      dismiss()
-    }
-    sync()
-    keys.append(key)
+    if (hidden.has(line.key)) group.style.display = 'none'
   }
   if (!numbers.length) label((left + right) / 2, h / 2, '此格点暂无有效值')
   else if (!predictions.length) label(right, top + 16, '暂无可用预报', 'end')
   // Reposition two SVG elements during playback without rebuilding paths or the daily table.
   const marker = shape('g', { id: 'playhead', 'pointer-events': 'none' })
-  shape('line', { y1: top, y2: bottom, stroke: '#f8fafc', 'stroke-width': 1.4, opacity: 0.85 }, marker)
-  const dot = shape('circle', { r: 4.6, fill: '#071626', stroke: '#fff', 'stroke-width': 2 }, marker)
-  cursor = (position, value) => {
+  shape('line', { y1: top, y2: bottom, stroke: 'var(--source)', 'stroke-width': 1.4, opacity: 0.85 }, marker)
+  const dot = shape(
+    'circle',
+    { r: 4.6, fill: 'var(--abyss-900)', stroke: 'var(--source)', 'stroke-width': 2 },
+    marker,
+  )
+  const cursor = (position: number, value: Value) => {
     marker.setAttribute('visibility', position < 0 ? 'hidden' : 'visible')
     marker.setAttribute('transform', 'translate(' + x(position) + ' 0)')
     dot.setAttribute('visibility', value === null || position < 0 ? 'hidden' : 'visible')
     if (value !== null) dot.setAttribute('cy', String(y(value)))
   }
-  refresh()
+
   svg.append(guide)
   let current = base
   function inspect(i: number) {
-    if (i === current && !tip.hidden) return
     current = i
     guide.replaceChildren()
     const px = x(i)
-    shape('line', { x1: px, x2: px, y1: top - 3, y2: bottom, stroke: '#d7effaaa', 'stroke-width': 1 }, guide)
-    const title = document.createElement('strong')
-    title.textContent = dates[i] + '  ·  ' + unit
-    tip.replaceChildren(title)
+    shape(
+      'line',
+      { x1: px, x2: px, y1: top - 3, y2: bottom, stroke: 'var(--chart-guide)', 'stroke-width': 1 },
+      guide,
+    )
     for (const line of lines) {
       const val = line.values[i]
       if (hidden.has(line.key)) continue
@@ -233,24 +198,8 @@ export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>,
           guide,
         )
       }
-      const row = document.createElement('div'),
-        number = document.createElement('b')
-      row.style.setProperty('--curve', line.color)
-      number.textContent = fmt(val)
-      row.append(line.name, number)
-      tip.append(row)
     }
-    tip.hidden = false
-    const box = svg.getBoundingClientRect()
-    const side = el('point').getBoundingClientRect().left - tip.offsetWidth - 12
-    const anchor = box.left + (px / w) * box.width
-    const start = side > 8 ? side : anchor + (px > w / 2 ? -tip.offsetWidth - 12 : 12)
-    tip.style.left = Math.max(4, Math.min(innerWidth - tip.offsetWidth - 4, start)) + 'px'
-    tip.style.top =
-      Math.max(
-        4,
-        Math.min(innerHeight - tip.offsetHeight - 4, box.top + (box.height - tip.offsetHeight) / 2),
-      ) + 'px'
+    hover(i, px / w)
   }
   svg.onpointermove = (e) => {
     const rect = svg.getBoundingClientRect(),
@@ -264,11 +213,12 @@ export function drawChart(data: Series, aligned: ReturnType<typeof alignSeries>,
   }
   svg.onpointerleave = dismiss
   svg.onblur = dismiss
-  el('point').onscroll = dismiss
+
   svg.onkeydown = (e) => {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault()
       inspect(Math.max(0, Math.min(dates.length - 1, current + (e.key === 'ArrowRight' ? 1 : -1))))
     }
   }
+  return { cursor, dismiss }
 }

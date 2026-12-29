@@ -18,7 +18,7 @@
   font-size: var(--sm);
 }
 #manage[aria-expanded='true'] {
-  background: #38bdf81c;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
   color: var(--accent);
 }
 #manage.update:after {
@@ -37,12 +37,10 @@
   overflow: auto;
   padding: 22px 24px;
   border-color: #91ddf040;
-  background: linear-gradient(155deg, #172236f7, #0d1423f7);
+  background: linear-gradient(155deg, var(--heading-panel), var(--chrome));
   font-size: var(--sm);
 }
-#point,
 #management,
-.scrollTable,
 #options {
   scrollbar-width: thin;
   scrollbar-color: #416489 #0d142366;
@@ -71,7 +69,7 @@
 #management fieldset:disabled {
   cursor: default;
 }
-#management fieldset:disabled :is(input, select, button) {
+#management fieldset:disabled :is(input, button) {
   cursor: default;
 }
 #management :is(form, section, .secondary) {
@@ -87,7 +85,7 @@
   color: var(--text-2);
   margin-top: 10px;
 }
-.row select {
+.row .choice-field {
   font-size: var(--md);
   height: 38px;
 }
@@ -99,7 +97,7 @@
   min-height: 120px;
   padding: 14px;
   margin: 16px 0 12px;
-  border: 1px dashed #38bdf875;
+  border: 1px dashed color-mix(in srgb, var(--accent) 46%, transparent);
   border-radius: var(--control);
   background: #18365852;
   text-align: center;
@@ -143,11 +141,11 @@
   font-size: var(--md);
 }
 #submitUpload:hover:enabled {
-  background: #7dd3fc;
+  background: var(--selected);
 }
 #submitUpload:disabled {
   background: #23405f77;
-  color: #acd8de;
+  color: var(--text-2);
 }
 #stepsUpload {
   list-style: none;
@@ -189,11 +187,10 @@
 }
 #stepsUpload li.active:before {
   box-shadow:
-    0 0 0 4px #38bdf829,
-    0 0 16px #38bdf888;
+    0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent),
+    0 0 16px color-mix(in srgb, var(--accent) 53%, transparent);
 }
-#uploadStatus:not(:empty),
-#coverage {
+#uploadStatus:not(:empty) {
   display: block;
   margin-top: 12px;
   color: var(--text-2);
@@ -232,7 +229,7 @@
   white-space: pre-line;
   margin-top: 6px;
 }
-@media (max-width: 980px) {
+@container mapspace (max-width: 980px) {
   #manage span {
     display: none;
   }
@@ -243,7 +240,7 @@
     gap: 4px;
   }
 }
-@media (max-width: 760px) {
+@container mapspace (max-width: 760px) {
   #management {
     top: 60px;
     max-height: calc(100dvh - var(--dock) - 72px);
@@ -256,9 +253,8 @@
     padding: 8px;
   }
 }
-@media (max-height: 850px) and (min-width: 761px) {
-  body {
-    --dock-height: 82px;
+@container mapspace (max-height: 850px) and (min-width: 761px) {
+  .workbench {
     --drawer: 400px;
   }
   #point,
@@ -307,18 +303,6 @@
   }
   #daily {
     order: 2;
-    margin: 0;
-  }
-  #point:has(#comparison:not([hidden])):not(:has(details[open])) #daily {
-    align-self: flex-end;
-    margin-top: -26px;
-    position: relative;
-  }
-  #point:not(:has(details[open])) #errors summary {
-    width: 47%;
-  }
-  #daily summary {
-    gap: 14px;
   }
   #pointValue {
     font-size: 36px;
@@ -338,9 +322,6 @@
   #point p {
     margin-top: 2px;
   }
-  #point summary {
-    padding: 3px 0;
-  }
 
   #sources > span {
     display: none;
@@ -350,10 +331,5 @@
   }
   #provider button {
     padding: 0 14px;
-  }
-}
-@media (max-height: 850px) and (min-width: 761px) and (max-width: 980px) {
-  body {
-    --dock-height: 150px;
   }
 }

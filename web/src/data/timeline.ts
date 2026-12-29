@@ -18,6 +18,10 @@ export function sequence(
   const visible = past.filter(inside)
   return { times: [...visible, ...future.filter(inside)], split: visible.length, forecast }
 }
+export function dailyTime(times: string[], day: string) {
+  const stamps = times.filter((t) => t.slice(0, 10) === day)
+  return stamps.length === 1 ? stamps[0] : stamps.find((t) => t.endsWith('T00:00:00Z'))
+}
 export function playbackWindow(
   source: Meta | undefined,
   forecast: Forecast | undefined,
@@ -89,6 +93,18 @@ export class Timeline {
     this.meta = source
     this.cache.clear()
     this.displayed = undefined
+  }
+  present(index: number, field: Frame) {
+    this.stop()
+    this.index = index
+    this.displayed = field
+    this.meta = field.metadata
+    const view = this.view()
+    this.viewKey = [view.resolution, ...view.extent].join('/')
+    this.cache.clear()
+    this.cache.set(index, field)
+    this.show({ left: field, weight: 0 }, index)
+    this.status('')
   }
   stop() {
     this.controller?.abort()

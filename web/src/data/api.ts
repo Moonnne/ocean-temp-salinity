@@ -1,7 +1,7 @@
 import type { Forecast, Dataset, Manifest, Meta, Series } from './types'
 
 const base = '/api/v1'
-async function send(path: string, init: RequestInit = {}) {
+export async function send(path: string, init: RequestInit = {}) {
   const url = path.startsWith('/api/') ? path : base + path
   init.signal?.throwIfAborted()
   const timeout = AbortSignal.timeout(init.method === 'POST' ? 600000 : 30000)
@@ -20,6 +20,8 @@ async function send(path: string, init: RequestInit = {}) {
       throw Error('预报已更新或过期，请刷新目录')
     if (response.status === 409) throw Error('数据版本已更新，请刷新目录')
     const body = await response.json().catch(() => ({}))
+    if (response.status === 503 && path === '/assistant/chat/stream')
+      throw Error('智能助手暂时不可用，请稍后再试或联系管理员。')
     if (response.status === 503) throw Error('数据服务暂不可用，请稍后重试')
     throw Error(body.message || 'HTTP ' + response.status)
   }

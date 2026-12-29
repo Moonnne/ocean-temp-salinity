@@ -32,7 +32,11 @@ export function status(message: string, ready?: number, total?: number) {
   } else progress.removeAttribute('value')
   box.hidden = false
 }
-export function presentation(onChange: (active: boolean) => void, closeOverlays: () => void) {
+export function presentation(
+  signal: AbortSignal,
+  onChange: (active: boolean) => void,
+  closeOverlays: () => void,
+) {
   let active = false
   const btn = button('present')
   function change(next: boolean) {
@@ -65,23 +69,37 @@ export function presentation(onChange: (active: boolean) => void, closeOverlays:
         if (active) toast('浏览器未开放全屏，已切换到窗口视图')
       })
   }
-  btn.onclick = toggle
-  document.addEventListener('fullscreenchange', () => {
-    if (!document.fullscreenElement && active) change(false)
-  })
-  window.addEventListener('keydown', (event) => {
-    if (event.repeat || event.defaultPrevented) return
-    if (event.key === 'Escape') {
-      closeOverlays()
-      if (active) exit()
-    }
-    if (event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== 'f') return
-    if (
-      event.target instanceof HTMLElement &&
-      event.target.matches('input:not([type=range]),[contenteditable=true]')
-    )
-      return
-    event.preventDefault()
-    toggle()
-  })
+  btn.addEventListener('click', toggle, { signal })
+  document.addEventListener(
+    'fullscreenchange',
+    () => {
+      if (!document.fullscreenElement && active) change(false)
+    },
+    { signal },
+  )
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (
+        event.repeat ||
+        event.defaultPrevented ||
+        (event.target instanceof HTMLElement &&
+          event.target.closest('#assistant,[role=dialog],[role=alertdialog]'))
+      )
+        return
+      if (event.key === 'Escape') {
+        closeOverlays()
+        if (active) exit()
+      }
+      if (event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== 'f') return
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.matches('input:not([type=range]),[contenteditable=true]')
+      )
+        return
+      event.preventDefault()
+      toggle()
+    },
+    { signal },
+  )
 }

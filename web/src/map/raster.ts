@@ -361,6 +361,7 @@ export function renderer(
       settings.names,
       settings.smooth,
       document.documentElement.className,
+      document.documentElement.dataset.theme,
     ].join('/')
     const same = drawn === scene && palette === scale && styleKey === style
     // The compositor moves all layers together. Redraw on buffer miss, data
@@ -428,16 +429,18 @@ export function renderer(
       settings.lines,
       settings.names,
       settings.right,
+      settings.sidebarInset,
       settings.left,
       settings.bottom,
       document.documentElement.className,
+      document.documentElement.dataset.theme,
     ].join('/')
     if (last !== overlayKey) {
       top.clearRect(0, 0, w, h)
       for (let world = Math.floor((west + 180) / 360); world <= Math.floor((east + 180) / 360); world++) {
         landLayer(top, west - 360 * world, north, res)
       }
-      occupied = geography(top, west, north, res, settings, w, h)
+      occupied = geography(top, west, north, res, settings, w, h, getComputedStyle(document.documentElement))
       last = overlayKey
     }
     if (!scene) {

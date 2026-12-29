@@ -1,6 +1,6 @@
 # 海洋温盐平台 HTTP API · v1
 
-当前服务提供数据库检查、NetCDF 上传和全球温盐数据读取，共 10 个业务接口。上传使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
+当前服务提供数据库检查、NetCDF 上传、全球温盐数据读取和自然语言对话，共 13 个业务接口。上传和对话使用 POST，其余使用 GET。业务路径以 `/api/v1` 开头。主机和端口取自根目录 `config.yaml` 的 `server` 配置。以下示例使用测试地址 `http://127.0.0.1:7891`，模板默认端口为 8000。
 
 ## 接口索引
 
@@ -16,6 +16,9 @@
 | GET | `/api/v1/field` | 视野对应的采样档位与数值块下载清单 |
 | GET | `/api/v1/field/block` | 一个块的小端 Float32 二进制数据 |
 | GET | `/api/v1/field/timeseries` | 原生格点前后各七天及基准日的源场和分来源预报 |
+| POST | `/api/v1/assistant/chat` | 自然语言回答、会话标识、模型名与本次工具调用记录 |
+| POST | `/api/v1/assistant/chat/stream` | 同一对话的流式版本，`text/event-stream` 逐帧推送 |
+| POST | `/api/v1/assistant/sessions/clear` | 清除指定会话的服务端上下文 |
 
 `/docs`、`/redoc` 和 `/docs/oauth2-redirect` 均已关闭。服务另提供 `GET /api/v1/openapi.json`（OpenAPI 描述）。`GET /` 返回 HTTP 307，跳转到 `/dashboard`。
 
@@ -23,7 +26,7 @@
 
 `GET /dashboard` 和 `GET /dashboard/` 返回编译后的 HTML，支持 HEAD。脚本启动期间返回可自动刷新的 HTTP 503 准备页，构建成功后返回 HTTP 200。缺少构建产物或构建失败时返回 HTTP 503，请检查服务终端输出。
 
-`/dashboard/assets/`、`/dashboard/osm/` 和 `/dashboard/countries-10m.json.gz` 提供本地静态资源。页面和静态文件不采用业务 JSON 封装，不列入 OpenAPI。温盐数据请求仍使用 `/api/v1`。
+`/dashboard/assets/`、`/dashboard/osm/` 和 `/dashboard/land-10m.json.gz` 提供本地静态资源。页面和静态文件不采用业务 JSON 封装，不列入 OpenAPI。温盐数据请求仍使用 `/api/v1`。
 
 ## 响应约定
 
@@ -332,6 +335,186 @@ curl.exe "$api/datasets/global-salinity/metadata"
 ### GET /api/v1/field/block
 
 按清单中的 `url` 请求。客户端通过 `Accept-Encoding: gzip` 接受无损压缩，服务返回 `Content-Encoding: gzip`。省略该请求头或指定 `gzip;q=0` 时返回未压缩数据。两种响应均包含 `Vary: Accept-Encoding`。浏览器 `fetch().arrayBuffer()` 自动解压，命令行可用 `curl --compressed`。HTTP 200 解压后的正文为裸字节，无文件头，长度为 `width × height × 4`。局部输出格第 `r` 行、第 `c` 列的字节偏移为 `4 × (r × width + c)`。用小端 IEEE 754 Float32 解码，按行从北向南排列，NaN 代表缺测。压缩时不要使用传输层的 `Content-Length` 推断格点数。响应头为 `Cache-Control: private, max-age=31536000, immutable`，缓存应使用带版本、时次、深度与档位的完整 URL。
+
+## 自然语言对话
+
+`POST /api/v1/assistant/chat` 把问题交给 `assistant.model` 指定的模型，模型只能通过下列只读工具读取已发布数据。对话不写文件、不触发同步或预测，服务端仅在内存中保存最近的问答用于多轮衔接。
+
+### 请求
+
+| 字段 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- |
+| `message` | string | 是 | 本轮问题，去除首尾空白后 1 到 4000 字符 |
+| `session_id` | string | 否 | 会话标识，32 位小写十六进制。不传则新建会话，响应会返回新的 `session_id` |
+| `history` | array | 否 | 记忆开启且服务端没有该会话记录时使用，最多 20 条。元素为 `{role, content}`，`role` 取 `user` 或 `assistant`，`content` 为 1 到 4000 字符 |
+
+请求体为 `application/json`，出现未声明字段时返回 HTTP 422。
+
+### 响应
+
+`data` 的结构如下。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `reply` | string | 模型的最终中文回答 |
+| `model` | string | 本次使用的模型名 |
+| `session_id` | string | 本次会话标识，后续请求带上它即可沿用上文 |
+| `tool_calls` | array | 按执行顺序记录 `{call_id, name, arguments, ok, duration_ms, summary}`；`ok` 为 false 表示工具返回了错误，模型会据此改写回答 |
+| `usage` | object \| null | 上游返回的 token 用量，原样透出 |
+| `blocked` | boolean | 仅在与平台无关的请求被拦截时出现并取 true；此时 `tool_calls` 为空、`usage` 为 null |
+
+与温盐数据无关的请求（写代码、翻译、写作、闲聊、其它领域知识）在调用上游模型前直接拦截，返回 `code` 为 0、`blocked` 为 true 和一段固定提示，不消耗 API 额度，也不写入会话记忆。拦截只覆盖明显越界的请求，其余问题由提示词约束模型说明能力边界。
+
+### 会话记忆
+
+同一 `session_id` 的连续提问会自动携带上文，客户端不必重复回传 `history`。记忆只存在当前进程内存：`assistant.memory_messages` 控制每个会话保留的消息条数（默认 20，设为 0 关闭记忆），`assistant.session_ttl_seconds` 控制空闲回收时间（默认 1800 秒）；进程最多保留 200 个会话，问答缓存预算约 8 MiB，触及任一上限时优先回收最久未用的会话。重启服务或换 `session_id` 即开始新对话，历史不落库。
+
+```bash
+# 第一轮：返回 session_id，记下它
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"帮我看看南海的水温"}'
+
+# 第二轮：带上 session_id，直接说“换成下面一层”即可，不必重复位置和日期
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"9a1c2d3e4f5061728394a5b6c7d8e9f0","message":"换成下面一层，就看今天"}'
+```
+
+### 工具
+
+| 工具 | 参数 | 返回 |
+| --- | --- | --- |
+| `list_datasets` | 无 | 数据集 ID、NC 变量名及源场发布状态 `published` |
+| `dataset_metadata` | `dataset_id`，可选 `time`、`forecast_id` | 版本、单位、最近 20 个 UTC 时次、原生深度层、网格尺寸；预报序列附带来源、方法和发布时间 |
+| `list_forecast_series` | 可选 `dataset_id`、`provider`、`method` | 最多 10 个有效序列的标识、来源、方法与有效时次 |
+| `point_timeseries` | `dataset_id`、`longitude`、`latitude`，可选 `base_date`、`depth_m`、`forecast_id` | 基准日及前后各七天的源场和多来源预报。指定 `forecast_id` 时返回基准日及此前七天的误差统计和有效配对，省略播放用的其他日期统计 |
+
+助手工具省略 `base_date` 时使用最新已发布源场日，省略 `depth_m` 时取所选日期最浅的原生层。显式传入 `depth_m` 时必须使用原生层实际米数。此规则仅用于助手工具，地图时序接口的必填参数不变。工具参数按白名单校验：未知参数、含路径字符的标识符和越界坐标直接拒绝。工具结果超过 6000 字符时返回带 `truncated: true` 的 JSON 错误，单轮最多执行 12 次工具调用（`assistant.max_rounds` 控制工具循环轮数），随后强制模型基于已有结果作答。
+
+```bash
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"2026-12-20 东经120度、北纬20度表层的温度和未来三天预报是多少？"}'
+```
+
+响应示例（`tool_calls` 与 `usage` 依实际调用而定）。
+
+```json
+{
+  "code": 0,
+  "message": "Success",
+  "data": {
+    "reply": "……",
+    "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "session_id": "9a1c2d3e4f5061728394a5b6c7d8e9f0",
+    "tool_calls": [{"call_id": "1", "name": "point_timeseries", "duration_ms": 47.21, "summary": "源场 8 天 · 3 条预报序列", "arguments": {"dataset_id": "global-temperature", "base_date": "2026-12-20", "longitude": 120.0, "latitude": 20.0, "depth_m": 0.494025}, "ok": true}],
+    "usage": {"prompt_tokens": 1774, "completion_tokens": 330, "total_tokens": 2104}
+  }
+}
+```
+
+助手密钥为空、`server/assistant/prompts.yaml` 无法加载，或同步请求的上游不可达、拒绝请求时返回 HTTP 503 和业务码 `2001`；参数校验失败返回 HTTP 422 和业务码 `1001`。
+
+### 流式对话
+
+`POST /api/v1/assistant/chat/stream` 沿用 `/chat` 的请求体，额外接受可选布尔字段 `resume`（默认 false）。响应为 `text/event-stream`，业务帧形如 `data: {"type": ...}\n\n`。等待上游响应期间，FastAPI 可发送以 `:` 开头的 SSE 保活注释。客户端应按 SSE 协议解析事件，忽略保活注释。
+
+| `type` | 含义 |
+| --- | --- |
+| `delta` | 回答增量，`text` 为本次新增文本，按顺序拼接即完整回答 |
+| `history_required` | 当 `resume=true`、服务端记忆开启、没有可用上下文且请求未带历史时，单独发出此终止帧，不调用模型。客户端只重试一次，带上 `history` 并关闭 `resume` |
+| `retry` | 正在等待重试。示例为 `{"type":"retry","attempt":1,"max_retries":5,"delay_seconds":2}`。次数从 1 开始，等待时间以秒计 |
+| `tool_start` | 工具开始，包含本轮内唯一的 `call_id`、工具名 `name` 和筛选后的 `arguments` |
+| `tool_end` | 按 `call_id` 更新对应步骤，附带 `ok`、执行耗时 `duration_ms` 和简要结果 `summary` |
+| `replace` | 用 `text` 整体替换已显示的内容，用于空回答或模型输出异常标记时的兜底 |
+| `done` | 结束帧，含 `reply`、`model` 与 `session_id`，工具记录只从 `tool_end` 收集；越界拦截时 `blocked` 为 true |
+| `error` | 上游故障，`message` 可直接展示。该帧终止对话，不再发送 `done`，已收到的片段不构成完整回答 |
+
+收到 `retry` 后保持当前 SSE 连接，显示倒计时并等待下一帧，无须重新提交问题。服务端按每次提问共享的 `assistant.max_retries` 限额重试失败的模型请求，默认为 5 次。已执行的工具结果会保留。倒计时期间断开连接会取消等待。
+
+流式接口是 JSON 信封的例外：参数校验失败仍在建流之前返回 HTTP 422 与 `{code, message, data}`；`api_key` 为空返回 HTTP 503。只有收到 `done` 才应保存本轮。上游阻塞读取可能持续至收到响应或超时。
+
+```bash
+curl.exe -sN http://127.0.0.1:7891/api/v1/assistant/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"message":"南海的水温怎么样"}'
+```
+
+一次工具操作的事件示例（省略后续回答帧）。
+
+```text
+data: {"type":"tool_start","call_id":"1","name":"list_datasets","arguments":{}}
+
+data: {"type":"tool_end","call_id":"1","name":"list_datasets","arguments":{},"ok":true,"duration_ms":6.2,"summary":"已发布 2 个源场"}
+```
+
+### 清除会话
+
+`POST /api/v1/assistant/sessions/clear` 的 JSON 请求体只接受必填的 `session_id`（32 位小写十六进制）。成功时返回 HTTP 200，重复清除结果相同，格式错误时返回 HTTP 422。此操作清理当前进程的记忆，使该会话在途结果失效。客户端自行删除 IndexedDB 中的记录。
+
+```bash
+curl.exe -s http://127.0.0.1:7891/api/v1/assistant/sessions/clear \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"9a1c2d3e4f5061728394a5b6c7d8e9f0"}'
+```
+
+```json
+{"code":0,"message":"Success","data":null}
+```
+
+### 地图联动与图卡 v1
+
+`POST /api/v1/assistant/chat/stream` 允许客户端增加 `map_context`。不传该字段时沿用纯文本和工具帧。同步接口不接收地图上下文。
+
+```json
+{
+  "message": "把视角移到中国南海",
+  "session_id": "04dd3fa918d8467386ed549ff6e74526",
+  "map_context": {
+    "version": 1,
+    "request_id": "e626182743144e5bb0c0861b2b3afde9",
+    "revision": 4,
+    "dataset_id": "global-temperature",
+    "day": "2026-12-28",
+    "base_date": "2026-12-23",
+    "depth_m": 0.49402499198913574,
+    "point": [115, 15]
+  }
+}
+```
+
+| 字段 | 约束 |
+| --- | --- |
+| `version`、`request_id`、`revision` | 版本固定为 1，每轮使用新生成的 32 位小写十六进制请求标识，视图修订号为非负安全整数 |
+| `dataset_id`、`day`、`base_date`、`depth_m` | 温度或盐度数据集、当前有效帧 UTC 日期、播放窗口中心 UTC 日期、原生米数。日期格式为 YYYY-MM-DD |
+| `forecast_id` | 可选。当前预报帧的序列标识，源场省略 |
+| `point`、`bounds` | 可选。经纬度及西南东北边界，单位为度。问题涉及视野时才发送边界 |
+
+海域查询 `region_info` 接受中英文海域名称 `region_id` 和布尔值 `show_on_map`。点查 `point_timeseries` 也可携带此布尔值，并支持 `start_offset`、`end_offset`，图卡区间按基准日偏移 −7 到 +7 天计算，含首尾，默认展示整个窗口。
+
+海域定位的 SSE 帧示例如下。客户端保留连接并沿用原有重试和取消流程。
+
+```text
+data: {"type":"tool_start","call_id":"1","name":"region_info","arguments":{"region_id":"南海","show_on_map":true}}
+
+data: {"type":"tool_end","call_id":"1","name":"region_info","arguments":{"region_id":"南海","show_on_map":true},"ok":true,"summary":"南海"}
+
+data: {"type":"delta","text":"好，带你去南海。"}
+
+data: {"type":"done","session_id":"04dd3fa918d8467386ed549ff6e74526","request_id":"e626182743144e5bb0c0861b2b3afde9","revision":4,"model":"example","reply":"好，带你去南海。","attachments":[{"version":1,"id":"1-focus_region","call_id":"1","type":"focus_region","region_id":"南海"}]}
+
+```
+
+仅在成功的 `done` 上识别附件。每个附件包含 `version=1`、`call_id`、`type` 和 `id`（调用 ID 拼接连字符与类型）。按会话、本轮请求、修订号和成功工具记录校验，忽略重复及未知附件。失败、拦截或未协商时可无附件。
+
+| 类型 | 附加字段 |
+| --- | --- |
+| `focus_region` | `region_id` 指向 [海域词典](server/assistant/regions.json)。这是服务端地名匹配记录，模型无法传入任意视图边界 |
+| `series_card` | `series` 沿用格点时序响应中的变量、单位、深度、格点、源场和预报，不包含 `comparison`。日期按 7+1+7 排列，`start` 是从零开始的首日下标，`span` 是天数。空值为缺测。`versions` 以 source 或预报 ID 和日期两级索引有效样本版本，`saved_at` 是 UTC 快照时间 |
+| `inspect_point` | `dataset_id`、`center`、`depth_m`、`day`、可空的 `forecast_id` 和 `data_version`，对应同一调用返回的图卡。仅在目标日有有效数值时提供 |
+
+每轮至多两张图卡，一次最多执行一个地图目标。仅当本轮成功调用指向唯一的地图目标并明确指定 `show_on_map=true`，且视图未被用户改动时自动平滑定位。同一海域与其标注点合并为一个目的地，优先展示海域。纯查询保留手动入口。历史记录保留快照，不持久化可执行目标。模型文字、链接和中间事件都不触发地图操作。
 
 ## 完整用例：同一位置的概览与原生盐度
 

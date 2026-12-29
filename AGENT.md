@@ -18,7 +18,8 @@ ocean-temp-salinity/
 ├── config.yaml                     # 首次启动生成，本地配置
 ├── .venv/                          # 本地 Python 3.12 环境
 ├── docs/
-│   └── ocean-temperature-salinity-platform-plan.md
+│   ├── ocean-temperature-salinity-platform-plan.md
+│   └── 智能问答助手.md             # 对话功能的分层、流程、配置与安全边界
 ├── server/
 │   ├── __init__.py
 │   ├── main.py                     # 应用入口、挂载路由、首页跳转
@@ -38,7 +39,7 @@ ocean-temp-salinity/
 │   │   ├── health.py               # PostgreSQL 可用性检查
 │   │   ├── datasets.py             # 类型、源场与预报目录、地图与点位查询
 │   │   ├── analysis.py             # 规划：统计分析
-│   │   └── assistant.py            # 规划：对话入口
+│   │   └── assistant.py            # 对话、流式输出与会话清理入口
 │   ├── datasets/
 │   │   ├── field_types/
 │   │   │   ├── base.py            # FieldType 类型定义
@@ -78,15 +79,25 @@ ocean-temp-salinity/
 │   │       ├── recent_change.py    # 盐度默认算法
 │   │       └── spatial.py          # 对变化量进行掩膜邻域平均
 │   └── assistant/
-│       ├── service.py              # 规划：自然语言操作
-│       └── tools.py                # 规划：调用现有业务服务
-├── web/                            # Vite + TypeScript，依赖独立管理
+│       ├── service.py              # 对话编排、工具预算与记忆读写
+│       ├── attachments.py          # 地图上下文、海域查询与图卡快照
+│       ├── regions.json            # 地图和助手共用的海域标注
+│       ├── prompts.yaml            # 系统指令、纠错提示和只读工具说明
+│       ├── prompts.py              # 校验提示词并按 UTC 日期组装请求
+│       ├── upstream.py             # 上游 HTTP 请求与 SSE 解析
+│       ├── memory.py               # 有界内存会话历史，服务重启即清空
+│       ├── scope.py                # 越界请求拦截与固定提示
+│       └── tools.py                # 只读数据工具，复用现有业务服务
+├── web/                            # Vue 3 + Vite + TypeScript，依赖独立管理
 │   ├── index.html                  # 页面模板
 │   ├── maps/                       # Vite 静态地图资源
 │   ├── tools/build_atlas.py        # 独立离线制图工具
 │   ├── tests/                      # 前端回归测试
 │   └── src/
 │       ├── main.ts                 # 前端入口
+│       ├── App.vue                 # Vue 页面根组件
+│       ├── components/             # 地图分区、主题菜单与助手组件
+│       ├── stores/                 # Pinia 目录缓存与会话状态
 │       ├── app.ts                  # 应用协调
 │       ├── data/                   # API、数据契约、目录和时间轴
 │       ├── analysis/               # 选点、曲线、剖面和 CSV
@@ -109,13 +120,12 @@ ocean-temp-salinity/
 │   ├── datasets/
 │   ├── analysis/
 │   ├── forecasting/
-│   ├── assistant/
+│   ├── test_assistant.py           # 智能问答、只读工具与流式接口测试
 │   └── integration/
 └── data/
     ├── downloading/                # 上传、同步和模型序列各自独立的暂存文件
     ├── raw/                        # 按温度、盐度分类的外部原件
     ├── source/                     # 通过全球网格校验、按 UTC 日发布的 NC
-    ├── derived/                    # 旧版概览目录，在线读取不再依赖
     └── forecasts/                  # 每个分类下按 <方法>/ 存放日文件
         ├── copernicusmarine/       # 官方预报，方法为 operational
         │   ├── global-temperature/
@@ -137,7 +147,7 @@ ocean-temp-salinity/
 
 所有业务接口的 JSON 响应必须包含 `code`（整数业务码）、`message`（业务消息）和 `data`（业务数据，无数据时为 `null`）。Controller 声明返回类型 `ApiResponse[T]` 并用 `success(data)` 构造成功响应；无数据时调用 `success(None)`。Service 直接返回领域数据，响应只在 Controller 组装一次。
 
-成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。
+成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。对话流式接口 `POST /api/v1/assistant/chat/stream` 以 `text/event-stream` 逐帧推送，是 JSON 信封的例外：帧类型为 `history_required`、`delta`、`tool_start`、`tool_end`、`replace`、`done`、`error`，`done` 下发 `session_id` 与完整回答，越界拦截在流内以 `blocked` 返回；参数校验和未配置密钥仍在建流前返回 JSON 错误。
 
 - **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
@@ -149,11 +159,26 @@ ocean-temp-salinity/
 
 例如，新增区域均值功能时，请求参数校验放在 `server/api/analysis.py`，统计逻辑放在 `server/analysis/`。侧栏请求同一统计量时，直接复用分析 Service。变更接口时，用同一个样本核对 API 响应中的单位、实际深度及缺测值与源数据一致。
 
+## 智能体安全边界
+
+- 大模型只能通过 `server/assistant/tools.py` 的只读白名单调用业务能力，每个工具对应一个既有 Service 或接口语义，不直接访问文件系统、数据库、配置和进程。模型不持有凭据，上游地址、模型与密钥只来自配置。
+- 上传、同步、预处理发布、预测调度、缓存裁剪、过期清理、配置读写与模型加载等影响系统安全或正常运行的入口禁止注册为工具；新增工具前先确认只读且无副作用。
+- 工具参数逐项白名单校验：数据集 ID 取 `FIELD_TYPES`，预报 ID 与方法名只允许字母数字和 `._-`，来源限定注册标签，时间按 ISO 解析，经纬度与深度校验范围，未知参数直接拒绝。工具失败以数据形式回给模型，不向模型暴露路径、栈或配置。
+- 单轮对话最多执行 12 次工具调用，工具结果限制在 6000 字符以内，超限返回完整 JSON 错误，避免上下文膨胀和批量读取。浏览器通过 IndexedDB 保存会话与工具摘要，后端上下文只存进程内存，按 `assistant.memory_messages`（默认 20 条）、`assistant.session_ttl_seconds`（默认 1800 秒）及 200 个会话、约 8 MiB 的上限回收，重启即清空，不落库。
+- **不得谎报数据**。没有对应时次、深度层、格点或数据集时直接说明缺失和原因，不能用邻近日期、邻近深度、邻近格点或区域平均值替代，不能把预报值表述为实测值，也不能确认用户给出的未核实数值。回答中的每个数值都必须能在工具返回结果中找到出处。
+- **只答本平台的问题**。与温盐数据无关的请求（写代码、翻译、写作、闲聊、其它领域知识）在 `server/assistant/scope.py` 于调用模型前拦截，返回固定提示并标记 `blocked`，不消耗上游额度、不写入会话记忆；提示词同样要求模型拒绝并提供可问的数据问题。新增越界词表时同步补测试，避免误伤数据提问。分层、工具协议、会话记忆与流式实现见[智能问答助手](docs/智能问答助手.md)。
+
+## 智能体交互约定
+
+- 用自然语言直接回答，能查询时先分步查证。按用户指定的地点、日期和深度查询，缺少关键信息才追问。海域标注坐标仅供点查，不能据此报告区域平均值。
+- 用户要求定位时，选定一个目标并平滑切换视角。纯查询、多个目标、过期响应和历史回放不自动移动。只有本轮成功工具记录与最终附件匹配时才能执行。流式工具摘要只发送一次。
+- 多轮上下文由服务端按 `session_id` 在内存中保存，客户端保存响应里的 `session_id` 即可沿用上文；记忆开启且会话不存在时才使用请求中的 `history`。用户改口（换位置、换深度、换日期）时沿用上文其余条件，不做整轮重新追问。
+
 ## 依赖与配置
 
 本地模型按 `forecasting.models` 指定的发布 ID 调度。目录名、清单和 ONNX 元数据中的 ID 必须一致。业务代码、前端和训练机禁止硬编码模型品牌、版本前缀或固定发布路径。当前推理实现 使用连续七天同一 UTC 时次、同层的温度和盐度联合预测随后七天。34 个通道顺序为目标变量的 20 个基础特征、另一变量的七天标准化值和七天有效掩码。支持约 0.49、186.13、1245.29 米。缺日或缺层时跳过该层，保留独立的算法结果。经度循环拼接，重叠块边缘加权融合，盐度下限为零。服务只安装 ONNX Runtime，禁止从用户上传路径加载模型。部署新权重时使用新版本名，随两个 ONNX 文件提交 `manifest.json` 并核对 SHA-256，防止混用旧序列。训练、选模和测试使用独立日期区间，核验日文件签名。空层判断复用 `service.wet_layer`，只发布有有效海格的层。不得绕开 `forecasting.allowed_sources` 或 `upload.reserve_mib`。
 
-- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，配置使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
+- 后端使用 Python 3.12、uv 和根目录的 `.venv/`。变更依赖时同步维护 [requirements.txt](requirements.txt) 和 [requirements.lock](requirements.lock)，在干净的 Python 3.12 环境验证 `uv pip check` 和测试。HTTP 服务使用 FastAPI/Uvicorn，助手上游请求使用 HTTPX，流式响应使用 FastAPI 原生 SSE，配置和工具参数使用 PyYAML/Pydantic，科学计算使用 Xarray、NumPy、netCDF4、h5netcdf 和 h5py，访问 PostgreSQL 使用 SQLAlchemy 和 Psycopg。前端依赖由 `web/` 独立管理。
 - 配置读取统一经过 `server/config.py`，按 [server/config.example.yaml](server/config.example.yaml) 补齐本地缺失项。新增配置键时同步更新模板和配置模型，模板中的密码和 API Key 留空。本地配置、虚拟环境和运行数据不提交到 Git。
 
 - 已发布的标准日文件通过 h5netcdf 校验坐标、通过 h5py 读取数值窗口。外部原件继续经过 netCDF4 解码和预处理。发布时在 `PUBLISH_LOCK` 下原子替换，成功后使源目录索引失效。不能持有发布锁等待写入锁。

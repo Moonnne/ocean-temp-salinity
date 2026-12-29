@@ -26,14 +26,14 @@ export async function loadPalettes() {
   )
   for (const [name, colors] of entries) tables.set(name, colors)
 }
-export function colorScale(name: string, minimum: number, maximum: number, steps: number, opacity: number) {
+export function colorScale(name: string, minimum: number, maximum: number, steps: number) {
   if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || minimum >= maximum)
     throw Error('最大值必须大于最小值')
   const palette = tables.get(name)!
   const colorTable = new Uint8ClampedArray(steps * 4)
   const stops = Array.from({ length: steps }, (_, i) => {
     const color = palette[Math.round((i * 255) / (steps - 1))]
-    colorTable.set([...color, Math.round(255 * (1 - opacity / 100))], 4 * i)
+    colorTable.set([...color, 255], 4 * i)
     return 'rgb(' + color.join(' ') + ') ' + (i / steps) * 100 + '% ' + ((i + 1) / steps) * 100 + '%'
   })
   return { minimum, maximum, colorTable, gradient: 'linear-gradient(90deg,' + stops.join(',') + ')' }

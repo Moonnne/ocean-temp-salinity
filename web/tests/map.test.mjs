@@ -1,13 +1,15 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { createPinia } from 'pinia'
 import { createServer } from 'vite'
+import { checkAtlas, checkLabels } from '../tools/check-atlas.mjs'
 import { prepareMaps } from '../tools/prepare-maps.mjs'
 
 const vite = await createServer({
   configFile: false,
   optimizeDeps: { noDiscovery: true },
   cacheDir: 'node_modules/.vite-tests',
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   appType: 'custom',
 })
 after(() => vite.close())
@@ -258,17 +260,66 @@ test('marine names and current names retain both languages without a city index'
     strokeText() {},
     fillText: (s) => labels.push(s),
   }
-  const settings = { lines: false, names: true, scale: 1, left: 0, right: 0, top: 0, bottom: 800 }
-  geography(ctx, 120, 32, 0.01, settings, 1000, 800)
-  geography(ctx, 133, 34, 0.01, settings, 1000, 800)
+  const settings = {
+    lines: false,
+    names: true,
+    scale: 1,
+    left: 0,
+    sidebarInset: 0,
+    right: 0,
+    top: 0,
+    bottom: 800,
+  }
+  geography(ctx, 120, 32, 0.01, settings, 1000, 800, { getPropertyValue: () => '#fff' })
+  geography(ctx, 133, 34, 0.01, settings, 1000, 800, { getPropertyValue: () => '#fff' })
   for (const name of ['东海', 'East China Sea', '黑潮区', 'Kuroshio']) assert.ok(labels.includes(name), name)
+  labels.length = 0
+  geography(ctx, 120, 32, 0.01, { ...settings, left: 960, sidebarInset: 960 }, 1000, 800, {
+    getPropertyValue: () => '#fff',
+  })
+  assert.ok(!labels.includes('东海'))
 })
 test('atlas retains bilingual marine data and filters minor cities only', async () => {
   const { readFile } = await import('node:fs/promises')
-  const places = JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8'))
+  const places = [
+    ...JSON.parse(await readFile(new URL('../../server/assistant/regions.json', import.meta.url), 'utf8')),
+    ...JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8')),
+  ]
   assert.ok(places.some(([, , , kind, cn, en]) => kind === 0 && cn === '东海' && en === 'East China Sea'))
   assert.ok(places.some(([, , , kind, cn, en]) => kind === 2 && cn === '上海' && en === 'Shanghai'))
   assert.ok(places.filter((row) => row[3] === 2).every((row) => row[2] >= 5))
+})
+
+test('map builds reject a second hierarchy for a province and retain sea labels', async () => {
+  checkAtlas()
+  const { readFile } = await import('node:fs/promises')
+  const rows = [
+    ...JSON.parse(await readFile(new URL('../../server/assistant/regions.json', import.meta.url), 'utf8')),
+    ...JSON.parse(await readFile(new URL('../src/map/places.json', import.meta.url), 'utf8')),
+  ]
+  const { PlaceKind, places } = await vite.ssrLoadModule('/src/map/placeNames.ts')
+  assert.ok(places.some(([, , , name, en]) => name === '台湾东部海域' && en === 'East of Taiwan'))
+  const province = rows.find((row) => row[4] === '台湾')
+  assert.equal(province[3], PlaceKind.Province)
+  assert.equal(rows.find((row) => row[4] === '台北')[3], PlaceKind.ProvincialCenter)
+  assert.throws(
+    () => checkLabels([...rows, [province[0], province[1], 5, PlaceKind.Country, '测试', 'test']]),
+    /行政层级/,
+  )
+  province[4] = '测试'
+  assert.throws(() => checkLabels(rows), /台湾/)
+})
+
+test('atlas geometry accepts land-only topology at every scale', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { unpackGeometry } = await vite.ssrLoadModule('/src/map/geometry.ts')
+  for (const scale of [110, 50, 10]) {
+    const file = new URL('../node_modules/world-atlas/land-' + scale + 'm.json', import.meta.url)
+    const topology = JSON.parse(await readFile(file, 'utf8'))
+    assert.deepEqual(Object.keys(topology.objects), ['land'])
+    const coords = unpackGeometry(topology)
+    assert.ok(coords.length > 0 && coords.every(Number.isFinite))
+  }
 })
 
 test('archive date selection keeps the nearest available window and chooses a real day', () => {
@@ -278,17 +329,23 @@ test('archive date selection keeps the nearest available window and chooses a re
   assert.equal(playbackWindow(undefined, undefined, 'source', '2026-12-01').index, -1)
 })
 
-test('switching to a source-only dataset clears choices without destroying the provider host', async (t) => {
-  const { providerButtons } = await vite.ssrLoadModule('/src/ui/dock.ts')
-  const cleared = []
-  const previous = globalThis.document
-  t.after(() => {
-    if (previous === undefined) delete globalThis.document
-    else globalThis.document = previous
-  })
-  globalThis.document = { getElementById: (id) => ({ replaceChildren: () => cleared.push(id) }) }
-  providerButtons([], undefined, 'source', () => {})
-  assert.deepEqual(cleared, ['provider', 'method'])
+test('source-only datasets clear providers and timeline keeps every frame across a month boundary', async () => {
+  const { providerChoices, dateLabels } = await vite.ssrLoadModule('/src/ui/dock.ts')
+  assert.deepEqual(providerChoices([]), [])
+  assert.deepEqual(
+    providerChoices([{ provider: 'model' }, { provider: 'algorithm' }, { provider: 'model' }]),
+    ['algorithm', 'model'],
+  )
+  const times = Array.from({ length: 15 }, (_, i) => new Date(Date.UTC(2026, 11, 24 + i)).toISOString())
+  for (const width of [180, 196, 280, 294, 480, 518, 840]) {
+    const ticks = dateLabels(times, width)
+    assert.equal(ticks.labels.length, 15)
+    assert.deepEqual(ticks.labels.slice(7, 9), width >= 294 ? ['12/31', '01/01'] : ['31', '01'])
+    assert.equal(ticks.stagger, width < 196)
+    assert.equal(ticks.tilted, width >= 196 && width < 518)
+  }
+  assert.deepEqual(dateLabels([], 0).labels, [])
+  assert.deepEqual(dateLabels(times.slice(0, 1), 500).labels, ['12/24'])
 })
 
 test('map buffers translate across the dateline and reject exposed or oversized frames', () => {
@@ -432,4 +489,140 @@ test('coast tiles join each ring to its own start without repeatedly closing the
   assert.deepEqual(calls[3], ['L', 0, 0])
   assert.deepEqual(calls[4], ['M', 2, 2])
   assert.deepEqual(calls[7], ['L', 2, 2])
+})
+
+test('chart lines keep different methods separate without inventing values on missing days', async () => {
+  const { chartLines } = await vite.ssrLoadModule('/src/analysis/chart.ts')
+  const lines = chartLines({
+    observations: [0, 2, null],
+    predictions: ['v2', 'custom'].map((method) => ({
+      provider: 'model',
+      method,
+      forecast_id: 'model/' + method,
+      values: [null, 3, 5],
+    })),
+  })
+  assert.deepEqual(
+    lines.map((l) => l.key),
+    ['source', 'model/v2', 'model/custom'],
+  )
+  assert.deepEqual(lines[0].values, [0, 2, null])
+  assert.deepEqual(lines[1].values, [null, 3, 5])
+  assert.equal(lines[2].name, 'AI 模型 · custom')
+})
+test('point store follows interpolation without changing the daily score or chart samples', async () => {
+  const { usePoint } = await vite.ssrLoadModule('/src/analysis/points.ts')
+  const point = usePoint(createPinia())
+  const [a, b] = times.map((t) => t.slice(0, 10))
+  point.series = {
+    history: { dates: [], values: [] },
+    baseline: { date: a, value: 10 },
+    forecast: { dates: [b], series: [{ forecast_id: 'f', values: [14] }] },
+    source_after: { dates: [], values: [] },
+    comparison: { daily: { [a]: { mae: 0.2 } } },
+  }
+  const left = { metadata: { selected_time: times[0] } },
+    right = { metadata: { selected_time: times[1], forecast_id: 'f' } }
+  const samples = point.aligned
+  point.follow({ left, right, weight: 0.25 })
+  assert.equal(point.day, a)
+  assert.equal(point.sample.value, 11)
+  assert.equal(point.sample.estimated, true)
+  assert.equal(point.series.comparison.daily[point.day].mae, 0.2)
+  assert.equal(point.aligned, samples)
+  assert.deepEqual(samples.observations, [10, null])
+  point.follow({ left: right, weight: 0 })
+  assert.equal(point.day, b)
+  assert.equal(point.sample.value, 14)
+  assert.equal(point.sample.estimated, false)
+  point.clear()
+  assert.equal(point.sample, undefined)
+  point.$dispose()
+})
+test('map scale and hover updates are local to a mounted map', async () => {
+  const { useMapOverlay } = await vite.ssrLoadModule('/src/ui/workbench.ts')
+  const overlay = useMapOverlay(),
+    other = useMapOverlay()
+  overlay.scaleBar(0.001, 0, 0.001)
+  assert.equal(overlay.text.value, '10 km')
+  assert.equal(other.text.value, '')
+  overlay.hover.value = { data: { value: 1, box: [0, 0, 1, 1] }, weight: 0 }
+  overlay.updateValue(0, 0.25)
+  assert.equal(overlay.hover.value.data.value, 0)
+  assert.equal(overlay.hover.value.weight, 0.25)
+  assert.equal(other.hover.value, undefined)
+})
+
+test('appearance only accepts known tokens, bounded dimensions and full hex colors', async () => {
+  const { normalize, defaults } = await vite.ssrLoadModule('/src/ui/appearance.ts')
+  assert.deepEqual(normalize(null), defaults)
+  const input = normalize({
+    skin: '__proto__',
+    dark: 'url(https://test.invalid)',
+    radius: 150,
+    glass: 'true',
+    image: 1,
+    shadow: -5,
+    spacing: NaN,
+    border: 999,
+    intensity: 30,
+  })
+  assert.equal(input.dark, defaults.dark)
+  assert.equal(input.skin, 'ocean')
+  assert.equal(input.glass, false)
+  assert.equal(input.image, false)
+  assert.deepEqual(
+    [input.radius, input.shadow, input.spacing, input.border, input.intensity],
+    [30, 0, 0, 45, 20],
+  )
+})
+test('light and dark custom colors stay separate, with independent contrast fallback', async () => {
+  const { colors, normalize } = await vite.ssrLoadModule('/src/ui/appearance.ts')
+  const p = normalize({
+    skin: 'custom',
+    dark: '#111111',
+    light: '#195489',
+    panelLight: '#ffffff',
+    panelDark: '#eeeeee',
+  })
+  assert.equal(colors(p, true).accent, '#195489')
+  assert.equal(colors(p, true).adjusted, false)
+  assert.equal(colors(p, false).adjusted, true)
+  assert.equal(colors(p, false).panel, '#111b2e')
+  assert.deepEqual(colors({ ...p, glass: true }, false), colors(p, false))
+})
+
+test('palette steps encode solid colors for valid ocean samples', async () => {
+  const { tables, colorScale } = await vite.ssrLoadModule('/src/palette.ts')
+  tables.set(
+    'test',
+    Array.from({ length: 256 }, (_, i) => [i, 0, 255 - i]),
+  )
+  try {
+    for (const steps of [6, 12, 24, 256]) {
+      const { colorTable } = colorScale('test', 0, 10, steps)
+      assert.equal(colorTable.length, 4 * steps)
+      assert.ok(colorTable.every((byte, i) => i % 4 !== 3 || byte === 255))
+    }
+  } finally {
+    tables.delete('test')
+  }
+})
+test('incomplete color edits retain the preceding valid theme settings', async () => {
+  const { normalize, defaults } = await vite.ssrLoadModule('/src/ui/appearance.ts')
+  const old = { ...defaults, dark: '#abc123' }
+  const next = normalize({ ...old, dark: '#ab', glass: true }, old)
+  assert.equal(next.dark, old.dark)
+  assert.equal(next.glass, true)
+  assert.equal(normalize({ ...next, dark: '#fefefe' }, next).dark, '#fefefe')
+})
+
+test('daily selection preserves a non-midnight source and rejects ambiguous intraday times', async () => {
+  const { dailyTime } = await vite.ssrLoadModule('/src/data/timeline.ts')
+  const day = '2026-12-05',
+    noon = day + 'T12:00:00Z',
+    midnight = day + 'T00:00:00Z'
+  assert.equal(dailyTime([noon], day), noon)
+  assert.equal(dailyTime([noon, midnight], day), midnight)
+  assert.equal(dailyTime([noon, day + 'T18:00:00Z'], day), undefined)
 })

@@ -38,7 +38,7 @@ async def dashboard(request: Request):
     if state == "failed" or (entry and state is None and not (DIST / "index.html").is_file()):
         return HTMLResponse("地图尚未构建成功，请检查启动日志。", status_code=503,
                             headers={"Cache-Control": "no-store"})
-    if not entry and not (path.startswith(("assets/", "osm/")) or path == "countries-10m.json.gz"):
+    if not entry and not (path.startswith(("assets/", "osm/")) or path == "land-10m.json.gz"):
         raise HTTPException(404)
     response = await files.get_response("index.html" if entry else path, request.scope)
     if path.startswith("assets/") and path != "assets/NOTICE.txt":

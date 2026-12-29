@@ -1,0 +1,209 @@
+:root {
+  --blur: none;
+  --surface: var(--popover);
+  --wall-cover: 100%;
+  --panel-image: none;
+  --line: color-mix(in srgb, var(--text-2) var(--border-amount, 18%), transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+  --shadow: 0 5px 20px color-mix(in srgb, #031427 var(--elevation, 24%), transparent);
+}
+:root[data-theme] {
+  --panel-bg: var(--surface);
+  --chrome: var(--surface);
+  --panel-elevated: color-mix(in srgb, var(--surface), var(--text-1) 9%);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-glow: 0 3px 13px color-mix(in srgb, var(--accent) 22%, transparent);
+  --selected: var(--accent);
+}
+:root[data-theme] :is(#point, #options, #management) {
+  --veil: color-mix(in srgb, var(--surface) var(--wall-cover), transparent);
+  background:
+    linear-gradient(var(--veil), var(--veil)),
+    var(--panel-image) center / cover no-repeat,
+    var(--surface);
+}
+#options .segments {
+  gap: calc(6px + var(--spacing, 0px));
+}
+#options .tools {
+  gap: calc(4px + var(--spacing, 0px) / 2);
+}
+#options {
+  --section-gap: calc(14px + var(--spacing, 0px));
+  display: grid;
+  grid-auto-rows: max-content;
+  row-gap: var(--section-gap);
+}
+@container mapspace (max-height: 729px) {
+  #options {
+    --section-gap: calc(9px + var(--spacing, 0px));
+  }
+}
+#options > * {
+  min-width: 0;
+}
+#options #dataset,
+#options #legend {
+  margin: 0;
+}
+#options #legend {
+  padding-top: var(--section-gap);
+}
+#options .paletteRow {
+  gap: 10px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+}
+#options .paletteRow > div {
+  min-width: 0;
+}
+#options .segments {
+  border-radius: calc(var(--control) + 4px);
+}
+#options .segments button {
+  border-radius: var(--control);
+}
+
+#management .row {
+  margin-block-start: calc(10px + var(--spacing, 0px));
+}
+@container mapspace (min-width: 1051px) {
+  #dock #transport {
+    gap: calc(6px + var(--spacing, 0px));
+  }
+}
+#assistant .assistant-log {
+  gap: calc(14px + var(--spacing, 0px));
+  padding: calc(16px + var(--spacing, 0px));
+}
+#assistant {
+  --sidebar-tint: color-mix(in srgb, var(--surface) 93%, transparent);
+  background: var(--sidebar-tint);
+}
+#assistant::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--panel-image) center/cover;
+  opacity: var(--picture-opacity, 0);
+  z-index: -1;
+}
+#assistant .assistant-panel header strong {
+  font-size: var(--md);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#assistant .assistant-panel header strong i {
+  color: var(--accent);
+}
+#assistant .assistant-panel header button[aria-expanded='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+#assistant .assistant-panel header {
+  min-height: 60px;
+  padding-inline: 14px;
+  gap: 4px;
+}
+@media (max-width: 350px) {
+  #assistant.drawer .assistant-panel header {
+    padding-inline: 8px;
+    gap: 0;
+  }
+  #assistant.drawer .assistant-panel header strong {
+    gap: 5px;
+    white-space: nowrap;
+  }
+}
+.appearance-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  min-height: min(180px, 55dvh);
+  width: min(338px, calc(100vw - 20px));
+  max-height: var(--reka-popover-content-available-height);
+  background: var(--surface);
+  color: var(--text-1);
+  box-shadow: var(--shadow);
+  border: var(--stroke);
+  border-radius: var(--panel);
+  z-index: 25;
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root[data-glass='true']
+    :is(
+      #dock,
+      #toolbar .brand,
+      #toolbar .actions button,
+      #layerToggle,
+      .zoom,
+      #dockToggle,
+      #rail,
+      #assistant,
+      #depthPanel,
+      #management,
+      #options,
+      #point
+    ) {
+    --glass-tint: color-mix(in srgb, var(--surface) 78%, transparent);
+    background:
+      linear-gradient(145deg, #ffffff12, transparent 48%, #ffffff05),
+      linear-gradient(var(--glass-tint), var(--glass-tint));
+    backdrop-filter: blur(14px) saturate(1.35);
+    -webkit-backdrop-filter: blur(14px) saturate(1.35);
+    box-shadow:
+      inset 0 1px 0 #ffffff40,
+      inset 0 -1px 0 #ffffff10,
+      var(--shadow);
+  }
+  :root[data-glass='true'] :is(#management, #options, #point) {
+    --veil: color-mix(in srgb, var(--surface) var(--wall-cover), transparent);
+    background: var(--glass-tint);
+    isolation: isolate;
+  }
+  :root[data-glass='true'] :is(#management, #options, #point)::before {
+    content: '';
+    inset: 0;
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--panel-image) center/cover;
+    border-radius: inherit;
+    opacity: var(--picture-opacity, 0);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  #assistant {
+    backdrop-filter: none;
+    background: var(--surface);
+  }
+  :root[data-glass='true']
+    :is(
+      #dock,
+      #toolbar .brand,
+      #toolbar .actions button,
+      #layerToggle,
+      .zoom,
+      #dockToggle,
+      #rail,
+      #assistant,
+      #depthPanel,
+      #management,
+      #options,
+      #point
+    ) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--surface);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .appearance-menu {
+    animation: choice-in 140ms ease-out;
+  }
+}

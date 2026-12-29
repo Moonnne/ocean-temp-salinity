@@ -7,6 +7,7 @@ import logging
 from threading import Event
 from time import monotonic
 
+from server.assistant.memory import sessions
 from server.datasets import service
 from server.datasets.forecast_catalog import expire_forecasts
 from server.datasets.forecast_storage import ensure_forecast_directories
@@ -119,6 +120,7 @@ async def background_tasks(state, settings):
     async def trim():
         cache = service.BLOCKS
         cache.trim()
+        sessions.trim(settings.assistant.session_ttl_seconds)
         log.debug("job=cache bytes=%d hits=%d loads=%d", cache.size, cache.hits, cache.misses)
 
     async def sync():
