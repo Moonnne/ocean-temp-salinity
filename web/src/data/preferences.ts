@@ -6,6 +6,11 @@ export interface Preferences {
   center?: number[]
   zoom?: number
   world?: boolean
+  viewMode?: 'globe' | 'flat'
+  rotation?: number[]
+  spin?: boolean
+  velocity?: number
+  westward?: boolean
   dataset?: string
   mode?: string
   forecastId?: string

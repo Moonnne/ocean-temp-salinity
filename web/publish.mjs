@@ -20,6 +20,7 @@ const licenses = [
   'eventsource-parser/LICENSE',
   'idb/LICENSE',
   'ol/LICENSE.md',
+  'gl-matrix/LICENSE.md',
   'world-atlas/LICENSE',
   'topojson-client/LICENSE',
   '@fontsource/barlow/LICENSE',

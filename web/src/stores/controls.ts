@@ -31,6 +31,10 @@ export const useControls = defineStore('controls', () => {
   })
   return {
     mode,
+    globe: ref(false),
+    spin: ref(true),
+    velocity: ref(1),
+    westward: ref(false),
     modes,
     forecast,
     methods,

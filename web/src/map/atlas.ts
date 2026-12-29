@@ -174,14 +174,20 @@ export function prepareAtlas(extent: number[], r: number, moving: boolean, refre
 
 let hit: CanvasRenderingContext2D
 export function onLand([lng, y]: number[]) {
-  if (!base) return false
+  if (!base) return regional.coast.contains(longitude(lng), y)
   const x = longitude(lng)
   hit ??= document.createElement('canvas').getContext('2d')!
   const tile = visible.get(Math.floor(x / 5) + '_' + Math.floor(y / 5))
   return tile ? hit.isPointInPath(tile.path, x, y, 'evenodd') : base.coast.contains(x, y)
 }
 
-export function landLayer(ctx: CanvasRenderingContext2D, west: number, north: number, res: number) {
+export function landLayer(
+  ctx: CanvasRenderingContext2D,
+  west: number,
+  north: number,
+  res: number,
+  global = false,
+) {
   const css = getComputedStyle(document.documentElement)
   ctx.save()
   ctx.scale(1 / res, -1 / res)
@@ -201,6 +207,11 @@ export function landLayer(ctx: CanvasRenderingContext2D, west: number, north: nu
   function paint(path: Path2D) {
     ctx.fill(path, 'evenodd')
     ctx.stroke(path)
+  }
+  if (global) {
+    paint(regional.shape)
+    ctx.restore()
+    return
   }
   ctx.save()
   if (visible.size) {
