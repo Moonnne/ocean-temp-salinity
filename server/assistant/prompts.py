@@ -21,7 +21,6 @@ class PromptError(Exception):
 class Prompts:
     system: str
     map_context: str
-    retry: str
     tools: list[dict]
 
     def system_message(self):
@@ -52,8 +51,8 @@ def load() -> Prompts:
             }
             function = dict(name=name, description=_text(labels["description"]),
                             parameters=dict(schema, properties=properties))
-            specs.append({"type": "function", "function": function})
-        return Prompts(system, _text(data["map_context"]), _text(data["retry"]), specs)
+            specs.append({"type": "function", "strict": False, **function})
+        return Prompts(system, _text(data["map_context"]), specs)
     except (OSError, yaml.YAMLError, ValueError, TypeError, KeyError) as exc:
         logging.getLogger(__name__).error("Invalid assistant prompts.yaml (%s)", type(exc).__name__)
         raise PromptError("智能助手暂时不可用，请联系管理员。") from None

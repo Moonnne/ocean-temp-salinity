@@ -204,7 +204,8 @@ summary {
   background: var(--text-1);
   transition: transform var(--motion);
 }
-.glass-switch[aria-checked='true'] {
+.appearance-body .glass-switch[aria-checked='true'],
+.appearance-body .glass-switch[aria-checked='true']:hover:enabled {
   background: var(--accent);
 }
 .glass-switch[aria-checked='true']:before {

@@ -1,3 +1,4 @@
+import { globeView } from '../map/projection'
 import * as api from './api'
 import type { Forecast, Frame, Meta, Mode, Scene } from './types'
 import { TileLoader } from '../map/tiles'
@@ -68,7 +69,11 @@ export class Timeline {
   private controller?: AbortController
   private clock = 0
   private cache = new Map<number, Frame>()
-  private loader = new TileLoader()
+  private flatLoader = new TileLoader()
+  private globeLoader = new TileLoader()
+  private loader(view: Viewport) {
+    return view === globeView ? this.globeLoader : this.flatLoader
+  }
   private meta?: Meta
   private displayed?: Frame
   private viewKey = ''
@@ -94,7 +99,27 @@ export class Timeline {
     this.cache.clear()
     this.displayed = undefined
   }
+  matches(index: number, meta: Meta) {
+    const { times, split, forecast } = this.seq
+    const run = index >= split ? forecast : undefined
+    return (
+      meta.dataset_id === this.dataset &&
+      meta.selected_time === times[index] &&
+      meta.forecast_id === run?.forecast_id &&
+      (!run || meta.version === run.versions[times[index]])
+    )
+  }
+  // A seek may have updated the index while its old frame is still on screen.
+  async prepare(view: Viewport, signal: AbortSignal) {
+    const meta = await this.metadata(this.index, signal)
+    signal.throwIfAborted()
+    return this.loader(view).load(meta, this.depth, view, signal, false, this.displayed)
+  }
   present(index: number, field: Frame) {
+    if (!this.matches(index, field.metadata)) {
+      this.seek(index)
+      return
+    }
     this.stop()
     this.index = index
     this.displayed = field
@@ -120,12 +145,7 @@ export class Timeline {
       time = times[i],
       b = i >= split ? forecast : undefined
     const m = this.meta
-    if (
-      m?.selected_time === time &&
-      m.forecast_id === b?.forecast_id &&
-      (!b || m.version === b.versions[time])
-    )
-      return m
+    if (m && this.matches(i, m)) return m
     const p = new URLSearchParams({ time })
     if (m?.grid_id) p.set('include_grid', 'false')
     if (b) p.set('forecast_id', b.forecast_id)
@@ -170,7 +190,7 @@ export class Timeline {
       const m = await this.metadata(i, signal)
       signal.throwIfAborted()
       if (!Number.isFinite(this.depth)) this.depth = m.depths_m[0]
-      const field = await this.loader.load(
+      const field = await this.loader(view).load(
         m,
         this.depth,
         view,
@@ -242,6 +262,6 @@ export class Timeline {
       }
       this.clock = requestAnimationFrame(tick)
     }
-    segment(index).catch(failed)
+    return segment(index).catch(failed)
   }
 }

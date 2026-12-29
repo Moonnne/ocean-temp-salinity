@@ -18,6 +18,12 @@ export function cell(edges: number[], value: number, ascending: boolean) {
   }
   return left
 }
+// The northern edge is clipped to 90°. Anchor regular rows at the first interior edge.
+export function textureGrid(m: Meta, factor: number): [number, number, number, number] {
+  const step = 360 / m.width
+  const north = m.latitude_edges[1] + step
+  return [m.longitude_edges[0], north, m.width / factor, (north - m.latitude_edges.at(-1)!) / (step * factor)]
+}
 export function column(meta: Meta, lon: number) {
   lon = longitude(lon)
   const edges = meta.longitude_edges

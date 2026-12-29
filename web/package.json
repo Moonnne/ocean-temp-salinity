@@ -19,6 +19,7 @@
     "@mdit/plugin-katex": "^1.2.1",
     "@vueuse/core": "^15.1.0",
     "eventsource-parser": "^4.1.4",
+    "gl-matrix": "3.4.4",
     "idb": "^8.0.4",
     "katex": "^0.19.4",
     "lucide-vue-next": "^0.577.0",

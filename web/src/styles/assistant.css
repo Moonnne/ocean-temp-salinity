@@ -181,6 +181,7 @@
 }
 .asst-me,
 .asst-ai,
+.series-card,
 .asst-error {
   width: fit-content;
   max-width: 96%;
@@ -201,6 +202,7 @@
   white-space: pre-wrap;
 }
 .asst-ai,
+.series-card,
 .asst-error {
   align-self: flex-start;
   border-top-left-radius: 5px;
@@ -641,8 +643,7 @@
   color: var(--text-2);
 }
 .asst-ai,
-.asst-ai .katex-display,
-.series-card .daily {
+.asst-ai .katex-display {
   scrollbar-width: thin;
   scrollbar-color: var(--text-3) transparent;
 }

@@ -22,8 +22,10 @@ database:
   password: ""
 
 assistant:              # POST /api/v1/assistant/chat and /chat/stream, read-only dataset tools
-  api_key: ""           # any OpenAI-compatible key, empty disables both endpoints with 503
-  base_url: "https://api.siliconflow.cn/v1"  # any OpenAI-compatible base URL
+  api_key: ""           # Responses API key, empty disables both endpoints with 503
+  base_url: "https://api.siliconflow.cn/v1"  # Responses API base URL including version
+  responses_path: ""   # optional same-origin absolute path overriding the default /responses suffix
+  trust_env: true      # inherit system proxy and certificate settings for assistant requests
   model: "deepseek-ai/DeepSeek-V4.1-Flash"  # must support function calling
   timeout_seconds: 90   # deadline for one upstream call, 5 to 300
   max_retries: 5        # extra attempts shared by one user turn, 0 disables retries

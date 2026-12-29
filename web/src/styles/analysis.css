@@ -185,57 +185,79 @@
 }
 
 #point .series-details {
-  margin-top: 8px;
+  margin-top: calc(9px + var(--spacing, 0px));
   border: var(--stroke);
-  border-radius: var(--control);
-  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  border-radius: calc(var(--control) + 4px);
+  background: color-mix(in srgb, var(--text-1) 4%, transparent);
+  transition:
+    background-color var(--motion),
+    border-color var(--motion);
+}
+#point .series-details[open] {
+  border-color: var(--focus-ring);
+  background: color-mix(in srgb, var(--surface) 38%, transparent);
 }
 #point .series-details summary {
   cursor: pointer;
   display: flex;
-  gap: 8px;
+  gap: 9px;
   align-items: center;
-  padding: 10px;
-  min-height: 40px;
-  font-weight: 550;
-  font-size: 13px;
+  padding: 8px 12px;
+  min-height: 44px;
+  font-weight: 500;
+  font-size: var(--sm);
   border-radius: inherit;
+  transition: background-color var(--motion);
 }
 #point summary::-webkit-details-marker {
   display: none;
 }
 #point .series-details summary i:first-child {
   color: var(--accent);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+}
+#point .series-details summary svg {
+  width: 16px;
+  height: 16px;
 }
 #point .series-details summary small {
   margin-left: auto;
   color: var(--text-2);
+  font-size: 12px;
   font-weight: 400;
-  font-size: 11px;
 }
-#point .series-details summary:hover,
-#point .series-details[open] summary {
+#point .series-details summary i:last-child {
+  color: var(--text-2);
+}
+#point .series-details summary:hover {
   background: var(--accent-soft);
 }
-#point details[open] summary i:last-child {
+#point .series-details[open] summary i:last-child {
+  color: var(--accent);
   transform: rotate(180deg);
 }
 .reading-list {
   display: grid;
-  gap: 6px;
-  padding: 6px;
+  padding: 0 6px 6px;
   margin: 0;
   list-style: none;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .reading-list li {
-  background: color-mix(in srgb, var(--text-1) 5%, transparent);
-  border-radius: max(6px, calc(var(--control) - 3px));
-  padding: 10px;
+  border-top: var(--stroke);
+  padding: calc(12px + var(--spacing, 0px)) 9px;
   min-width: 0;
 }
+.reading-list .base-reading,
+.reading-list .base-reading + li {
+  border-color: transparent;
+}
 .reading-list .base-reading {
+  border-radius: var(--control);
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
@@ -249,14 +271,21 @@
 .reading-list header :is(small, strong) {
   color: var(--accent);
 }
+.reading-list header small {
+  padding: 2px 8px;
+  border-radius: var(--pill);
+  background: var(--accent-soft);
+  font-weight: 500;
+}
 .reading-list header .lag {
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
   color: var(--warn);
 }
 .reading-list dl {
   margin: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 6px 16px;
 }
 .reading-list dl div {
   display: flex;
@@ -286,7 +315,7 @@
 }
 .reading-list .deviation {
   background: var(--line);
-  height: 4px;
+  height: 3px;
   border-radius: 8px;
   position: relative;
   margin: 12px 0;

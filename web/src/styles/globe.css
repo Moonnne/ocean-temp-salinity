@@ -1,0 +1,112 @@
+#globe {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 55% 46%, #103057 0%, #061326 50%, #020511 100%);
+}
+#stars {
+  opacity: 0.9;
+}
+#globe:active {
+  cursor: grabbing;
+}
+#globe:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+#globe[hidden] {
+  display: none;
+}
+#management .spin-settings label.row {
+  grid-template-columns: auto minmax(55px, 1fr) 58px;
+}
+.spin-settings output {
+  text-align: right;
+}
+.spin-settings button[role='switch'] {
+  display: flex;
+  justify-content: start;
+}
+.spin-settings > button {
+  color: var(--accent);
+  margin-top: 12px;
+}
+#management .spin-settings .row {
+  gap: 12px;
+}
+.spin-settings input[type='range'] {
+  min-width: 55px;
+  flex: 1;
+  accent-color: var(--accent);
+}
+.spin-settings output {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.spin-settings button[role='switch'] {
+  border-radius: 20px;
+  padding: 3px;
+  width: 42px;
+  background: var(--chrome);
+  border: var(--stroke);
+}
+.spin-settings button[role='switch'] span {
+  display: block;
+  border-radius: 50%;
+  width: 16px;
+  height: 16px;
+  background: var(--text-2);
+  transition: transform 180ms;
+}
+.spin-settings button[aria-checked='true'] span {
+  transform: translateX(18px);
+  background: var(--accent);
+}
+.spin-settings summary {
+  cursor: pointer;
+  color: var(--text-1);
+  font-size: var(--md);
+}
+.spin-settings[open] summary {
+  margin-bottom: 14px;
+}
+.noData #workspace #dock,
+.noData #workspace #dockToggle {
+  display: none;
+}
+.noData #empty {
+  position: absolute;
+  inset: auto 12px 26px auto;
+  max-width: 68%;
+  background: var(--chrome);
+  border-radius: 22px;
+  pointer-events: auto;
+}
+.noData #empty .emptyContent {
+  margin: 0;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.noData #empty h2 {
+  font-size: var(--sm);
+  margin: 0;
+}
+.noData #empty .emptyMark,
+.noData #empty p {
+  display: none;
+}
+.noData #empty .emptyActions {
+  margin: 0;
+}
+.noData #empty button {
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+.noData #workspace .zoom {
+  display: flex;
+}

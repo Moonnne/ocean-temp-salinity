@@ -1,4 +1,5 @@
 export const names: Record<string, string> = {
+  set_map_view: '调整地图显示',
   region_info: '查找海域',
   list_datasets: '查询数据集',
   dataset_metadata: '读取数据集信息',
@@ -6,6 +7,14 @@ export const names: Record<string, string> = {
   point_timeseries: '读取格点时间序列',
 }
 export const fields: Record<string, string> = {
+  view: '视图',
+  contours: '等值线',
+  names: '地名',
+  lines: '经纬网',
+  playing: '播放',
+  loop: '循环播放',
+  speed: '播放倍率',
+  card: '卡片',
   region_id: '海域',
   show_on_map: '切换视角',
   start_offset: '起始偏移 (天)',

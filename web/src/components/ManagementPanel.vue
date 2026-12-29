@@ -4,6 +4,7 @@ import { useControls } from '../stores/controls'
 import { toggleManage, reload } from '../app'
 import { ref } from 'vue'
 import UploadForm from './management/UploadForm.vue'
+import GlobeSettings from './management/GlobeSettings.vue'
 import ForecastSettings from './management/ForecastSettings.vue'
 
 const ui = useControls(),
@@ -26,7 +27,7 @@ function status(active: boolean, done: boolean) {
         <AppIcon name="close" />
       </button>
     </div>
-    <UploadForm @status="status" /><ForecastSettings />
+    <UploadForm @status="status" /><ForecastSettings /><GlobeSettings />
     <div class="secondary">
       <button
         id="refresh"

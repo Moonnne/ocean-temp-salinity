@@ -1,8 +1,8 @@
 import { ref, shallowRef, watch } from 'vue'
 import type { ToolStep } from '../data/assistant'
 import { useSidebar } from './assistant'
-import { freezeMap, locate, mapKey } from '../app'
-import { automatic, regionBounds, type Target, type Attachment } from '../data/attachments'
+import { freezeMap, locate, mapKey, displayView } from '../app'
+import { mapActions, regionBounds, type Target, type Attachment, type ViewAction } from '../data/attachments'
 import { newConversation } from '../data/conversations'
 import { toast } from './display'
 
@@ -26,27 +26,45 @@ export function assistantMap() {
     targets.value = new Map()
   }
   watch(() => sidebar.open, stop, { flush: 'sync' })
-  async function go(id: number) {
+  async function go(id: number, action?: ViewAction) {
     const target = targets.value.get(id)
     if (!target || busy.value) return
-    const box =
+    let box =
       target.type === 'focus_region' ? regionBounds(target.region_id) : [...target.center, ...target.center]
+    if (target.type === 'pin_point' && target.region_id) {
+      const bounds = regionBounds(target.region_id)
+      const [west, south, east, north] = bounds
+      const [lon, lat] = target.center
+      if (
+        lat >= south &&
+        lat <= north &&
+        (west <= east ? lon >= west && lon <= east : lon >= west || lon <= east)
+      )
+        box = bounds
+    }
     const controller = (job = new AbortController())
     busy.value = id
     try {
       if (applied.value === id && undo) {
-        if (!(await undo(controller.signal))) toast('地图已变化，保留当前视图')
+        if (!(await undo(controller.signal))) {
+          if (!controller.signal.aborted) toast('地图正在更新，请稍后重试')
+          return
+        }
         applied.value = 0
         undo = undefined
+        if (sidebar.drawer) sidebar.close()
         return
       }
-      undo = await locate(
+      const nextUndo = await locate(
         target,
         box,
         AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         () => sidebar.open,
+        action,
       )
-      applied.value = id
+      if (controller.signal.aborted) return
+      undo = nextUndo
+      applied.value = undo ? id : 0
       if (sidebar.drawer) sidebar.close()
     } catch (err) {
       if (!controller.signal.aborted)
@@ -63,22 +81,37 @@ export function assistantMap() {
     return {
       context,
       finish(id: number, items: Attachment[], steps: ToolStep[]) {
-        const auto = automatic(items, steps)
-        const target =
-          auto ??
-          items.find((a): a is Target => a.type === 'focus_region') ??
-          items.find((a): a is Target => a.type === 'inspect_point')
-        if (!target) return
-        targets.value = new Map([...targets.value].slice(-29)).set(id, target)
+        const { target, action, apply } = mapActions(items, steps)
+        if (target) targets.value = new Map([...targets.value].slice(-29)).set(id, target)
         if (
           key &&
           key === mapKey() &&
           stamp === epoch &&
           Date.now() - started < 120000 &&
           sidebar.open &&
-          auto
-        )
-          void go(id)
+          !busy.value
+        ) {
+          if (apply) void go(id, action)
+          else if (action) {
+            const controller = (job = new AbortController())
+            busy.value = id
+            void displayView(action, controller.signal)
+              .then(() => {
+                if (controller.signal.aborted) return
+                if (action.view && key !== mapKey()) {
+                  applied.value = 0
+                  undo = undefined
+                }
+                if (sidebar.drawer) sidebar.close()
+              })
+              .catch((err) => {
+                if (!controller.signal.aborted) toast((err as Error).message)
+              })
+              .finally(() => {
+                if (job === controller) busy.value = 0
+              })
+          }
+        }
       },
     }
   }

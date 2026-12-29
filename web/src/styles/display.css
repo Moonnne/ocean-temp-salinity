@@ -170,8 +170,7 @@ progress:indeterminate {
   z-index: 6;
   background-color: #051624e8;
 }
-.presentation #layers,
-.presentation .zoom {
+.presentation #layers {
   display: none;
 }
 .presentation #present {

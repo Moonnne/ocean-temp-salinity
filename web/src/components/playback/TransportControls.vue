@@ -3,12 +3,14 @@ import AppIcon from '../common/AppIcon.vue'
 import { useControls } from '../../stores/controls'
 import ChoiceMenu from '../common/ChoiceMenu.vue'
 import PlaybackDate from './PlaybackDate.vue'
+import { playbackRates } from '../../data/types'
 import { player } from '../../app'
 import { computed } from 'vue'
 
 const ui = useControls()
 const count = computed(() => ui.seq.times.length)
-const rates: Record<string, string> = { '0.25': '0.25×', '0.5': '0.5×', '1': '1×', '2': '2×', '5': '5×' }
+const rateOrder = playbackRates.map(String)
+const rates = Object.fromEntries(rateOrder.map((rate) => [rate, rate + '×']))
 </script>
 <template>
   <div id="transport">
@@ -54,7 +56,7 @@ const rates: Record<string, string> = { '0.25': '0.25×', '0.5': '0.5×', '1': '
       compact
       side="top"
       :choices="rates"
-      :order="['0.25', '0.5', '1', '2', '5']"
+      :order="rateOrder"
       :model-value="ui.speed"
       @update:model-value="player.speed"
     />

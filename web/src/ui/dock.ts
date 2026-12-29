@@ -52,7 +52,24 @@ export function transport(timeline: Timeline, cancelPending: () => void) {
       seek(i)
     }, 85)
   }
+  function playback(state: { playing?: boolean; loop?: boolean; speed?: number }) {
+    const ui = useControls()
+    if (state.speed !== undefined) {
+      ui.speed = String(state.speed)
+      timeline.speed = state.speed
+    }
+    if (state.loop !== undefined && state.loop !== timeline.loop) {
+      ui.loop = timeline.loop = state.loop
+      if (!timeline.loop && timeline.playing && timeline.index === timeline.seq.times.length - 1)
+        seek(timeline.index)
+    }
+    if (state.playing === undefined || state.playing === timeline.playing) return
+    if (state.playing && timeline.seq.times.length < 2) return
+    const i = timeline.index
+    seek(state.playing && (i < 0 || i >= timeline.seq.times.length - 1) ? 0 : i, state.playing)
+  }
   return {
+    playback,
     cancel,
     seek,
     scrub,
@@ -61,18 +78,13 @@ export function transport(timeline: Timeline, cancelPending: () => void) {
       cancel()
     },
     toggle() {
-      const i = timeline.index
-      if (timeline.playing) seek(i)
-      else seek(i < 0 || i >= timeline.seq.times.length - 1 ? 0 : i, true)
+      playback({ playing: !timeline.playing })
     },
     loop() {
-      useControls().loop = timeline.loop = !timeline.loop
-      if (!timeline.loop && timeline.playing && timeline.index === timeline.seq.times.length - 1)
-        seek(timeline.index)
+      playback({ loop: !timeline.loop })
     },
     speed(value: string) {
-      useControls().speed = value
-      timeline.speed = Number(value)
+      playback({ speed: Number(value) })
     },
   }
 }
