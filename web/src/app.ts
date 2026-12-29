@@ -1,6 +1,7 @@
 import type { MapOverlay } from './ui/workbench'
-import type { MapContext, Target } from './data/attachments'
+import type { MapContext, Target, ViewAction } from './data/attachments'
 import { bounds } from './map/world'
+import { globeView } from './map/projection'
 import { TileLoader } from './map/tiles'
 import { nextTick } from 'vue'
 import { useControls } from './stores/controls'
@@ -17,7 +18,7 @@ import type { Dataset, Meta, Forecast, Mode, Scene, Provider } from './data/type
 import { readPrefs, savePrefs } from './data/preferences'
 import { loadPalettes } from './palette'
 import { playbackWindow, Timeline } from './data/timeline'
-import { setTime, transport } from './ui/dock'
+import { setTime, transport, providerChoices } from './ui/dock'
 import { usePoint } from './analysis/points'
 import { useCatalog } from './stores/catalog'
 
@@ -35,7 +36,7 @@ const frameTime = () => timeline.seq.times[timeline.index]
 let map: ReturnType<typeof createMap>, layers: ReturnType<typeof useLayers>
 const draw = () => map.draw()
 const timeline = new Timeline(
-  () => map.viewport(),
+  () => map.dataView(),
   show,
   status,
   (playing) => {
@@ -56,6 +57,7 @@ export function bootError(message: string) {
   ui.bootMessage = message
   ui.empty = true
   document.body.classList.add('noData')
+  map?.draw()
   status('')
 }
 function notice(s = '') {
@@ -63,7 +65,10 @@ function notice(s = '') {
   lastNote = s
 }
 function save() {
-  if (!catalog.ready || !scene) return
+  if (!catalog.ready || !scene) {
+    if (map) savePrefs({ ...prefs, ...map.preferences() })
+    return
+  }
   savePrefs({
     dataset: catalog.dataset,
     colorDataset: catalog.dataset,
@@ -133,8 +138,9 @@ function selectRun(provider: Provider, preferred?: Forecast, methodName?: string
 }
 export function chooseProvider(provider: Provider, method?: string) {
   if (!catalog.ready) return
+  revision++
   selectRun(provider, undefined, method)
-  restart(frameTime())
+  return restart(frameTime())
 }
 export function chooseMode(value: Mode) {
   if (!catalog.ready) return
@@ -185,7 +191,7 @@ function restart(wanted?: string, depth = timeline.depth, prepared?: Scene['left
   ui.depthReady = false
   ui.retry = false
   if (prepared) timeline.present(index, prepared)
-  else timeline.seek(index, autoplay)
+  else return timeline.seek(index, autoplay)
 }
 function layerBusy(busy: boolean) {
   ui.busy = busy
@@ -232,9 +238,10 @@ async function choose(ds: Dataset, initial = false, refresh = false) {
     if (!refresh) layers.resetColors(ds, initial ? prefs : undefined)
     catalog.ready = true
     layerBusy(false)
-    restart(oldTime, depth ?? NaN)
+    const ready = restart(oldTime, depth ?? NaN)
     if (initial && prefs.forecastId && !saved && prefs.colorDataset === catalog.dataset)
       updateHint('原预报不可用，请核对当前来源')
+    return ready
   } catch (e) {
     if (id === loading) {
       status('')
@@ -299,7 +306,10 @@ export function startUpload() {
   void nextTick(() => button('uploadDataset').focus())
 }
 export function navigate(step: -1 | 0 | 1) {
-  map?.navigate(step)
+  if (!map || map.globe.transitioning()) return
+  if (!step && el('workspace').clientWidth < 1000) panel(false)
+  if (!step && !ui.globe) manualView(true)
+  else map.navigate(step)
 }
 function bind(signal: AbortSignal, overlay: MapOverlay) {
   layers = useLayers()
@@ -311,6 +321,13 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
     prefs,
     {
       overlay,
+      touch() {
+        revision++
+        manual?.abort()
+      },
+      expand(center) {
+        manualView(false, center)
+      },
       scene: () => scene,
       colors: layers.current,
       save,
@@ -344,6 +361,7 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
     },
     signal,
   )
+  signal.addEventListener('abort', () => manual?.abort(), { once: true })
   presentation(
     signal,
     () => {
@@ -360,7 +378,7 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
   let wide = el('workspace').clientWidth >= 1000
   const sizes = new ResizeObserver(([entry]) => {
     const next = entry.contentRect.width >= 1000
-    if (wide && !next && (ui.management || map.point())) panel(false)
+    if (wide && !next && (ui.globe || ui.management || map.point())) panel(false)
     else draw()
     wide = next
   })
@@ -400,7 +418,7 @@ function bind(signal: AbortSignal, overlay: MapOverlay) {
   )
 }
 export function selectDataset(ds: Dataset) {
-  if (catalog.dataset !== ds.dataset_id || !catalog.ready) void choose(ds)
+  if (catalog.dataset !== ds.dataset_id || !catalog.ready) return choose(ds)
 }
 
 export function redrawOverlays() {
@@ -473,6 +491,7 @@ export async function init(signal: AbortSignal, overlay: MapOverlay) {
     status('')
     ui.empty = true
     document.body.classList.add('noData')
+    draw()
     return
   }
   await choose(catalog.find(prefs.dataset) ?? catalog.directory.entries[0], true)
@@ -502,9 +521,14 @@ let revision = 0,
   placed = ''
 const camera = () => JSON.stringify(map.viewport())
 export function mapKey(includeCamera = true) {
-  if (!map || !catalog?.ready || !scene || (includeCamera && map.moving())) return ''
+  if (!map || (includeCamera && (map.moving() || manual))) return ''
+  if (includeCamera && scene && !timeline.playing && !timeline.matches(timeline.index, scene.left.metadata))
+    return ''
+  if (!catalog?.ready || !scene)
+    return ui.empty ? JSON.stringify([revision, includeCamera && camera(), includeCamera && ui.globe]) : ''
   return JSON.stringify([
     includeCamera ? camera() : null,
+    includeCamera && ui.globe,
     map.point(),
     catalog.dataset,
     ui.mode,
@@ -514,6 +538,8 @@ export function mapKey(includeCamera = true) {
     timeline.playing ? null : frameTime(),
     timeline.depth,
     timeline.playing,
+    timeline.loop,
+    timeline.speed,
     timeline.playing ? null : ui.index,
     loading,
     ui.options,
@@ -522,25 +548,150 @@ export function mapKey(includeCamera = true) {
     layers.high,
     layers.steps,
     layers.palette,
+    layers.contours,
+    layers.names,
+    layers.lines,
     revision,
   ])
 }
+function visibleProviders() {
+  return catalog.ready && !ui.busy && !ui.dockClosed && ui.mode !== 'source'
+    ? providerChoices(catalog.forecasts)
+    : []
+}
 export function freezeMap(message: string, request_id: string): MapContext | undefined {
   const frame = scene?.left
-  if (!frame || !catalog.ready || frame.depthIndex < 0) return
-  const meta = frame.metadata
-  return {
+  if (!map) return
+  const providers = visibleProviders()
+  const common: MapContext = {
     version: 1,
     request_id,
     revision,
+    view: ui.globe ? 'globe' : 'flat',
+    datasets: catalog.directory.entries.map((d) => d.dataset_id),
+    contours: layers.contours,
+    names: layers.names,
+    lines: layers.lines,
+    playing: timeline.playing,
+    loop: timeline.loop,
+    speed: timeline.speed,
+    can_play: catalog.ready && !ui.busy && timeline.seq.times.length > 1,
+    providers,
+    selected_provider:
+      ui.forecast && providers.includes(ui.forecast.provider) ? ui.forecast.provider : undefined,
+  }
+  if (!frame || !catalog.ready || frame.depthIndex < 0) return common
+  const meta = frame.metadata
+  return {
+    ...common,
     dataset_id: meta.dataset_id,
     day: meta.selected_time.slice(0, 10),
     base_date: ui.base,
     depth_m: meta.depths_m[frame.depthIndex],
     forecast_id: meta.forecast_id,
     point: map.point(),
-    bounds: /视野|当前范围|屏幕/.test(message) ? bounds(map.viewport().extent) : undefined,
+    bounds: !ui.globe && /视野|当前范围|屏幕/.test(message) ? bounds(map.viewport().extent) : undefined,
   }
+}
+
+let manual: AbortController | undefined
+function manualView(globe: boolean, center?: number[]) {
+  if (manual || map.globe.transitioning()) return
+  const request = (manual = new AbortController())
+  revision++
+  void switchView(globe, request.signal, center)
+    .catch((err) => {
+      if (!request.signal.aborted) toast((err as Error).message)
+    })
+    .finally(() => {
+      if (manual === request) manual = undefined
+    })
+}
+async function switchView(
+  toGlobe: boolean,
+  signal: AbortSignal,
+  center = map.globe.angles(),
+  face?: number[],
+) {
+  if (toGlobe === ui.globe) return true
+  if (!scene && !ui.empty) return false
+  if (map.globe.transitioning()) return false
+  const [x, y] = center
+  const destination = toGlobe ? map.viewport() : map.target([x - 36, y - 21, x + 36, y + 21])
+  const playing = timeline.playing
+  clearTimeout(timer)
+  player.cancel()
+  resume = false
+  timeline.stop()
+  const frame = scene?.left,
+    index = timeline.index,
+    state = mapKey(false),
+    initial = camera()
+  try {
+    const field = frame ? await timeline.prepare(toGlobe ? globeView : destination, signal) : undefined
+    if (signal.aborted || state !== mapKey(false) || initial !== camera()) return false
+    if (
+      !(await map.switchMode(
+        toGlobe,
+        destination,
+        signal,
+        toGlobe && field ? { left: field, weight: 0 } : undefined,
+        face,
+      ))
+    )
+      return false
+    clearTimeout(timer)
+    placed = toGlobe ? '' : camera()
+    if (toGlobe) point.clear()
+    if (frame === scene?.left && index === timeline.index && !timeline.playing) {
+      if (field) timeline.present(index, field)
+      if (playing) timeline.seek(index, true)
+    } else schedule()
+    save()
+    return true
+  } finally {
+    if (
+      ui.globe !== toGlobe &&
+      state === mapKey(false) &&
+      (playing || (frame && !timeline.matches(index, frame.metadata)))
+    )
+      timeline.seek(index, playing)
+  }
+}
+export async function displayView(action: ViewAction, signal: AbortSignal) {
+  const start = revision
+  if (action.view && !(await switchView(action.view === 'globe', signal))) return
+  if (signal.aborted || start !== revision) return
+  await applyLayers(action, signal)
+}
+async function applyLayers(action: ViewAction, signal: AbortSignal) {
+  if (signal.aborted) return false
+  if (action.dataset_id) {
+    const ds = catalog.find(action.dataset_id)
+    if (!ds || !catalog.ready) throw Error('当前图层不可用')
+    const start = revision
+    await selectDataset(ds)
+    if (signal.aborted || start !== revision || catalog.dataset !== ds.dataset_id || !scene) return false
+  }
+  for (const key of ['contours', 'names', 'lines'] as const) {
+    const value = action[key]
+    if (value !== undefined) layers[key] = value
+  }
+  if (action.provider && !(await applyProvider(action.provider))) return false
+  if (signal.aborted) return false
+  if (action.playing && timeline.seq.times.length < 2) toast('至少需要两帧数据才能播放')
+  player.playback(action)
+  return true
+}
+async function applyProvider(provider: Provider) {
+  if (!visibleProviders().includes(provider)) {
+    toast('当前视图没有该预报来源')
+    return false
+  }
+  const pending = chooseProvider(provider)
+  const chosen = revision
+  await pending
+  return chosen === revision && ui.forecast?.provider === provider && !!scene
 }
 
 async function travel(
@@ -553,7 +704,9 @@ async function travel(
   resume = false
   timeline.stop()
   const state = mapKey(false)
-  const completed = await map.fly(destination, cancel)
+  const completed = ui.globe
+    ? await map.switchMode(false, destination, cancel)
+    : await map.fly(destination, cancel)
   if (!completed || cancel.aborted || !active() || !state || state !== mapKey(false)) {
     if (!map.moving()) schedule()
     return false
@@ -562,9 +715,38 @@ async function travel(
   return true
 }
 
-export async function locate(target: Target, box: number[], signal: AbortSignal, active: () => boolean) {
-  if (!mapKey() || !scene) throw Error('请等待地图就绪')
+export async function locate(
+  target: Target,
+  box: number[],
+  signal: AbortSignal,
+  active: () => boolean,
+  action?: ViewAction,
+) {
+  if (!mapKey()) throw Error('请等待地图就绪')
+  if (!scene) {
+    if (target.type === 'inspect_point') throw Error('地图暂无可用数据')
+    const pin = target.type === 'pin_point' ? target.center : undefined
+    if (pin && map.isLand(pin)) throw Error('格点位于陆地')
+    const previous = { globe: ui.globe, face: map.globe.rotation(), view: map.viewport(), pin: map.point() }
+    const view = map.target(box)
+    if (!(await travel(view, signal, active))) throw Error('定位已取消')
+    map.place(view, pin)
+    if (action) await applyLayers(action, signal)
+    save()
+    return async (cancel: AbortSignal) => {
+      if (!ui.empty || !mapKey()) return false
+      const moved = previous.globe
+        ? await switchView(true, cancel, undefined, previous.face)
+        : await travel(previous.view, cancel, active)
+      if (!moved) return false
+      map.place(previous.view, previous.pin)
+      save()
+      return true
+    }
+  }
   const old = {
+    globe: ui.globe,
+    face: map.globe.rotation(),
     view: map.viewport(),
     pin: map.point(),
     dataset: catalog.find()!,
@@ -575,6 +757,8 @@ export async function locate(target: Target, box: number[], signal: AbortSignal,
     stamp: frameTime(),
     depth: timeline.depth,
     playing: timeline.playing,
+    loop: timeline.loop,
+    speed: timeline.speed,
     colors: layers.preferences(),
     tab: point.tab,
     options: ui.options,
@@ -596,10 +780,11 @@ export async function locate(target: Target, box: number[], signal: AbortSignal,
   async function prepare() {
     if (!scene) throw Error('请等待地图就绪')
     const inspect = target.type === 'inspect_point'
-    const view = map.target(box, inspect)
+    const pin = target.type === 'focus_region' ? undefined : target.center
+    if (pin && map.isLand(pin)) throw Error('格点位于陆地')
+    const view = map.target(box, pin)
     let data
     if (inspect) {
-      if (map.isLand(target.center)) throw Error('格点位于陆地')
       const { resolvePoint } = await import('./data/assistantFrame')
       checkCurrent()
       data = await resolvePoint(target, catalog.directory, old.source, old.forecast, signal)
@@ -622,9 +807,13 @@ export async function locate(target: Target, box: number[], signal: AbortSignal,
       ui.management = old.management
       ui.options = old.options
       layers.resetColors(old.dataset, { ...old.colors, colorDataset: old.dataset.dataset_id })
+      layers.contours = old.colors.contours
+      layers.names = old.colors.names
+      layers.lines = old.colors.lines
       map.place(old.view, old.pin)
       placed = camera()
-      restart(old.stamp, old.depth, undefined, old.playing)
+      player.playback({ loop: old.loop, speed: old.speed })
+      return restart(old.stamp, old.depth, undefined, old.playing)
     }
     if (!(await travel(view, signal, active))) throw Error('定位已取消')
     try {
@@ -638,22 +827,54 @@ export async function locate(target: Target, box: number[], signal: AbortSignal,
         ui.modes = availableModes()
         ui.mode = target.forecast_id ? 'forecast' : selected ? 'combined' : 'source'
         if (old.dataset.dataset_id !== dataset.dataset_id) layers.resetColors(dataset)
+      }
+      if (pin) {
         point.tab = 'time'
         ui.management = false
-        ui.options = false
+        if (el('workspace').clientWidth < 1000) ui.options = false
       }
-      map.place(view, inspect ? target.center : undefined)
+      // Show the point only once, on the final layer of a composite action.
+      map.place(view, action?.dataset_id || action?.provider ? undefined : pin)
       placed = camera()
       if (inspect) restart(meta.selected_time, depth, field)
       else timeline.present(timeline.index, field)
     } catch (e) {
-      restore()
+      await restore()
       throw e
     }
+    if (action && !(await applyLayers(action, signal))) return
+    if (signal.aborted || !active()) return
+    if (pin && !map.point()) {
+      map.select(pin)
+      save()
+      queryPoint()
+    }
     const applied = mapKey()
+    const appliedPin = map.point()
     return async (cancel: AbortSignal) => {
-      if (!applied || applied !== mapKey() || !(await travel(old.view, cancel, active))) return false
-      restore()
+      // Only auto-apply requires an unchanged map. Explicit undo can still
+      // return the camera after a panel, overlay or time selection changed.
+      const current = mapKey()
+      if (!current) return false
+      const full = current === applied
+      const currentPin = map.point()
+      const samePin = currentPin?.[0] === appliedPin?.[0] && currentPin?.[1] === appliedPin?.[1]
+      const playing = timeline.playing
+      const moved = old.globe
+        ? await switchView(true, cancel, undefined, old.face)
+        : await travel(old.view, cancel, active)
+      if (!moved || cancel.aborted || !active()) return false
+      if (full) await restore()
+      else {
+        revision++
+        map.place(old.view, samePin && !ui.management ? old.pin : currentPin)
+        save()
+        if (!old.globe) {
+          queryPoint()
+          resume = playing
+          schedule()
+        }
+      }
       return true
     }
   }

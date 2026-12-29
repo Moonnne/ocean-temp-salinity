@@ -120,6 +120,40 @@ test('pan after seek requests only new blocks and isolates days and levels', asy
   await run(() => timeline.seek(2))
   assert.equal(downloads.length, 6)
 })
+
+test('changing projection during a pending seek uses the requested day and isolates globe sampling', async (t) => {
+  const { globeView } = await vite.ssrLoadModule('/src/map/projection.ts')
+  const view = { extent: [10, 10, 15, 15], center: [12, 12], resolution: 0.08 }
+  const scales = []
+  globalThis.cancelAnimationFrame = () => {}
+  t.after(() => {
+    delete globalThis.cancelAnimationFrame
+  })
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local')
+    if (u.pathname.endsWith('/metadata'))
+      return Response.json({ code: 0, data: { ...source, selected_time: u.searchParams.get('time') } })
+    scales.push(u.searchParams.get('previous_scale'))
+    return Response.json({ code: 0, data: { factor: 1, scale_factor: 1, blocks: [] } })
+  })
+  const timeline = new Timeline(
+    () => view,
+    () => {},
+    () => {},
+    () => {},
+  )
+  timeline.configure('temperature', sequence(source, undefined, 'source'), source, 0.5)
+  await timeline.seek(0)
+  timeline.seek(1)
+  timeline.stop()
+  const signal = new AbortController().signal
+  const prepared = await timeline.prepare(globeView, signal)
+  assert.equal(prepared.metadata.selected_time, times[1])
+  assert.equal(timeline.matches(1, source), false)
+  assert.equal(timeline.matches(1, { ...prepared.metadata, forecast_id: 'other' }), false)
+  await timeline.prepare(view, signal)
+  assert.deepEqual(scales, [null, null, '0.08'])
+})
 test('an aborted transfer is never started by a late caller', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
     throw Error('unexpected request')
@@ -625,4 +659,64 @@ test('daily selection preserves a non-midnight source and rejects ambiguous intr
   assert.equal(dailyTime([noon], day), noon)
   assert.equal(dailyTime([noon, midnight], day), midnight)
   assert.equal(dailyTime([noon, day + 'T18:00:00Z'], day), undefined)
+})
+
+test('globe texture rows follow the clipped polar cap and the partial last block', async () => {
+  const { textureGrid } = await vite.ssrLoadModule('/src/map/grid.ts')
+  const grid = {
+    width: 4320,
+    longitude_edges: [-180 - 1 / 24],
+    latitude_edges: [90, 90 - 1 / 24, -80 - 1 / 24],
+  }
+  for (const factor of [1, 3]) {
+    const [, north, cols, end] = textureGrid(grid, factor)
+    const row = (latitude) => ((north - latitude) * cols) / 360
+    assert.equal(Math.floor(row(90)), 0)
+    assert.equal(Math.floor(row(89.77)), Math.floor(((90 + 1 / 24 - 89.77) * 12) / factor))
+    assert.ok(Math.abs(end - 2041 / factor) < 1e-7)
+  }
+})
+
+test('Dock and assistant set playback state without toggling or restarting repeated commands', async () => {
+  const { transport } = await vite.ssrLoadModule('/src/ui/dock.ts')
+  const { useControls } = await vite.ssrLoadModule('/src/stores/controls.ts')
+  const ui = useControls(createPinia())
+  ui.busy = false
+  const calls = []
+  const timeline = {
+    index: 2,
+    seq: { times },
+    playing: false,
+    loop: false,
+    speed: 1,
+    seek(i, playing) {
+      calls.push([i, playing])
+      this.index = i
+      this.playing = playing
+    },
+  }
+  const player = transport(timeline, () => {})
+  player.playback({ playing: true, loop: true, speed: 2 })
+  player.playback({ playing: true, loop: true, speed: 2 })
+  assert.deepEqual(calls, [[0, true]])
+  assert.equal(ui.speed, '2')
+  assert.equal(ui.loop, true)
+  player.playback({ speed: 0.25, loop: false })
+  assert.equal(timeline.speed, 0.25)
+  assert.equal(ui.loop, false)
+  assert.equal(timeline.playing, true)
+  player.playback({ playing: false })
+  player.playback({ playing: false })
+  assert.deepEqual(calls, [
+    [0, true],
+    [0, false],
+  ])
+  player.speed('5')
+  player.loop()
+  player.toggle()
+  assert.deepEqual([timeline.playing, timeline.speed, timeline.loop], [true, 5, true])
+  player.toggle()
+  timeline.seq.times = [times[0]]
+  player.playback({ playing: true })
+  assert.equal(timeline.playing, false)
 })

@@ -2,6 +2,7 @@ export interface Dataset {
   dataset_id: string
   variable: string
 }
+export const playbackRates = [0.25, 0.5, 1, 2, 5] as const
 export type Provider = 'copernicus' | 'algorithm' | 'model'
 export type Mode = 'source' | 'forecast' | 'combined'
 export interface Run {

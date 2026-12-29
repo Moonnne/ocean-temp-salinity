@@ -48,3 +48,15 @@ export function frameSample(series: ReturnType<typeof alignSeries>, left: Stamp,
   const value = a !== null && b !== null && j === i + 1 && end - t <= 86400000 ? a + (b - a) * weight : null
   return { position: i + (j - i) * weight, time, value }
 }
+
+// Compute only from the visible dates of one source. Never interpolate or pool forecasts.
+export function sampleStatistics(samples: (number | null)[]) {
+  const values = samples.filter((n): n is number => n !== null && Number.isFinite(n))
+  if (!values.length) return
+  return {
+    count: values.length,
+    min: Math.min(...values),
+    mean: values.reduce((a, b) => a + b, 0) / values.length,
+    max: Math.max(...values),
+  }
+}

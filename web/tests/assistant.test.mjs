@@ -295,7 +295,14 @@ test('only versioned valid grid data can target a cell, including zero and missi
       call_id: '1',
       name: 'point_timeseries',
       ok: true,
-      arguments: { dataset_id, longitude: 115, latitude: 15, start_offset: -6, end_offset: 0 },
+      arguments: {
+        dataset_id,
+        card: 'series',
+        longitude: 115,
+        latitude: 15,
+        start_offset: -6,
+        end_offset: 0,
+      },
     },
   ]
   const series = {
@@ -314,6 +321,7 @@ test('only versioned valid grid data can target a cell, including zero and missi
     type: 'series_card',
     version: 1,
     id: '1-series_card',
+    presentation: 'series',
     call_id: '1',
     saved_at: '2026-12-28T06:00:00Z',
     series,
@@ -406,4 +414,172 @@ test('an area and its own reference point share one destination, unrelated locat
   assert.equal(automatic([focus], [region, point]), focus)
   point.arguments.latitude += 5
   assert.equal(automatic([focus], [region, point]), undefined)
+})
+
+test('map display actions are restricted to matching successful calls', async () => {
+  const { attachments, automatic } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const action = {
+    type: 'set_map_view',
+    version: 1,
+    call_id: '1',
+    id: '1-set_map_view',
+    provider: 'algorithm',
+  }
+  const tool = { call_id: '1', name: action.type, ok: true, arguments: { provider: 'algorithm' } }
+  assert.deepEqual(attachments([action], [tool]), [action])
+  assert.equal(automatic([action], [tool]), undefined)
+  for (const extra of [
+    { provider: 'model' },
+    { view: 'globe' },
+    { day: '2026-12-29' },
+    { type: 'inspect_point' },
+  ]) {
+    assert.deepEqual(attachments([{ ...action, ...extra }], [tool]), [])
+  }
+  assert.deepEqual(attachments([action], [{ ...tool, ok: false }]), [])
+  for (const view of ['globe', 'flat']) {
+    const next = { ...action, view }
+    assert.deepEqual(attachments([next], [{ ...tool, arguments: { ...tool.arguments, view } }]), [next])
+  }
+})
+
+test('globe view restores cameras and projects visible coordinates across the date line', async () => {
+  const { orientation, basis, project, unproject, startOnGlobe, globeView } =
+    await vite.ssrLoadModule('/src/map/projection.ts')
+  assert.equal(startOnGlobe({}), true)
+  assert.equal(startOnGlobe({ center: [0, 0], zoom: 0 }), false)
+  assert.equal(startOnGlobe({ center: [0, 0], zoom: 3, viewMode: 'globe' }), true)
+  assert.equal(startOnGlobe({ center: [0, 0], zoom: NaN }), true)
+  assert.deepEqual(globeView.extent, [-180, -90, 180, 90])
+  for (const [lon, lat] of [
+    [0, 0],
+    [179, 55],
+    [-175, -67],
+    [120, 85],
+  ]) {
+    const camera = basis(orientation(lon, lat))
+    assert.ok(project(camera, lon + 180, -lat)[2] < 0)
+    for (const [a, b] of [
+      [0, 0],
+      [0.6, -0.4],
+      [-0.3, 0.65],
+    ]) {
+      const [x, y, z] = project(camera, ...unproject(camera, a, b))
+      assert.ok(z > 0 && Math.abs(a - x) < 1e-5 && Math.abs(b - y) < 1e-5)
+    }
+    assert.deepEqual(unproject(camera, 1.1, 0), unproject(camera, 0, 0))
+  }
+})
+
+test('vertical globe drag crosses both poles, keeps rolling and preserves the picked point', async () => {
+  const { orientation, basis, project, unproject, GlobeMotion } =
+    await vite.ssrLoadModule('/src/map/projection.ts')
+  for (const sign of [-1, 1]) {
+    const motion = new GlobeMotion(orientation(35, sign * 84))
+    motion.start(0)
+    motion.drag(0, 0, 0, -sign * 0.3, 45)
+    const [lon, lat] = unproject(basis(motion.rotation), 0, 0)
+    assert.ok(Math.abs(lon + 145) < 0.01 && sign * lat < 84)
+    const [x, y] = project(basis(motion.rotation), 35, sign * 84)
+    assert.ok(Math.abs(x) < 0.001 && Math.abs(y + 0.3 * sign) < 0.001)
+    motion.release(46)
+    assert.ok(motion.coasting)
+    motion.advance(146)
+    const next = unproject(basis(motion.rotation), 0, 0)
+    assert.ok(sign * next[1] < sign * lat)
+    motion.advance(4100)
+    assert.equal(motion.coasting, false)
+    motion.start(4200)
+    motion.drag(0, 0, 0.28, 0.19, 4250)
+    motion.release(4580)
+    assert.equal(motion.coasting, false)
+  }
+})
+
+test('one location can have multiple temperature and salinity queries', async () => {
+  const { automatic } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const point = { type: 'inspect_point', call_id: '1', center: [-151, 19] }
+  const steps = ['global-temperature', 'global-salinity'].map((dataset_id, i) => ({
+    name: 'point_timeseries',
+    call_id: String(i + 1),
+    ok: true,
+    arguments: { show_on_map: true, dataset_id, longitude: -151, latitude: 19 },
+  }))
+  assert.equal(automatic([point], steps), point)
+  steps[1].arguments.longitude = -142
+  assert.equal(automatic([point], steps), undefined)
+  steps[0].arguments.show_on_map = false
+  assert.equal(automatic([point], steps), undefined)
+})
+
+test('layer fragments retain false and explicit coordinates take precedence over a region', async () => {
+  const { attachments, mapActions } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const args = [
+    { dataset_id: 'global-salinity', contours: true },
+    { names: false, lines: false, contours: false, longitude: -142, latitude: 0 },
+  ]
+  const steps = args.map((arguments_, i) => ({
+    call_id: String(i + 1),
+    name: 'set_map_view',
+    ok: true,
+    arguments: arguments_,
+  }))
+  const raw = args.map((a, i) => ({
+    ...a,
+    type: 'set_map_view',
+    id: i + 1 + '-set_map_view',
+    version: 1,
+    call_id: String(i + 1),
+  }))
+  const region = { type: 'focus_region', call_id: '3', region_id: '加勒比海' }
+  const { action, target, apply } = mapActions([...attachments(raw, steps), region], steps)
+  assert.equal(action.dataset_id, 'global-salinity')
+  assert.deepEqual([action.names, action.lines, action.contours], [false, false, false])
+  assert.equal(apply, true)
+  assert.equal(target.type, 'pin_point')
+  assert.deepEqual(target.center, [-142, 0])
+  for (const change of [
+    { latitude: 3 },
+    { latitude: undefined },
+    { names: true },
+    { longitude: 181 },
+    { lines: 'false' },
+  ]) {
+    assert.deepEqual(attachments([{ ...raw[1], ...change }], steps), [])
+  }
+})
+test('statistics use only actual values and preserve zero', async () => {
+  const { sampleStatistics } = await vite.ssrLoadModule('/src/analysis/series.ts')
+  assert.deepEqual(sampleStatistics([null, -1, 0, 4]), { min: -1, mean: 1, max: 4, count: 3 })
+  assert.equal(sampleStatistics([null, null]), undefined)
+})
+test('star drift is scaled, rate limited and has no catch-up after a drag', async () => {
+  const { skyMotion } = await vite.ssrLoadModule('/src/map/starfield.ts')
+  const { orientation, rad } = await vite.ssrLoadModule('/src/map/projection.ts')
+  const move = skyMotion()
+  const yaw = (m) => Math.atan2(m[6], m[8]) / rad
+  move(orientation(0, 0), 0, false)
+  const slow = move(orientation(0.1, 0), 20, false)
+  assert.ok(Math.abs(yaw(slow) - 0.005) < 0.0001)
+  const fast = move(orientation(130, 0), 40, false)
+  assert.ok(Math.abs(yaw(fast) - 0.035) < 0.0001)
+  assert.equal(move(orientation(130, 0), 100, false), fast)
+  assert.equal(move(orientation(-30, 20), 120, true), fast)
+})
+
+test('playback attachments require supported rates and an exact match with a successful tool', async () => {
+  const { attachments } = await vite.ssrLoadModule('/src/data/attachments.ts')
+  const parse = (args, changes = {}, ok = true) =>
+    attachments(
+      [{ type: 'set_map_view', id: '1-set_map_view', version: 1, call_id: '1', ...args, ...changes }],
+      [{ name: 'set_map_view', call_id: '1', ok, arguments: args }],
+    )
+  for (const speed of [0.25, 0.5, 1, 2, 5]) {
+    const args = { speed, playing: false, loop: true }
+    assert.equal(parse(args).length, 1)
+    assert.deepEqual(parse(args, { playing: true }), [])
+    assert.deepEqual(parse(args, { loop: false }), [])
+    assert.deepEqual(parse(args, {}, false), [])
+  }
+  for (const speed of [0, 3, '1', true]) assert.deepEqual(parse({ speed }), [])
 })

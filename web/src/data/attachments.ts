@@ -2,6 +2,7 @@ import * as v from 'valibot'
 import type { Place } from '../map/placeNames'
 import marine from '../../../server/assistant/regions.json'
 import { unitLabel } from '../ui/format'
+import { playbackRates } from './types'
 import type { ToolStep } from './assistant'
 
 const seas = marine as Place[]
@@ -43,7 +44,23 @@ const forecast = (n: number) =>
     ),
   })
 const base = { version: v.literal(1), id: version, call_id: v.pipe(v.string(), v.regex(/^\d{1,2}$/)) }
+const provider = v.picklist(['copernicus', 'algorithm', 'model'])
 const schema = v.variant('type', [
+  v.strictObject({
+    ...base,
+    type: v.literal('set_map_view'),
+    view: v.optional(v.picklist(['globe', 'flat'])),
+    provider: v.optional(provider),
+    dataset_id: v.optional(dataset),
+    contours: v.optional(v.boolean()),
+    names: v.optional(v.boolean()),
+    lines: v.optional(v.boolean()),
+    playing: v.optional(v.boolean()),
+    loop: v.optional(v.boolean()),
+    speed: v.optional(v.picklist(playbackRates)),
+    longitude: v.optional(v.pipe(number, v.minValue(-180), v.maxValue(180))),
+    latitude: v.optional(v.pipe(number, v.minValue(-90), v.maxValue(90))),
+  }),
   v.strictObject({ ...base, type: v.literal('focus_region'), region_id: v.picklist([...regions.keys()]) }),
   v.strictObject({
     ...base,
@@ -58,6 +75,7 @@ const schema = v.variant('type', [
   v.strictObject({
     ...base,
     type: v.literal('series_card'),
+    presentation: v.picklist(['series', 'statistics']),
     saved_at: v.pipe(v.string(), v.isoTimestamp()),
     start: v.pipe(number, v.integer(), v.minValue(0), v.maxValue(14)),
     span: v.pipe(number, v.integer(), v.minValue(1), v.maxValue(15)),
@@ -81,16 +99,29 @@ const schema = v.variant('type', [
   }),
 ])
 export type Attachment = v.InferOutput<typeof schema>
-export type Target = Exclude<Attachment, { type: 'series_card' }>
-export type Card = Exclude<Attachment, Target>
+export type ViewAction = Extract<Attachment, { type: 'set_map_view' }>
+export type Card = Extract<Attachment, { type: 'series_card' }>
+type QueryTarget = Exclude<Attachment, Card | ViewAction>
+export type Target = QueryTarget | { type: 'pin_point'; center: [number, number]; region_id?: string }
 export type MapContext = {
   version: 1
   request_id: string
   revision: number
-  dataset_id: string
-  day: string
-  base_date: string
-  depth_m: number
+  view: 'globe' | 'flat'
+  datasets: string[]
+  contours: boolean
+  names: boolean
+  lines: boolean
+  playing: boolean
+  loop: boolean
+  speed: number
+  can_play: boolean
+  providers: import('./types').Provider[]
+  selected_provider?: import('./types').Provider
+  dataset_id?: string
+  day?: string
+  base_date?: string
+  depth_m?: number
   forecast_id?: string
   point?: number[]
   bounds?: number[]
@@ -117,7 +148,7 @@ function validCard({ series: s }: Card) {
 }
 export function attachments(raw: unknown, steps: ToolStep[]) {
   const result: Attachment[] = []
-  if (!Array.isArray(raw) || raw.length > 3) return result
+  if (!Array.isArray(raw) || raw.length > 15) return result
   for (const value of raw) {
     const parsed = v.safeParse(schema, value)
     if (!parsed.success) continue
@@ -125,7 +156,29 @@ export function attachments(raw: unknown, steps: ToolStep[]) {
     if (a.id !== a.call_id + '-' + a.type || result.some((item) => item.id === a.id)) continue
     const step = steps.find((x) => x.call_id === a.call_id && x.ok === true)
     if (!step?.arguments) continue
-    if (a.type === 'focus_region') {
+    if (a.type === 'set_map_view') {
+      const fields = [
+        'view',
+        'provider',
+        'dataset_id',
+        'names',
+        'lines',
+        'playing',
+        'loop',
+        'speed',
+        'contours',
+        'longitude',
+        'latitude',
+      ] as const
+      if (
+        step.name === a.type &&
+        fields.some((k) => a[k] !== undefined) &&
+        fields.every((k) => a[k] === step.arguments[k]) &&
+        (a.longitude === undefined) === (a.latitude === undefined) &&
+        !(a.longitude !== undefined && a.view === 'globe')
+      )
+        result.push(a)
+    } else if (a.type === 'focus_region') {
       if (
         step.name === 'region_info' &&
         typeof step.arguments.region_id === 'string' &&
@@ -137,14 +190,12 @@ export function attachments(raw: unknown, steps: ToolStep[]) {
       step.name === 'point_timeseries' &&
       a.type === 'series_card' &&
       validCard(a) &&
+      a.presentation === step.arguments.card &&
       a.start + a.span <= 15 &&
       a.start - 7 === (step.arguments.start_offset ?? -7) &&
       a.start + a.span - 8 === (step.arguments.end_offset ?? 7) &&
       step.arguments.dataset_id === a.series.dataset_id &&
-      typeof step.arguments.longitude === 'number' &&
-      typeof step.arguments.latitude === 'number' &&
-      Math.abs(step.arguments.latitude - a.series.cell.center[1]) <= 1 / 24 + 1e-6 &&
-      Math.abs(((step.arguments.longitude - a.series.cell.center[0] + 540) % 360) - 180) <= 1 / 24 + 1e-6 &&
+      matchesCell(step.arguments, a.series.cell.center) &&
       (step.arguments.base_date === undefined || step.arguments.base_date === a.series.baseline.date) &&
       (step.arguments.depth_m === undefined || step.arguments.depth_m === a.series.depth_m) &&
       result.filter((i) => i.type === 'series_card').length < 2
@@ -152,7 +203,20 @@ export function attachments(raw: unknown, steps: ToolStep[]) {
       result.push(a)
     else if (a.type === 'inspect_point') {
       const card = result.find((i): i is Card => i.type === 'series_card' && i.call_id === a.call_id)
+      // Without a card the live grid version is still verified by resolvePoint before moving.
       if (
+        !card &&
+        step.name === 'point_timeseries' &&
+        (step.arguments.card ?? 'none') === 'none' &&
+        step.arguments.show_on_map === true &&
+        matchesCell(step.arguments, a.center) &&
+        step.arguments.dataset_id === a.dataset_id &&
+        (step.arguments.forecast_id ?? null) === a.forecast_id &&
+        (step.arguments.base_date === undefined || step.arguments.base_date === a.day) &&
+        (step.arguments.depth_m === undefined || step.arguments.depth_m === a.depth_m)
+      )
+        result.push(a)
+      else if (
         card &&
         a.dataset_id === card.series.dataset_id &&
         a.day === card.series.baseline.date &&
@@ -171,15 +235,36 @@ export function attachments(raw: unknown, steps: ToolStep[]) {
   }
   return result
 }
+function matchesCell(args: NonNullable<ToolStep['arguments']>, center: number[]) {
+  const tolerance = 1 / 24 + 1e-6
+  return (
+    typeof args.longitude === 'number' &&
+    typeof args.latitude === 'number' &&
+    Math.abs(args.latitude - center[1]) <= tolerance &&
+    Math.abs(((args.longitude - center[0] + 540) % 360) - 180) <= tolerance
+  )
+}
 export function automatic(items: Attachment[], steps: ToolStep[]) {
   const requests = steps.filter((s) => s.ok === true && s.arguments?.show_on_map === true)
   const targets = items.filter(
-    (item): item is Target => item.type !== 'series_card' && requests.some((s) => s.call_id === item.call_id),
+    (item): item is QueryTarget =>
+      item.type !== 'series_card' &&
+      item.type !== 'set_map_view' &&
+      requests.some((s) => s.call_id === item.call_id),
   )
   if (targets.length !== 1) return
   const target = targets[0]
   if (requests.length === 1) return target
-  if (target.type !== 'focus_region') return
+  if (target.type === 'inspect_point') {
+    // Multiple variables or dates can describe the same grid point.
+    if (
+      requests.every(
+        ({ name, arguments: args }) => name === 'point_timeseries' && matchesCell(args, target.center),
+      )
+    )
+      return target
+    return
+  }
   // A follow-up read of the region's own label position is the same destination.
   const samples = seas.filter((row) => row[4] === target.region_id)
   if (
@@ -199,4 +284,30 @@ export function automatic(items: Attachment[], steps: ToolStep[]) {
     )
   )
     return target
+}
+
+// Each fragment has already been checked against its successful tool call.
+// Apply only the final value of each switch, including explicit false values.
+export function mapActions(items: Attachment[], steps: ToolStep[]) {
+  let action: ViewAction | undefined
+  for (const item of items) {
+    if (item.type !== 'set_map_view') continue
+    action = Object.assign(action ?? {}, item)
+    if (item.view === 'globe') {
+      delete action.longitude
+      delete action.latitude
+    } else if (item.longitude !== undefined) action.view = 'flat'
+  }
+  const auto = automatic(items, steps)
+  const region = items.find((a) => a.type === 'focus_region')
+  const point = items.find((a) => a.type === 'inspect_point')
+  const pin: Target | undefined =
+    action?.longitude !== undefined && action.latitude !== undefined
+      ? { type: 'pin_point', center: [action.longitude, action.latitude], region_id: region?.region_id }
+      : undefined
+  return {
+    action,
+    target: pin ?? auto ?? region ?? point,
+    apply: !!(pin ?? auto) && action?.view !== 'globe',
+  }
 }
