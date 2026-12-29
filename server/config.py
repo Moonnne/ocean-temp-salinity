@@ -56,6 +56,8 @@ class DatabaseSettings(ConfigSection):
 class AssistantSettings(ConfigSection):
     api_key: SecretStr
     base_url: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^https?://[^\s]+$")]
+    responses_path: Annotated[str, StringConstraints(strip_whitespace=True)]
+    trust_env: bool = Field(strict=True)
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     timeout_seconds: int = Field(strict=True, ge=5, le=300)
     max_retries: int = Field(strict=True, ge=0, le=5)

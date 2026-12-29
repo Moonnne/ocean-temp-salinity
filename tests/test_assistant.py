@@ -29,6 +29,33 @@ def upstream(*responses):
         yield send
 
 
+def function_call(key, name="list_datasets", arguments="{}"):
+    return dict(type="function_call", id="fc_" + key, call_id=key, name=name, arguments=arguments)
+
+
+def completed(*items, usage=None):
+    output = [dict(type="message", role="assistant", content=[dict(type="output_text", text=item)])
+              if isinstance(item, str) else item for item in items]
+    return dict(status="completed", output=output, error=None, usage=usage)
+
+
+def terminal(*items):
+    return dict(type="response.completed", response=completed(*items))
+
+
+def stream_events(*events):
+    for event in events:
+        yield dict(type="response.output_text.delta", delta=event) if isinstance(event, str) else event
+
+
+def wire(event):
+    return ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode()
+
+
+def frame(*items):
+    return httpx.Response(200, content=wire(terminal(*items)))
+
+
 class ToolTests(unittest.TestCase):
     def test_place_lookup_uses_the_map_index_and_validates_intent(self):
         lookup = {"region_id": "Caribbean Sea", "show_on_map": False}
@@ -64,7 +91,7 @@ class ToolTests(unittest.TestCase):
 
 class IsolationTests(unittest.TestCase):
     def test_registry_is_a_read_only_allowlist(self):
-        self.assertEqual(set(tools.REGISTRY), {"region_info", "list_datasets", "dataset_metadata",
+        self.assertEqual(set(tools.REGISTRY), {"set_map_view", "region_info", "list_datasets", "dataset_metadata",
                                                "list_forecast_series", "point_timeseries"})
         for name in ("upload", "sync", "preprocess", "publish", "run_once", "expire_forecasts",
                      "database", "config", "__import__", "eval"):
@@ -88,7 +115,7 @@ class IsolationTests(unittest.TestCase):
 
 
 class MemoryTests(unittest.TestCase):
-    answer = {"choices": [{"message": {"role": "assistant", "content": "第一轮回答"}}]}
+    answer = completed("第一轮回答")
 
     def test_second_turn_reuses_stored_history(self):
         session = uuid4().hex
@@ -96,14 +123,14 @@ class MemoryTests(unittest.TestCase):
             service.chat(assistant_settings(), "第一问", session_id=session)
             service.chat(assistant_settings(), "第二问", session_id=session)
         first, second = complete.call_args_list[0].args[2], complete.call_args_list[1].args[2]
-        self.assertEqual([item["role"] for item in first], ["system", "user"])
-        self.assertEqual([item["content"] for item in second][1:], ["第一问", "第一轮回答", "第二问"])
+        self.assertEqual([item["role"] for item in first], ["user"])
+        self.assertEqual([item["content"] for item in second], ["第一问", "第一轮回答", "第二问"])
 
     def test_unknown_session_falls_back_to_supplied_history(self):
         with patch.object(service.upstream, "complete", return_value=self.answer) as complete:
             service.chat(assistant_settings(), "你好",
                          history=[{"role": "user", "content": "旧"}], session_id=uuid4().hex)
-        self.assertEqual([item["content"] for item in complete.call_args.args[2]][1:], ["旧", "你好"])
+        self.assertEqual([item["content"] for item in complete.call_args.args[2]], ["旧", "你好"])
 
     def test_byte_limit_evicts_lru_and_trim_expires_without_new_requests(self):
         store = memory.SessionStore(max_bytes=1800)
@@ -120,21 +147,21 @@ class MemoryTests(unittest.TestCase):
         sid = uuid4().hex
         messages = [{"role": "user", "content": "history"}]
         with patch.object(service.upstream, "stream_chunks",
-                          return_value=[{"choices": [{"delta": {"content": "ok"}}]}]) as chunks:
+                          side_effect=lambda *a, **kw: stream_events(terminal("ok"))) as chunks:
             self.assertEqual(list(service.stream(assistant_settings(), "海温", session_id=sid, resume=True)),
                              [{"type": "history_required"}])
             chunks.assert_not_called()
             list(service.stream(assistant_settings(), "海温", messages, sid))
             list(service.stream(assistant_settings(), "盐度", session_id=sid, resume=True))
             self.assertEqual(chunks.call_count, 2)
-            self.assertEqual(chunks.call_args.args[2][1], messages[0])
+            self.assertEqual(chunks.call_args.args[2][0], messages[0])
 
     def test_memory_can_be_disabled(self):
         session = uuid4().hex
         with patch.object(service.upstream, "complete", return_value=self.answer) as complete:
             for message in ("第一问", "第二问"):
                 service.chat(assistant_settings(memory_messages=0), message, session_id=session)
-        self.assertEqual([item["role"] for item in complete.call_args.args[2]], ["system", "user"])
+        self.assertEqual([item["role"] for item in complete.call_args.args[2]], ["user"])
 
     def test_session_is_dropped_after_ttl(self):
         session = uuid4().hex
@@ -178,11 +205,22 @@ class ChatTests(unittest.TestCase):
             service.chat(assistant_settings(api_key=""), "你好")
 
     def test_request_uses_configured_endpoint_and_bearer_key(self):
-        response = httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": " 好的 "}}]})
+        response = httpx.Response(200, json=completed(" 好的 "))
         with upstream(response) as send:
             result = service.chat(assistant_settings(), "你好")
+        payload = json.loads(send.call_args.args[0].content)
+        self.assertEqual(payload["instructions"], prompts.load().system_message())
+        self.assertEqual(payload["input"], [{"role": "user", "content": "你好"}])
+        self.assertFalse(payload["store"])
+        self.assertFalse(payload["stream"])
+        self.assertEqual(payload["tool_choice"], "auto")
+        self.assertEqual({spec["name"] for spec in payload["tools"]}, set(tools.REGISTRY))
+        for spec in payload["tools"]:
+            self.assertEqual(spec["type"], "function")
+            self.assertFalse(spec["strict"])
+            self.assertFalse(spec["parameters"]["additionalProperties"])
         request = send.call_args.args[0]
-        self.assertEqual(str(request.url), "https://api.siliconflow.cn/v1/chat/completions")
+        self.assertEqual(str(request.url), "https://api.siliconflow.cn/v1/responses")
         self.assertEqual(request.headers["Authorization"], "Bearer test-key")
         self.assertEqual(request.extensions["timeout"]["read"], assistant_settings().timeout_seconds)
         self.assertEqual(result["reply"], "好的")
@@ -190,12 +228,8 @@ class ChatTests(unittest.TestCase):
 
     def test_tool_round_then_answer(self):
         rounds = [
-            {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "call_1", "type": "function",
-                 "function": {"name": "list_datasets", "arguments": "{}"}}]}}],
-             "usage": {"total_tokens": 10}},
-            {"choices": [{"message": {"role": "assistant", "content": "两个数据集。"}}],
-             "usage": {"total_tokens": 20}},
+            completed(function_call("call_1"), usage={"total_tokens": 10}),
+            completed("两个数据集。", usage={"total_tokens": 20}),
         ]
         with patch.object(service.upstream, "complete", side_effect=rounds) as complete:
             result = service.chat(assistant_settings(), "有哪些数据集？")
@@ -205,19 +239,16 @@ class ChatTests(unittest.TestCase):
         self.assertGreaterEqual(step["duration_ms"], 0)
         self.assertIn("源场", step["summary"])
         self.assertEqual(result["usage"], {"total_tokens": 20})
-        messages = complete.call_args_list[1].args[2]
-        self.assertEqual(messages[0]["role"], "system")
-        self.assertEqual(messages[0]["content"], prompts.load().system_message())
-        self.assertEqual(messages[-1]["role"], "tool")
-        self.assertEqual(messages[-1]["tool_call_id"], "call_1")
-        self.assertEqual(json.loads(messages[-1]["content"])[0]["variable"], "so")
+        items = complete.call_args_list[1].args[2]
+        self.assertEqual(complete.call_args.kwargs["instructions"], prompts.load().system_message())
+        self.assertEqual(items[-1]["type"], "function_call_output")
+        self.assertEqual(items[-1]["call_id"], "call_1")
+        self.assertEqual(json.loads(items[-1]["output"])[0]["variable"], "so")
 
     def test_invalid_arguments_do_not_stop_the_turn(self):
         rounds = [
-            {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "bad", "type": "function",
-                 "function": {"name": "list_datasets", "arguments": "not-json"}}]}}]},
-            {"choices": [{"message": {"role": "assistant", "content": "无法调用。"}}]},
+            completed(function_call("bad", arguments="not-json")),
+            completed("无法调用。"),
         ]
         with patch.object(service.upstream, "complete", side_effect=rounds):
             result = service.chat(assistant_settings(), "问题")
@@ -225,62 +256,109 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(result["reply"], "无法调用。")
 
     def test_round_limit_forces_answer_without_tools(self):
-        looping = {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
-            {"id": "c", "type": "function", "function": {"name": "list_datasets", "arguments": "{}"}}]}}]}
-        final = {"choices": [{"message": {"role": "assistant", "content": "仍无结论"}}]}
-        with patch.object(service.upstream, "complete", side_effect=[looping, looping, final]) as complete:
+        rounds = [completed(function_call("a")), completed(function_call("b")), completed("仍无结论")]
+        with patch.object(service.upstream, "complete", side_effect=rounds) as complete:
             result = service.chat(assistant_settings(max_rounds=2), "问题")
         self.assertEqual((complete.call_count, result["reply"]), (3, "仍无结论"))
         self.assertFalse(complete.call_args.kwargs["use_tools"])
 
     def test_tool_budget_caps_calls_per_turn(self):
-        calls = [{"id": f"c{index}", "type": "function",
-                  "function": {"name": "list_datasets", "arguments": "{}"}}
-                 for index in range(service.MAX_CALLS + 3)]
-        rounds = [{"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": calls}}]},
-                  {"choices": [{"message": {"role": "assistant", "content": "够了。"}}]}]
+        calls = [function_call(f"c{i}") for i in range(service.MAX_CALLS + 3)]
+        rounds = [completed(*calls), completed("够了。")]
         with patch.object(service.upstream, "complete", side_effect=rounds):
             result = service.chat(assistant_settings(), "把全部数据都查一遍")
         self.assertEqual(len(result["tool_calls"]), service.MAX_CALLS + 3)
         self.assertEqual([call["ok"] for call in result["tool_calls"]].count(False), 3)
 
-    def test_tool_markup_in_content_is_retried_once(self):
-        markup = {"choices": [{"message": {"role": "assistant",
-                                           "content": '<｜DSML｜ calls><｜DSML｜ invoke name="get_accuracy">'}}]}
-        clean = {"choices": [{"message": {"role": "assistant", "content": "平台只能按格点给出误差。"}}],
-                 "usage": {"total_tokens": 30}}
-        with patch.object(service.upstream, "complete", side_effect=[markup, clean]) as complete:
-            result = service.chat(assistant_settings(), "哪个来源更准？")
-        self.assertEqual(result["reply"], "平台只能按格点给出误差。")
-        self.assertEqual(result["usage"], {"total_tokens": 30})
-        self.assertEqual(complete.call_args.args[2][-1]["content"], prompts.load().retry)
-        self.assertFalse(complete.call_args.kwargs["use_tools"])
+    def test_stateless_replay_keeps_output_order_and_correlates_parallel_calls(self):
+        opaque = dict(type="reasoning", id="rs_1", summary=[], encrypted_content="opaque")
+        calls = [function_call("a"), function_call("b", "list_forecast_series")]
+        first = completed(opaque, "先查一下", *calls)
+        session = uuid4().hex
+        with upstream(httpx.Response(200, json=first), httpx.Response(200, json=completed("已查询")),
+                      httpx.Response(200, json=completed("后续问题"))) as send, \
+                patch.object(tools, "call", return_value=[]) as run:
+            result = service.chat(assistant_settings(), "预报数据", session_id=session)
+            service.chat(assistant_settings(), "继续", session_id=session)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual([x["call_id"] for x in result["tool_calls"]], ["1", "2"])
+        payload = json.loads(send.call_args_list[1].args[0].content)
+        self.assertNotIn("previous_response_id", payload)
+        self.assertEqual(payload["input"][1:-2], first["output"])
+        self.assertEqual([x["call_id"] for x in payload["input"][-2:]], ["a", "b"])
+        self.assertNotIn("opaque", str(result))
+        self.assertNotIn(b"opaque", send.call_args.args[0].content)
 
-    def test_persistent_tool_markup_falls_back(self):
-        markup = {"choices": [{"message": {"role": "assistant", "content": "DSML invoke"}}]}
-        with patch.object(service.upstream, "complete", side_effect=[markup, markup]):
-            result = service.chat(assistant_settings(), "哪个来源更准？")
-        self.assertEqual(result["reply"], service.FALLBACK)
+    def test_duplicate_id_or_incomplete_batch_never_executes_unvalidated_calls(self):
+        call = function_call("a")
+        for batch in ([call, call], [call, {}], [call, dict(call, status="incomplete")]):
+            with upstream(httpx.Response(200, json=completed(*batch))), patch.object(tools, "call") as run:
+                with self.assertRaises(service.UpstreamError):
+                    service.chat(assistant_settings(), "海温")
+                run.assert_not_called()
+        with upstream(frame(call), frame(call)), patch.object(tools, "call", return_value=[]) as run:
+            self.assertEqual(list(service.stream(assistant_settings(), "海温"))[-1]["type"], "error")
+            run.assert_called_once()
+
+    def test_endpoint_must_stay_on_configured_origin(self):
+        for base, path, expected in (
+            ("https://example.org/proxy/v1/", "", "/proxy/v1/responses"),
+            ("https://example.org/api/v1/responses", "", "/api/v1/responses"),
+            ("https://example.org/custom", "/gateway/models", "/gateway/models"),
+        ):
+            with upstream(httpx.Response(200, json=completed("好"))) as send:
+                service.chat(assistant_settings(base_url=base, responses_path=path), "水温")
+                self.assertEqual(str(send.call_args.args[0].url), "https://example.org" + expected)
+        with patch.object(service.upstream, "_client") as client:
+            for path in ("//other.org", "/../x", "/%2e%2e/x", "/a?b", "/a#b", "https://other.org"):
+                with self.assertRaises(service.NotConfigured):
+                    service.stream(assistant_settings(responses_path=path), "水温")
+            for base in ("https://example.org/wrong/action", "https://user@example.org/v1",
+                         "https://example.org/v1?token=test", "https://example.org:999999/v1"):
+                with self.assertRaises(service.NotConfigured):
+                    service.chat(assistant_settings(base_url=base), "水温")
+            client.assert_not_called()
 
     @patch("server.assistant.service.sleep")
     def test_transport_failure_is_retried_once(self, wait):
-        ok = httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "好"}}]})
+        ok = httpx.Response(200, json=completed("好"))
         with upstream(httpx.ConnectError("boom"), ok) as send:
             result = service.chat(assistant_settings(), "你好")
         self.assertEqual((send.call_count, result["reply"]), (2, "好"))
         wait.assert_called_once_with(2)
 
     def test_rejection_is_not_retried(self):
-        for status, body in ((401, b"private"), (307, b""), (200, b"not json"), (200, b'{"choices": []}')):
+        for status, body in ((401, b"private"), (307, b""), (200, b"not json"), (200, b'{"output": []}')):
             with upstream(httpx.Response(status, content=body, headers={"Location": "https://other.invalid"})) as send:
                 with self.assertRaises(service.UpstreamError) as exc:
                     service.chat(assistant_settings(), "你好")
                 self.assertNotIn("private", str(exc.exception))
                 self.assertEqual(send.call_count, 1)
 
+    def test_proxy_policy_is_explicit_and_connections_are_reused(self):
+        with patch.object(service.upstream, "_clients", {}), patch.object(httpx, "Client") as client:
+            direct = service.upstream._client(False)
+            self.assertFalse(client.call_args.kwargs["trust_env"])
+            self.assertIs(service.upstream._client(False), direct)
+            self.assertEqual(client.call_count, 1)
+            service.upstream._client(True)
+            self.assertTrue(client.call_args.kwargs["trust_env"])
+            self.assertEqual(client.call_count, 2)
+            service.upstream.close()
+
+    def test_partial_json_cannot_be_replayed(self):
+        def interrupted():
+            yield b'{"status":'
+            raise httpx.ReadTimeout("private")
+
+        with upstream(httpx.Response(200, content=interrupted())) as send:
+            with self.assertRaises(service.UpstreamError):
+                service.chat(assistant_settings(), "海温")
+            send.assert_called_once()
+
     def test_no_retry_after_partial_stream(self):
         def broken():
-            yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n'
+            yield wire({"type": "response.output_text.delta", "delta": "first"})
             raise httpx.ReadTimeout("private")
 
         with upstream(httpx.Response(200, content=broken())) as send:
@@ -289,7 +367,8 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(send.call_count, 1)
 
     def test_fragmented_multiline_events_and_limits(self):
-        raw = ': ping\r\n\r\ndata: {"choices":\r\ndata: [{"delta":{"content":"海温"}}]}\r\n\r\ndata: [DONE]\r\n\r\n'.encode()
+        raw = (': ping\r\n\r\ndata: {"type": "response.output_text.delta",\r\ndata: "delta": "海温"}\r\n\r\n'.encode()
+               + wire(terminal("海温")))
         with upstream(httpx.Response(200, content=(bytes([byte]) for byte in raw))):
             events = list(service.stream(assistant_settings(), "海温"))
         self.assertEqual(events[-1]["reply"], "海温")
@@ -301,15 +380,10 @@ class ChatTests(unittest.TestCase):
                     service.chat(assistant_settings(), "海温")
 
 class RetryTests(unittest.TestCase):
-    @staticmethod
-    def frame(delta):
-        data = json.dumps({"choices": [{"delta": delta}]})
-        return httpx.Response(200, content=f"data: {data}\n\ndata: [DONE]\n\n")
 
     @patch("server.assistant.service.sleep")
     def test_shared_budget_survives_tool_round_and_never_replays_it(self, wait):
-        first = self.frame({"tool_calls": [{"id": "q", "index": 0, "function": {
-            "name": "list_datasets", "arguments": "{}"}}]})
+        first = frame(function_call("q"))
         responses = [httpx.Response(429, headers={"Retry-After": "6"}), first,
                      *[httpx.Response(503) for _ in range(5)]]
         with upstream(*responses) as send, patch.object(tools, "call", return_value=[]) as call:
@@ -325,7 +399,7 @@ class RetryTests(unittest.TestCase):
 
     @patch("server.assistant.service.sleep")
     def test_throttle_recovery_and_zero_retry(self, wait):
-        with upstream(httpx.Response(429), self.frame({"content": "好"})) as send:
+        with upstream(httpx.Response(429), frame("好")) as send:
             events = list(service.stream(assistant_settings(), "海温"))
         self.assertEqual([e["type"] for e in events], ["retry", "delta", "done"])
         self.assertEqual(send.call_count, 2)
@@ -377,16 +451,52 @@ class RetryTests(unittest.TestCase):
 
 
 class StreamTests(unittest.TestCase):
-    def test_fragmented_tool_calls_are_merged(self):
+    def test_intermediate_text_is_replaced_and_reasoning_is_private(self):
+        first = wire(dict(type="response.output_text.delta", delta="查询中"))
+        first += wire(dict(type="response.reasoning_summary_text.delta", delta="private"))
+        first += wire(terminal("查询中", function_call("q")))
+        last = wire(dict(type="response.output_text.delta", delta="临时"))
+        last += wire(terminal("已", "完成"))
+        with upstream(httpx.Response(200, content=first), httpx.Response(200, content=last)):
+            events = list(service.stream(assistant_settings(), "海温"))
+        self.assertNotIn("private", str(events))
+        self.assertEqual([e["text"] for e in events if e["type"] == "replace"], ["", "已完成"])
+        self.assertEqual([e["reply"] for e in events if e["type"] == "done"], ["已完成"])
+
+    def test_refusal_never_commits_history_or_executes_a_tool(self):
+        item = dict(type="message", role="assistant", content=[dict(type="refusal", refusal="无法回答")])
+        session = uuid4().hex
+        with upstream(frame(item), frame(item, function_call("q"))), patch.object(tools, "call") as call:
+            end = list(service.stream(assistant_settings(), "海温", session_id=session))[-1]
+            self.assertEqual(end["reply"], "无法回答")
+            self.assertEqual(memory.sessions.history(session, 20, 1800), [])
+            self.assertEqual(list(service.stream(assistant_settings(), "海温"))[-1]["type"], "error")
+            call.assert_not_called()
+
+    def test_cancelled_and_incomplete_streams_cannot_invoke_tools(self):
+        first = wire(dict(type="response.output_text.delta", delta="查询"))
+        first += wire(dict(type="response.output_item.done", item=function_call("q")))
+        session = uuid4().hex
+        stream = httpx.Response(200, content=first + wire(terminal(function_call("q"))))
+        with upstream(stream, httpx.Response(200, content=first)), patch.object(tools, "call") as call:
+            events = service.stream(assistant_settings(), "水温", session_id=session)
+            self.assertEqual(next(events)["type"], "delta")
+            events.close()
+            self.assertTrue(stream.is_closed)
+            self.assertEqual(list(service.stream(assistant_settings(), "水温"))[-1]["type"], "error")
+            call.assert_not_called()
+            self.assertEqual(memory.sessions.history(session, 20, 1800), [])
+
+
+    def test_fragmented_tool_calls_only_execute_on_completion(self):
+        item = function_call("call_1", "point_timeseries", '{"dataset_id": "global-temperature"}')
         rounds = [
-            iter([{"choices": [{"delta": {"tool_calls": [{
-                "index": 0, "id": "call_1",
-                "function": {"name": "point_times", "arguments": '{"dataset_id": '}}]}}]},
-                  {"choices": [{"delta": {"tool_calls": [{
-                      "index": 0, "function": {"name": "eries",
-                                               "arguments": '"global-temperature"}'}}]}}]}]),
-            iter([{"choices": [{"delta": {"content": "答"}}]},
-                  {"choices": [{"delta": {"content": "案"}}]}]),
+            stream_events(dict(type="response.output_item.added", item=dict(item, arguments="")),
+                          dict(type="response.function_call_arguments.delta", delta='{"dataset_id": '),
+                          dict(type="response.function_call_arguments.delta", delta='"global-temperature"}'),
+                          dict(type="response.function_call_arguments.done", arguments=item["arguments"]),
+                          dict(type="response.output_item.done", item=item), terminal(item)),
+            stream_events("答", "案", terminal("答案")),
         ]
         with patch.object(service.upstream, "stream_chunks", side_effect=rounds), \
                 patch.object(tools, "call", return_value={"value": 1}) as call:
@@ -436,7 +546,7 @@ class PromptTests(unittest.TestCase):
         labels["tools"]["point_timeseries"]["parameters"]["latitude"] = "纬度测试"
         with patch.object(prompts, "PROMPT_FILE") as file:
             file.read_text.return_value = yaml.safe_dump(labels)
-            specs = {item["function"]["name"]: item["function"] for item in prompts.load().tools}
+            specs = {item["name"]: item for item in prompts.load().tools}
         self.assertEqual(set(specs), set(tools.REGISTRY))
         lat = specs["point_timeseries"]["parameters"]["properties"]["latitude"]
         self.assertEqual(lat, {"type": "number", "description": "纬度测试"})
@@ -460,10 +570,10 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(set(spec[code]["content"]), {"application/json"})
 
     def test_truncated_and_invalid_streams_do_not_commit_memory(self):
-        partial = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
-        for body in (partial, partial + b'data: not-json\n\n', b'data: {"error":{"message":"private"}}\n\n',
-                     b'data: {"choices":[{"delta":{"tool_calls":[false]}}]}\n\ndata: [DONE]\n\n',
-                     b'data: [DONE]\n\n'):
+        partial = wire({"type": "response.output_text.delta", "delta": "partial"})
+        for body in (partial, partial + b'data: not-json\n\n', wire({"type": "error", "message": "private"}),
+                     wire(terminal(False)), wire({"type": "response.output_text.done"}),
+                     wire({"type": "response.failed"}), wire({"type": "response.incomplete"})):
             session = uuid4().hex
             with self.subTest(body=body), upstream(httpx.Response(200, content=body)) as send:
                 events = list(service.stream(assistant_settings(), "海温", session_id=session))
@@ -473,7 +583,7 @@ class RegressionTests(unittest.TestCase):
                 self.assertEqual(memory.sessions.history(session, 20, 1800), [])
 
     def test_stream_round_trip_and_no_redirect_of_secret(self):
-        body = b'data: {"choices":[{"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n'
+        body = wire(terminal("answer"))
         with upstream(httpx.Response(200, content=body)) as send:
             events = list(service.stream(assistant_settings(), "海温"))
         self.assertEqual(events[-1]["reply"], "answer")
@@ -489,8 +599,9 @@ class RegressionTests(unittest.TestCase):
         self.assertNotIn("cookie", send.call_args.args[0].headers)
 
     def test_invalid_sync_replies_are_controlled_errors(self):
-        for message in (None, {"content": [1]}, {"tool_calls": [{"function": {}}]}):
-            with patch.object(service.upstream, "complete", return_value={"choices": [{"message": message}]}):
+        for body in (completed(None), completed({"type": "message", "role": "assistant", "content": [1]}),
+                     completed({"type": "function_call"}), completed(), dict(completed("半截"), status="incomplete")):
+            with patch.object(service.upstream, "complete", return_value=body):
                 with self.assertRaises(service.UpstreamError):
                     service.chat(assistant_settings(), "水温")
 
@@ -500,9 +611,9 @@ class RegressionTests(unittest.TestCase):
         with patch.object(service.upstream, "complete", return_value=MemoryTests.answer) as complete:
             service.chat(assistant_settings(), "first", history, session)
             service.chat(assistant_settings(), "second", session_id=session)
-            self.assertEqual(complete.call_args.args[2][1], history[0])
+            self.assertEqual(complete.call_args.args[2][0], history[0])
             service.chat(assistant_settings(memory_messages=0), "third", history, session)
-            self.assertEqual(len(complete.call_args.args[2]), 2)
+            self.assertEqual(len(complete.call_args.args[2]), 1)
 
     def test_time_normalization_and_safe_exceptions(self):
         args = dict(dataset_id="global-temperature", time="2026-12-20T08:00+08:00")
@@ -665,11 +776,10 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_retries_answer_without_repeating_surface_query(self):
         self.app.state.settings = self.app.state.settings.model_copy(update={"assistant": assistant_settings()})
         arguments = dict(dataset_id="global-temperature", longitude=115, latitude=15)
-        tool = {"name": "point_timeseries", "arguments": json.dumps(arguments)}
-        first = RetryTests.frame({"tool_calls": [{"index": 0, "id": "q", "function": tool}]})
+        first = frame(function_call("q", "point_timeseries", json.dumps(arguments)))
         grid = Mock(selected_time="2026-12-28T00:00:00Z", depths=(0.494, 186))
         with (
-            upstream(first, httpx.Response(429), RetryTests.frame({"content": "已查询"})) as send,
+            upstream(first, httpx.Response(429), frame("已查询")) as send,
             patch.object(tools.service, "current_grid", return_value=grid),
             patch.object(tools, "point_series", return_value={"depth_m": 0.494}) as query,
             patch.object(self.controller, "sleep") as wait,
@@ -685,14 +795,56 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         wait.assert_awaited_once_with(2)
         blocking_wait.assert_not_called()
 
+    async def test_view_action_requires_current_map_and_available_button(self):
+        self.app.state.settings = self.app.state.settings.model_copy(update={"assistant": assistant_settings()})
+        context = dict(version=1, request_id="b"*32, revision=2, view="globe",
+                       providers=["copernicus", "model", "algorithm"])
+        cases = [
+            (context, {"view": "flat"}, True),
+            (context | {"datasets": ["global-salinity"]}, {"dataset_id": "global-salinity"}, True),
+            (context, {"dataset_id": "global-temperature"}, False),
+            (context, {"lines": False, "contours": False, "names": True}, True),
+            (context | {"can_play": True, "playing": False, "speed": 1, "loop": False},
+             {"playing": True, "loop": True, "speed": 0.25}, True),
+            (context | {"can_play": False}, {"playing": True}, False),
+            (context, {"playing": False, "loop": False, "speed": 5}, True),
+            (context, {"loop": "false"}, False),
+            (context, {"speed": True}, False),
+            (context, {"speed": 3}, False),
+            (context, {"speed": "1"}, False),
+            (context, {"longitude": -145, "latitude": 0}, True),
+            (context, {"longitude": 13, "latitude": 20, "view": "globe"}, False),
+            (context, {"longitude": 13}, False),
+            (context, {"longitude": 181, "latitude": 0}, False),
+            (context, {"names": "false"}, False),
+            (context, {"view": "globe", "provider": "model"}, True),
+            (context, {"provider": "algorithm"}, True),
+            (context, {"provider": "copernicus"}, True),
+            (context | {"providers": []}, {"provider": "algorithm"}, False),
+            (context, {"view": "script"}, False),
+            (context, {"provider": "model", "day": "2026-12-01"}, False),
+            (context, {}, False),
+            (None, {"view": "globe"}, False),
+        ]
+        for state, args, valid in cases:
+            with self.subTest(state=state, args=args):
+                call = frame(function_call("v", "set_map_view", json.dumps(args)))
+                with upstream(call, frame("收到")):
+                    status, _, text = await self.call_stream(dict(map_context=state, message="调整地图显示"))
+                frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+                self.assertEqual(status, 200)
+                self.assertIs(next(f for f in frames if f["type"] == "tool_end")["ok"], valid)
+                actions = frames[-1].get("attachments", [])
+                expected = dict(type="set_map_view", version=1, call_id="1", id="1-set_map_view", **args)
+                self.assertEqual(actions, [expected] if valid else [])
+
     async def test_map_protocol_binds_region_and_snapshot_to_request(self):
         self.app.state.settings = self.app.state.settings.model_copy(update={"assistant": assistant_settings()})
         context = dict(version=1, request_id="f"*32, revision=3, dataset_id="global-temperature",
                        day="2026-12-28", base_date="2026-12-28", depth_m=0.494)
         args = dict(dataset_id="global-temperature", longitude=115, latitude=15,
-                    base_date="2026-12-28", depth_m=0.494, start_offset=-6, end_offset=0)
-        fn = dict(name="point_timeseries", arguments=json.dumps(args))
-        first = RetryTests.frame({"tool_calls": [{"index": 0, "id": "q", "function": fn}]})
+                    base_date="2026-12-28", depth_m=0.494, card="series", start_offset=-6, end_offset=0)
+        first = frame(function_call("q", "point_timeseries", json.dumps(args)))
 
         def sample(*args, versions):
             from datetime import timedelta
@@ -706,9 +858,9 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
                         forecast_history=dict(dates=days[:8], series=[]),
                         forecast=dict(dates=days[8:], series=[]))
 
-        lookup = dict(name="region_info", arguments=json.dumps(dict(region_id="南海", show_on_map=True)))
-        area = RetryTests.frame({"tool_calls": [{"index": 0, "id": "r", "function": lookup}]})
-        with upstream(area, first, RetryTests.frame({"content": "已查询"})), patch.object(tools, "point_series", sample):
+        lookup = dict(region_id="南海")
+        area = frame(function_call("r", "region_info", json.dumps(lookup)))
+        with upstream(area, first, frame("已查询")), patch.object(tools, "point_series", sample):
             status, _, text = await self.call_stream(dict(map_context=context, message="在地图定位南海近一周水温"))
         frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
         self.assertEqual(status, 200)
@@ -720,16 +872,26 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tool_calls", frames[-1])
         self.assertEqual(card["series"]["baseline"]["value"], 0)
         self.assertEqual(card["span"], 7)
-        with upstream(first, RetryTests.frame({"content": "查询结果"})), patch.object(tools, "point_series", sample):
+        with upstream(first, frame("查询结果")), patch.object(tools, "point_series", sample):
             _, _, text = await self.call_stream(dict(map_context=context, message="查一下这个点"))
         frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
         card, point = frames[-1]["attachments"]
+        self.assertTrue(frames[1]["arguments"]["show_on_map"])
         self.assertEqual(point["data_version"], "daily2-v")
         self.assertEqual(point["call_id"], card["call_id"])
-        with upstream(RetryTests.frame({"content": "请确认海域"})):
+        for auto in (True, False):
+            no_card = frame(function_call("p", "point_timeseries", json.dumps(
+                args | {"show_on_map": auto, "card": "none"})))
+            with upstream(no_card, frame("已读取")), patch.object(tools, "point_series", sample):
+                _, _, text = await self.call_stream(dict(map_context=context, message="读取格点"))
+            frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+            self.assertEqual([item["type"] for item in frames[-1]["attachments"]],
+                             ["inspect_point"] if auto else [])
+        with upstream(frame("请确认海域")):
             _, _, text = await self.call_stream(dict(map_context=context, message="定位东海或南海"))
         self.assertIn('"attachments":[]', text.replace(" ", ""))
-        for bad in ({"point": [999, 1]}, {"script": "test"}, {"version": 2}, {"depth_m": -1}):
+        for bad in ({"point": [999, 1]}, {"script": "test"}, {"version": 2}, {"depth_m": -1},
+                    {"depth_m": None}, {"view": "globe", "point": [50, 10]}, {"selected_provider": "model"}):
             status, _, _ = await self.call_stream(dict(map_context=context | bad, message="定位南海"))
             self.assertEqual(status, 422)
 
@@ -739,8 +901,7 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
                        day="2026-12-28", base_date="2026-12-28", depth_m=0.494)
 
         def request(name, key, **args):
-            fn = dict(name=name, arguments=json.dumps(args))
-            return RetryTests.frame({"tool_calls": [{"index": 0, "id": key, "function": fn}]})
+            return frame(function_call(key, name, json.dumps(args)))
 
         def sample(dataset, base, x, y, depth, forecast, *, versions):
             from datetime import timedelta
@@ -759,10 +920,10 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
             request("region_info", "a", region_id="加勒比海", show_on_map=False),
             request("dataset_metadata", "b", dataset_id=args["dataset_id"]),
             request("point_timeseries", "c", **args, longitude=-74, latitude=15,
-                    show_on_map=False, start_offset=-2, end_offset=0),
+                    show_on_map=False, card="statistics", start_offset=-2, end_offset=0),
             request("point_timeseries", "d", **args, longitude=-73, latitude=15,
-                    show_on_map=True, start_offset=1, end_offset=5),
-            RetryTests.frame({"content": "这两个位置的表层盐度接近。"}),
+                    show_on_map=True, card="series", start_offset=1, end_offset=5),
+            frame("这两个位置的表层盐度接近。"),
         ]
         with upstream(*calls) as model, patch.object(tools, "point_series", sample), \
                 patch.object(tools.forecast_catalog, "select_grid") as grid:
@@ -770,11 +931,12 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
             _, _, text = await self.call_stream(dict(map_context=context, message="比较加勒比海两处的盐度，选中第二处"))
         frames = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
         first, second, target = frames[-1]["attachments"]
+        self.assertEqual((first["presentation"], second["presentation"]), ("statistics", "series"))
         self.assertEqual((first["span"], second["span"], target["center"]), (3, 5, [-73, 15]))
         self.assertEqual(target["call_id"], second["call_id"])
         self.assertEqual(model.call_count, 5)
         final = json.loads(model.call_args.args[0].content)
-        self.assertEqual(sum(m["role"] == "tool" for m in final["messages"]), 4)
+        self.assertEqual(sum(m.get("type") == "function_call_output" for m in final["input"]), 4)
         self.assertNotIn("tools", final)
 
     async def test_stream_endpoint_emits_sse_frames(self):

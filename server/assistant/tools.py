@@ -6,11 +6,11 @@
 import json
 import re
 from datetime import UTC, date, datetime
-from typing import Annotated, NotRequired, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import AfterValidator, Field, FiniteFloat, TypeAdapter, ValidationError
 
-from server.assistant.attachments import ALIASES, REGIONS
+from server.assistant.attachments import ALIASES, REGIONS, Lat, Lon, PlaybackRate
 from server.datasets import forecast_catalog, service
 from server.datasets.field_types import FIELD_TYPES
 from server.datasets.forecast_storage import PROVIDERS
@@ -58,9 +58,34 @@ class ForecastArguments(TypedDict, total=False):
     method: Identifier
 
 
+class ViewArguments(TypedDict, total=False):
+    view: Literal["globe", "flat"]
+    provider: Provider
+    dataset_id: DatasetId
+    contours: bool
+    names: bool
+    lines: bool
+    playing: bool
+    loop: bool
+    speed: PlaybackRate
+    longitude: Lon
+    latitude: Lat
+
+
+def set_map_view(arguments):
+    """Return a declarative display request. The browser owns the actual map."""
+    if not arguments:
+        raise InvalidArgument("请指定地图操作。")
+    if ("longitude" in arguments) != ("latitude" in arguments):
+        raise InvalidArgument("图钉需要完整的经纬度。")
+    if "longitude" in arguments and arguments.get("view") == "globe":
+        raise InvalidArgument("请在二维地图放置图钉。")
+    return arguments
+
+
 class RegionArguments(TypedDict):
     region_id: Annotated[str, Field(min_length=1, max_length=80)]
-    show_on_map: bool
+    show_on_map: NotRequired[bool]
 
 
 def region_info(arguments):
@@ -71,6 +96,7 @@ def region_info(arguments):
 
 
 class PointArguments(TypedDict):
+    card: NotRequired[Literal["none", "series", "statistics"]]
     show_on_map: NotRequired[bool]
     start_offset: NotRequired[Annotated[int, Field(ge=-7, le=7)]]
     end_offset: NotRequired[Annotated[int, Field(ge=-7, le=7)]]
@@ -197,6 +223,7 @@ class Tool:
 
 
 REGISTRY = {
+    "set_map_view": Tool(ViewArguments, set_map_view),
     "region_info": Tool(RegionArguments, region_info),
     "list_datasets": Tool(NoArguments, list_datasets),
     "dataset_metadata": Tool(MetadataArguments, dataset_metadata),
