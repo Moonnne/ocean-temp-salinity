@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import AppIcon from './common/AppIcon.vue'
 import PointReading from './analysis/PointReading.vue'
-import ForecastErrors from './analysis/ForecastErrors.vue'
 import { ref, watch, defineAsyncComponent } from 'vue'
 import { usePoint } from '../analysis/points'
 import { unpin } from '../app'
@@ -11,7 +10,7 @@ const point = usePoint()
 const panel = ref<HTMLElement>(),
   chart = ref<InstanceType<typeof SeriesChart>>()
 watch(
-  () => [point.tab, !!point.label],
+  () => [point.tab, point.label, point.series?.cell.center],
   () => {
     if (panel.value) panel.value.scrollTop = 0
   },
@@ -69,7 +68,6 @@ watch(
       <div id="pointBody" v-if="point.series && point.aligned">
         <PointReading />
         <SeriesChart ref="chart" :aligned="point.aligned" :base="point.series.history.dates.length" />
-        <ForecastErrors :series="point.series" :day="point.day" />
       </div>
     </div>
   </aside>

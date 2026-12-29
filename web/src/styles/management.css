@@ -12,7 +12,7 @@
   gap: 12px;
 }
 #manage {
-  gap: 7px;
+  position: relative;
   padding: 7px 12px;
   color: var(--text-1);
   font-size: var(--sm);
@@ -21,7 +21,12 @@
   background: color-mix(in srgb, var(--accent) 11%, transparent);
   color: var(--accent);
 }
-#manage.update:after {
+#manage.update::after {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--chrome);
   content: '';
   width: 6px;
   height: 6px;
@@ -293,16 +298,6 @@
     --card: 5px 10px;
     width: 400px;
     padding-block: 12px;
-  }
-  #pointBody {
-    display: flex;
-    flex-direction: column;
-  }
-  #comparison {
-    order: 1;
-  }
-  #daily {
-    order: 2;
   }
   #pointValue {
     font-size: 36px;

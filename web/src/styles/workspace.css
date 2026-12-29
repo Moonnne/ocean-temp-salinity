@@ -193,7 +193,7 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   }
 }
 @container mapspace (max-height:739px) {
-  body:has(#options:not([hidden])) :is(.zoom, #scaleBar) {
+  :root:not(.presentation) body:has(#options:not([hidden])) :is(.zoom, #scaleBar) {
     display: none;
   }
 }
@@ -335,6 +335,19 @@ body:has(#point:not([hidden]), #management:not([hidden])) #attribution {
   #management,
   #point {
     max-height: calc(100dvh - var(--bar) - var(--dock) - 24px);
+  }
+}
+/* Leave an unobstructed strip above the point sheet on portrait screens. */
+@container mapspace (max-width:600px) and (min-height:560px) {
+  #point {
+    --pin-space: 88px;
+    top: calc(var(--bar) + 12px + var(--pin-space));
+    max-height: calc(100dvh - var(--bar) - var(--dock) - 24px - var(--pin-space));
+  }
+}
+@container mapspace (max-width:600px) and (min-height:720px) {
+  #point {
+    --pin-space: 140px;
   }
 }
 @container mapspace (max-width:370px) {

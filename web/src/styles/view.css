@@ -769,7 +769,7 @@ footer.glass {
   }
 }
 @container mapspace (max-width: 999px) {
-  body:has(#options:not([hidden])) :is(.zoom, #scaleBar) {
+  :root:not(.presentation) body:has(#options:not([hidden])) :is(.zoom, #scaleBar) {
     display: none;
   }
   #layers #options {

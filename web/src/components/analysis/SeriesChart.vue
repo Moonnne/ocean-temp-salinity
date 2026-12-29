@@ -6,6 +6,7 @@ import { useElementSize } from '@vueuse/core'
 import { drawChart, chartLines } from '../../analysis/chart'
 import type { alignSeries } from '../../analysis/series'
 import DailyValues from './DailyValues.vue'
+import ForecastErrors from './ForecastErrors.vue'
 
 const point = usePoint()
 const props = defineProps<{ aligned: ReturnType<typeof alignSeries>; base: number }>()
@@ -74,6 +75,7 @@ defineExpose({ dismiss: () => chart.value?.dismiss() })
       {{ line.name }}
     </button>
   </div>
+  <ForecastErrors v-if="point.series" :series="point.series" :day="point.day" />
   <DailyValues :unit="unit" :dates="aligned.dates" :base="base" :lines="lines" />
   <Teleport to="body"
     ><div ref="tip" id="tooltip" role="tooltip" :hidden="selected < 0">
