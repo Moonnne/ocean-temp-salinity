@@ -82,8 +82,9 @@ ocean-temp-salinity/
 │       ├── service.py              # 对话编排、工具预算与记忆读写
 │       ├── attachments.py          # 地图上下文、海域查询与图卡快照
 │       ├── regions.json            # 地图和助手共用的海域标注
-│       ├── prompts.yaml            # 系统指令、纠错提示和只读工具说明
+│       ├── prompts.yaml            # 系统指令、地图上下文和只读工具说明
 │       ├── prompts.py              # 校验提示词并按 UTC 日期组装请求
+│       ├── responses.py            # Responses API 请求、输出校验与事件转换
 │       ├── upstream.py             # 上游 HTTP 请求与 SSE 解析
 │       ├── memory.py               # 有界内存会话历史，服务重启即清空
 │       ├── scope.py                # 越界请求拦截与固定提示
@@ -147,7 +148,7 @@ ocean-temp-salinity/
 
 所有业务接口的 JSON 响应必须包含 `code`（整数业务码）、`message`（业务消息）和 `data`（业务数据，无数据时为 `null`）。Controller 声明返回类型 `ApiResponse[T]` 并用 `success(data)` 构造成功响应；无数据时调用 `success(None)`。Service 直接返回领域数据，响应只在 Controller 组装一次。
 
-成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。对话流式接口 `POST /api/v1/assistant/chat/stream` 以 `text/event-stream` 逐帧推送，是 JSON 信封的例外：帧类型为 `history_required`、`delta`、`tool_start`、`tool_end`、`replace`、`done`、`error`，`done` 下发 `session_id` 与完整回答，越界拦截在流内以 `blocked` 返回；参数校验和未配置密钥仍在建流前返回 JSON 错误。
+成功码为 `0`。HTTP 状态码仍表达请求结果；异常由 `server/api/errors.py` 处理。当前业务错误码为 `1000`（一般 HTTP 请求错误）、`1001`（参数校验失败）、`2000`（服务端错误）、`2001`（服务暂不可用）。新增业务错误时在该模块明确映射并在路由的 `responses` 中声明错误模型。OpenAPI 描述文件遵循 OpenAPI 规范，二进制下载使用相应媒体类型。对话流式接口 `POST /api/v1/assistant/chat/stream` 以 `text/event-stream` 逐帧推送，是 JSON 信封的例外：帧类型为 `history_required`、`retry`、`delta`、`tool_start`、`tool_end`、`replace`、`done`、`error`，`done` 下发 `session_id` 与完整回答，越界拦截在流内以 `blocked` 返回；参数校验和未配置密钥仍在建流前返回 JSON 错误。
 
 - **Controller** 负责接收和校验 HTTP 参数、注入依赖、调用 Service、返回响应及 HTTP 状态码。新增业务路由放在 `server/api/<模块>.py`，并在 `server/api/router.py` 注册。
 - **Service** 放在对应业务目录的 `service.py`，负责业务规则和流程。Service 接收普通 Python 参数或数据对象，供 Controller 和智能体直接调用。HTTP 请求对象和 HTTP 异常留在 Controller 层。
@@ -171,7 +172,7 @@ ocean-temp-salinity/
 ## 智能体交互约定
 
 - 用自然语言直接回答，能查询时先分步查证。按用户指定的地点、日期和深度查询，缺少关键信息才追问。海域标注坐标仅供点查，不能据此报告区域平均值。
-- 用户要求定位时，选定一个目标并平滑切换视角。纯查询、多个目标、过期响应和历史回放不自动移动。只有本轮成功工具记录与最终附件匹配时才能执行。流式工具摘要只发送一次。
+- 单一海域或格点的数据查询也要平滑定位。用户明确拒绝移动、多个目标未选定、过期响应和历史回放不自动移动。`set_map_view` 仅提交显示请求。预报来源复用 Dock 的 `chooseProvider`，不另改时间轴模式。只有本轮成功工具记录与最终附件匹配时才能执行。流式工具摘要只发送一次。
 - 多轮上下文由服务端按 `session_id` 在内存中保存，客户端保存响应里的 `session_id` 即可沿用上文；记忆开启且会话不存在时才使用请求中的 `history`。用户改口（换位置、换深度、换日期）时沿用上文其余条件，不做整轮重新追问。
 
 ## 依赖与配置

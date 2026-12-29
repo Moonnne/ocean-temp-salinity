@@ -35,7 +35,7 @@ npm run dev
 
 启动后端并打开前端终端显示的地址。开发时由 `web/vite.config.ts` 将 `/api/v1` 代理到后端，默认目标为 `http://127.0.0.1:8000`。如端口不同，在 `web/.env.local` 设置 `VITE_API_TARGET`。数据目录为空时可上传 NetCDF。按 F 切换全屏，Esc 退出。全屏不改变播放状态。左侧循环开关默认关闭，倍速菜单支持 0.25×、0.5×、1×、2× 和 5×。
 
-- 在图层工作台切换等值线、地名和经纬网，调整变量、色表、范围和分级。左下角的地球按钮可平滑返回全球视野。
+- 在图层工作台切换等值线、地名和经纬网，调整变量、色表、范围和分级。首次访问显示三维地球。拖动旋转，滚轮向上或双指放大展开二维地图，点击左下角地球返回。在管理面板调整自转。
 - 平滑流场在四邻格有效时先插值再着色。切到原生格点可关闭空间平滑。两种模式均按视野自动选择 1×1 或 3×3，点击图层标题旁的信息按钮查看采样档位。播放时悬停和选点读数可平滑过渡，插值会标注。
 - 点击底部独立的深度按钮，在同一列刻度上点选、拖动或按 ↑ / ↓ 换层。底部日历选择 UTC 基准日，默认今天。时间轴展示前后各七天及当天可用的帧。步进、拖动和播放同步更新地图、卡片读数及图表指示器。时间轴为每个可用日期保留刻度。收起 Dock 后仍可换层，刷新后保留 Dock 折叠状态。点选海面可查看时间序列与预测，或查看该有效时次的原生格垂向剖面。历史预报以虚线和空心点表示，未来预报以实线表示。窗口内按有效日对齐源场和各来源预报。误差按当前日期及前七天的有效配对计算。插值不写入曲线、统计和导出。导出 CSV 使用当前页签的数据，缺测留空。
 - 使用 Natural Earth 分级底图、可选 OSM 近海分块、六套 cmocean 色表和 OpenLayers。首次构建缺少 OSM 分块时自动下载并制图，原料约 891 MiB。设置 `OTS_OSM=local` 可跳过下载。部署时可携带完整 `web/dist/`，缺少 Node.js 或 npm 时直接使用。海域和洋流优先显示中英双语，城市仅保留首都和核心城市。温盐数据由后端提供。
@@ -67,6 +67,6 @@ npm run dev
 
 源场和预报都按 `cmems_mod_glo_phy-<变量>_anfc_0.083deg_P1D-m_YYYY_MM_DD.nc` 命名，温盐变量使用 `zlib + shuffle` 一级无损压缩。算法和模型沿用源场的网格、深度、单位和缺测掩膜，更新数值及预测有效日。[预测日文件格式](API.md)
 
-**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，上游按 OpenAI 兼容协议调用，默认指向 SiliconFlow 的 `deepseek-ai/DeepSeek-V4.1-Flash`，改 `assistant.base_url` 与 `assistant.model` 即可换成其它兼容服务；`POST /api/v1/assistant/chat/stream` 提供逐字推送。模型只能调用 `server/assistant/tools.py` 注册的五个只读工具查询海域、已发布源场和预报，不能上传、同步、触发预测或修改配置。词表拦截明显越界的请求。启用助手后，上游服务会收到问题、相关对话历史、只读工具结果和可用的地图上下文（含选点及按需发送的视野）。助手可显示格点图卡，有明确定位意图时自动移动地图，支持撤销。纯数据查询保持视野。共享部署时请在网关配置鉴权和限流。助手使用 IndexedDB 保存多会话历史和可展开的工具记录。后端按需恢复上下文，进程内问答缓存预算约 8 MiB，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)，分层与实现细节见[智能问答助手](docs/智能问答助手.md)。
+**智能问答。** `POST /api/v1/assistant/chat` 把自然语言问题交给 `assistant.model`，上游使用 OpenAI Responses API。配置 `assistant.base_url`、`assistant.model` 和 `assistant.api_key`，选择支持函数调用和流式输出的服务。可用 `assistant.responses_path` 覆盖同源请求路径。`POST /api/v1/assistant/chat/stream` 提供逐字推送。模型只能调用 `server/assistant/tools.py` 注册的工具查询海域、已发布源场和预报或请求切换地图显示，不能上传、同步、触发预测或修改配置。词表拦截明显越界的请求。启用助手后，上游服务会收到问题、相关对话历史、只读工具结果和可用的地图上下文（含选点及按需发送的视野）。助手查询单个海域或坐标时同步定位，可要求保持视野。切换预报来源等同于点击底部来源按钮。共享部署时请在网关配置鉴权和限流。助手使用 IndexedDB 保存多会话历史和可展开的工具记录。后端按需恢复上下文，进程内问答缓存预算约 8 MiB，`assistant.memory_messages` 控制每会话条数，`assistant.session_ttl_seconds` 控制空闲回收；`api_key` 为空时接口返回 503。请求与响应示例见 [API 文档](API.md)，分层与实现细节见[智能问答助手](docs/智能问答助手.md)。
 
 后端接口在 `server/api/`，数据处理在 `server/datasets/`，对话助手在 `server/assistant/`，前端在 `web/`。在项目虚拟环境中运行 `python -m unittest discover -s tests` 执行测试。参见[协作规范](AGENT.md)。

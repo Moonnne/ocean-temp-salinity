@@ -360,7 +360,7 @@ curl.exe "$api/datasets/global-salinity/metadata"
 | `model` | string | 本次使用的模型名 |
 | `session_id` | string | 本次会话标识，后续请求带上它即可沿用上文 |
 | `tool_calls` | array | 按执行顺序记录 `{call_id, name, arguments, ok, duration_ms, summary}`；`ok` 为 false 表示工具返回了错误，模型会据此改写回答 |
-| `usage` | object \| null | 上游返回的 token 用量，原样透出 |
+| `usage` | object \| null | 最后一次 Responses 请求的 token 用量，缺失为 null，不累计工具轮次 |
 | `blocked` | boolean | 仅在与平台无关的请求被拦截时出现并取 true；此时 `tool_calls` 为空、`usage` 为 null |
 
 与温盐数据无关的请求（写代码、翻译、写作、闲聊、其它领域知识）在调用上游模型前直接拦截，返回 `code` 为 0、`blocked` 为 true 和一段固定提示，不消耗 API 额度，也不写入会话记忆。拦截只覆盖明显越界的请求，其余问题由提示词约束模型说明能力边界。
@@ -409,12 +409,12 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
     "model": "deepseek-ai/DeepSeek-V4.1-Flash",
     "session_id": "9a1c2d3e4f5061728394a5b6c7d8e9f0",
     "tool_calls": [{"call_id": "1", "name": "point_timeseries", "duration_ms": 47.21, "summary": "源场 8 天 · 3 条预报序列", "arguments": {"dataset_id": "global-temperature", "base_date": "2026-12-20", "longitude": 120.0, "latitude": 20.0, "depth_m": 0.494025}, "ok": true}],
-    "usage": {"prompt_tokens": 1774, "completion_tokens": 330, "total_tokens": 2104}
+    "usage": {"input_tokens": 1774, "output_tokens": 330, "total_tokens": 2104}
   }
 }
 ```
 
-助手密钥为空、`server/assistant/prompts.yaml` 无法加载，或同步请求的上游不可达、拒绝请求时返回 HTTP 503 和业务码 `2001`；参数校验失败返回 HTTP 422 和业务码 `1001`。
+助手密钥为空、Responses 路径无效、`server/assistant/prompts.yaml` 无法加载，或同步请求的上游不可达、拒绝请求时返回 HTTP 503 和业务码 `2001`；参数校验失败返回 HTTP 422 和业务码 `1001`。
 
 ### 流式对话
 
@@ -427,7 +427,7 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/chat \
 | `retry` | 正在等待重试。示例为 `{"type":"retry","attempt":1,"max_retries":5,"delay_seconds":2}`。次数从 1 开始，等待时间以秒计 |
 | `tool_start` | 工具开始，包含本轮内唯一的 `call_id`、工具名 `name` 和筛选后的 `arguments` |
 | `tool_end` | 按 `call_id` 更新对应步骤，附带 `ok`、执行耗时 `duration_ms` 和简要结果 `summary` |
-| `replace` | 用 `text` 整体替换已显示的内容，用于空回答或模型输出异常标记时的兜底 |
+| `replace` | 用 `text` 整体替换已显示的内容，用于校正流式文字或清空中间轮文字，允许空字符串 |
 | `done` | 结束帧，含 `reply`、`model` 与 `session_id`，工具记录只从 `tool_end` 收集；越界拦截时 `blocked` 为 true |
 | `error` | 上游故障，`message` 可直接展示。该帧终止对话，不再发送 `done`，已收到的片段不构成完整回答 |
 
@@ -475,6 +475,17 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/sessions/clear \
     "version": 1,
     "request_id": "e626182743144e5bb0c0861b2b3afde9",
     "revision": 4,
+    "view": "flat",
+    "datasets": ["global-temperature", "global-salinity"],
+    "contours": true,
+    "names": true,
+    "lines": true,
+    "playing": false,
+    "loop": false,
+    "speed": 1,
+    "can_play": true,
+    "providers": ["copernicus", "algorithm", "model"],
+    "selected_provider": "copernicus",
     "dataset_id": "global-temperature",
     "day": "2026-12-28",
     "base_date": "2026-12-23",
@@ -487,11 +498,16 @@ curl.exe -s http://127.0.0.1:7891/api/v1/assistant/sessions/clear \
 | 字段 | 约束 |
 | --- | --- |
 | `version`、`request_id`、`revision` | 版本固定为 1，每轮使用新生成的 32 位小写十六进制请求标识，视图修订号为非负安全整数 |
-| `dataset_id`、`day`、`base_date`、`depth_m` | 温度或盐度数据集、当前有效帧 UTC 日期、播放窗口中心 UTC 日期、原生米数。日期格式为 YYYY-MM-DD |
+| `view` | `globe` 三维或 `flat` 二维。三维省略二维选点和矩形范围 |
+| `datasets` | 当前可选数据集，最多两个，取 `global-temperature`、`global-salinity`。省略表示无可切换图层 |
+| `contours`、`names`、`lines` | 等值线、地名和经纬网的当前可见状态，可选布尔值 |
+| `playing`、`loop`、`speed`、`can_play` | 当前播放、循环、倍率及能否开始播放。倍率取 0.25、0.5、1、2、5，其余为布尔值。can_play 仅供读取 |
+| `providers`、`selected_provider` | 可见的预报来源按钮和当前选择。仅源场时列表为空。来源取 `copernicus`、`algorithm`、`model` |
+| `dataset_id`、`day`、`base_date`、`depth_m` | 无有效帧时一并省略。温度或盐度数据集、当前有效帧 UTC 日期、播放窗口中心 UTC 日期、原生米数。日期格式为 YYYY-MM-DD |
 | `forecast_id` | 可选。当前预报帧的序列标识，源场省略 |
 | `point`、`bounds` | 可选。经纬度及西南东北边界，单位为度。问题涉及视野时才发送边界 |
 
-海域查询 `region_info` 接受中英文海域名称 `region_id` 和布尔值 `show_on_map`。点查 `point_timeseries` 也可携带此布尔值，并支持 `start_offset`、`end_offset`，图卡区间按基准日偏移 −7 到 +7 天计算，含首尾，默认展示整个窗口。
+海域查询 `region_info` 接受中英文海域名称 `region_id` 和布尔值 `show_on_map`。点查 `point_timeseries` 也可携带此布尔值，并支持 `start_offset`、`end_offset`，图卡区间按基准日偏移 −7 到 +7 天计算，含首尾，默认覆盖整个窗口。点查可用 `card` 独立选择 `none`（默认，不附图卡）、`series`（折线图）或 `statistics`（统计摘要）。统计仅按所选日期和单一来源的非缺测值计算最低、算术平均和最高值。
 
 海域定位的 SSE 帧示例如下。客户端保留连接并沿用原有重试和取消流程。
 
@@ -510,11 +526,24 @@ data: {"type":"done","session_id":"04dd3fa918d8467386ed549ff6e74526","request_id
 
 | 类型 | 附加字段 |
 | --- | --- |
+| `set_map_view` | 可选 `view`、`provider`、`dataset_id`、布尔值 `contours`、`names`、`lines`、播放状态 `playing`、循环 `loop`、数值倍率 `speed` 和成对的 `longitude`、`latitude`，至少一项。值必须与同一成功调用一致。多次调用按字段取最后一次指定值。来源和数据集须在请求及执行时可用。图钉坐标为经度 ±180°、纬度 ±90° 范围内的海洋位置，同一调用不能同时指定 `globe` |
 | `focus_region` | `region_id` 指向 [海域词典](server/assistant/regions.json)。这是服务端地名匹配记录，模型无法传入任意视图边界 |
-| `series_card` | `series` 沿用格点时序响应中的变量、单位、深度、格点、源场和预报，不包含 `comparison`。日期按 7+1+7 排列，`start` 是从零开始的首日下标，`span` 是天数。空值为缺测。`versions` 以 source 或预报 ID 和日期两级索引有效样本版本，`saved_at` 是 UTC 快照时间 |
-| `inspect_point` | `dataset_id`、`center`、`depth_m`、`day`、可空的 `forecast_id` 和 `data_version`，对应同一调用返回的图卡。仅在目标日有有效数值时提供 |
+| `series_card` | `presentation` 为 `series` 或 `statistics`。`series` 沿用格点时序响应中的变量、单位、深度、格点、源场和预报，不包含 `comparison`。日期按 7+1+7 排列，`start` 是从零开始的首日下标，`span` 是天数。空值为缺测。`versions` 以 source 或预报 ID 和日期两级索引有效样本版本，`saved_at` 是 UTC 快照时间 |
+| `inspect_point` | `dataset_id`、`center`、`depth_m`、`day`、可空的 `forecast_id` 和 `data_version`，与点查工具记录绑定。可独立于图卡返回，定位时复核目标日的版本和格点 |
 
-每轮至多两张图卡，一次最多执行一个地图目标。仅当本轮成功调用指向唯一的地图目标并明确指定 `show_on_map=true`，且视图未被用户改动时自动平滑定位。同一海域与其标注点合并为一个目的地，优先展示海域。纯查询保留手动入口。历史记录保留快照，不持久化可执行目标。模型文字、链接和中间事件都不触发地图操作。
+例如请求“切换到盐度、隐藏经纬网，在西经 74° 北纬 15° 放图钉”，`set_map_view` 的参数可为 `{"dataset_id":"global-salinity","lines":false,"longitude":-74,"latitude":15}`。坐标使地图展开到二维，替换当前图钉并打开格点分析面板。聊天卡片由点查工具的 card 参数独立控制。
+
+例如 `{"playing":true,"loop":true,"speed":2}` 以 2 倍速循环播放。省略的播放参数保持原值，重复设置同一状态不会反转开关。开始播放至少需要两个可用时间帧。
+
+例如请求“换成算法预报”，成功工具帧与最终附件如下。浏览器复用下方预报按钮，不自动改变时间轴模式。混合模式当前显示源场时，该帧仍显示源场。仅要求返回地球时参数为 `{"view":"globe"}`，展开则为 `{"view":"flat"}`。
+
+```text
+data: {"type":"tool_end","call_id":"1","name":"set_map_view","arguments":{"provider":"algorithm"},"ok":true,"summary":"地图显示请求"}
+
+data: {"type":"done","session_id":"04dd3fa918d8467386ed549ff6e74526","request_id":"e626182743144e5bb0c0861b2b3afde9","revision":4,"model":"example","reply":"好的。","attachments":[{"version":1,"id":"1-set_map_view","call_id":"1","type":"set_map_view","provider":"algorithm"}]}
+```
+
+每轮至多两张图卡、一个定位目标和一个显示动作。仅当本轮成功调用指向唯一的地图目标并明确指定 `show_on_map=true`，且视图未被用户改动时自动平滑定位。同一海域与其标注点合并为一个目的地，优先展示海域。单一海域和格点查询默认定位，工具省略 `show_on_map` 时后端将 true 写入工具事件。明确要求保持视角或比较多个地点时设为 false。历史记录保留快照，不持久化可执行目标。模型文字、链接和中间事件都不触发地图操作。
 
 ## 完整用例：同一位置的概览与原生盐度
 
